@@ -188,9 +188,7 @@ plans. Raw inputs, artifact ZIP, receipts and test reports remain local.
 Fresh complete application results still require a valid MicrosoftApps source or
 a previously accepted complete exchange. Any future hosted activation still
 requires approval; the completed trial and code-package publication are recorded
-below. #113, #115 and
-#116 remain open; this practical flow does not satisfy their production acceptance
-by implication.
+below. See the [operational backlog reconciliation](goals/01-trustworthy-bounded-collector.md#operational-backlog-reconciliation) for the later #113 and #115 closeouts and #116's remaining evidence.
 
 ## Fresh current-package runner-to-workstation trial
 
@@ -246,4 +244,4 @@ Independent review directly inspected the API records, real ZIP, immutable
 exchange, job log and repeat/status/lookup receipts. No repeated live operation
 or local suite was needed. The trial branch was re-quarantined after completion;
 default-branch job guards, repository settings, permissions, old credentialed
-workflows and schedules were not changed. #113/#115/#116 remain open.
+workflows and schedules were not changed. At the time of the trial, #113, #115 and #116 were open.

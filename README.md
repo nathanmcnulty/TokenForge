@@ -8,7 +8,7 @@ The project provides a PowerShell module and a native CLI. The [supported baseli
 
 Use [public metadata health and workstation sync](docs/public-metadata-health.md) for the credential-free collection → validated exchange → private SQLite loop. `pwsh scripts/tokenforge.ps1 health collect`, `health sync` and `health status` provide the command path; start with the checked-in synthetic fixtures. Status reports collection/import separately, freshness, conflicts and retention gaps. Account-bound discovery and exact-plan deep resume remain workstation operations under their existing authorization boundaries.
 
-The proposed Linux workflow is dormant outside active workflows. Actions, live credentials and operational data publication remain blocked. Goal 6's original-ZIP/sealer experiment remains parked; historical receipts are not evidence of hosted completion. The [current handoff](docs/HANDOFF.md) identifies the reviewed source and local validation.
+Reviewed updates to the public catalog use the [manual publisher](docs/catalog-candidate-ingestion.md#publish-a-reviewed-catalog-update). GitHub Actions are disabled. The [current handoff](docs/HANDOFF.md) records supported capabilities and outstanding evidence.
 
 ## Application database
 
@@ -19,6 +19,8 @@ Documentation sources can also contain permission IDs and other GUIDs; catalog i
 Published permissions and observed token scopes are evidence, not a guarantee of consent or API access. Results depend on the account, tenant, application, resource, and authentication flow. Missing metadata means unknown; it does not mean an application has no permissions.
 
 ## Get started
+
+For native search and exact lookup of a saved public catalog, use the [CLI guide](docs/a1-catalog-search.md) or connect a [local stdio MCP client](docs/a2-catalog-mcp.md). The walkthroughs run offline with a local catalog snapshot.
 
 ```powershell
 Import-Module ./src/TokenForge/TokenForge.psd1
@@ -41,6 +43,7 @@ To acquire a token for a specific task, follow the [scope-to-token guide](docs/s
 
 ## Guides
 
+- [Roadmap](docs/roadmap.md) and [operator handoff](docs/HANDOFF.md)
 - [Native CLI](docs/native-cli.md): installation, commands, and supported workflows.
 - [Inventory](docs/inventory.md): public sources, tenant inventory, and explicit registration.
 - [Research cohorts](docs/research-cohorts.md): frozen membership and resumable requests.
@@ -51,6 +54,6 @@ To acquire a token for a specific task, follow the [scope-to-token guide](docs/s
 
 ## Development
 
-Use local Linux validation. GitHub Actions are disabled; hosted runs require explicit approval. Windows and macOS builds are deferred.
+Use local Linux validation. GitHub Actions are disabled; hosted runs require explicit approval. Declared release-candidate support is Linux x64 offline. The roadmap records the pinned Windows x64 qualification.
 
 Keep credentials and private tenant evidence outside Git. Public exports omit credentials and account namespaces. Tests use synthetic credentials and mocked identity responses; live validation is a separate step.

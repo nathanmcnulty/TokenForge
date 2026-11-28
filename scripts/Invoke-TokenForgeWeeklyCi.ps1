@@ -112,6 +112,9 @@ if($Action -eq 'Prepare'){
  $state=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson((Get-Content (Join-Path $BundlePath state.json) -Raw));Assert-TfCiState $state
  $current=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson((Get-Content $statePath -Raw));Assert-TfCiState $current
  if((Get-TfCiHash $state) -cne (Get-TfCiHash $current)){throw 'Publisher state changed after planning.'}
+ if($state.Contains('EvidenceSelectionSha256')){
+  $null=Read-TfCiEvidenceSelection $state $BundlePath
+ }
  $request=Get-Content (Join-Path $BundlePath request.json) -Raw|ConvertFrom-Json -AsHashtable
  $requestFields=@('SchemaVersion','PlanId','Mode','Indices','BaseCommit');if($ValidationOnly){$requestFields+='ValidationOnly'}
  Assert-TfCiKeys $request $requestFields

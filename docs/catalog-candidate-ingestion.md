@@ -51,6 +51,19 @@ parent. If the ref still points to the reviewed parent, this invocation can
 retry the same commit. Publication and retry use retained Git objects and
 review, without recollecting evidence.
 
+When a catalog update is derived from a frozen assessment, keep a local
+review record that links the plan ID, the retained selection file's SHA-256
+and original evidence receipt to the candidate commit and the exact review
+report's SHA-256. Verify that the selection matches its frozen plan and that
+the saved evidence accounts for the catalog changes before approving the
+report. Keep this record and the original selection in private custody. The
+commit and report bind the public file bytes.
+
+Before retrying, compare the retained selection file and regenerated review
+report to the recorded digests. Check the returned commit against the same
+review record. Use the same retained inputs throughout. A catalog update with
+no provenance link to a frozen assessment cannot supply this check for #116.
+
 ## Report inputs
 
 Both commands pin a full Git commit ID and require its relevant Git objects to be present locally. They fail if a partial clone is missing an object needed for the report. When they compare identifiers, they use `applications.json` and `applications.non-verified.json` from that commit. Novelty is measured against the union of those partitions. Keep any live sign-in report in private storage. These commands emit reports to standard output and leave Git and catalog verification state intact.

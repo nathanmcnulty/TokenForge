@@ -1,5 +1,58 @@
 # Report gaps in the published application catalog
 
+## Publish a reviewed catalog update
+
+Publish the public application catalog to `discovery-data` in the existing
+TokenForge repository. Prepare the reviewed update as one local Git commit
+directly on the fetched data-branch tip. The publication helper accepts changes
+to `applications.json`, `applications.non-verified.json` and
+`applications.verified-evidence.json`. Scope exports, downloads and other
+artifacts have their own workflows.
+
+From the source checkout, point the helper at the Git repository containing
+the local candidate commit. Use full commit IDs and keep the review file in a
+private local directory until the diff has been reviewed.
+
+```bash
+python3 -B scripts/Publish-TokenForgePublicCatalog.py \
+  --repo "$data_checkout" --expected-parent "$parent" --candidate "$candidate" \
+  > "$review_file"
+sha256sum "$review_file"
+```
+
+Independent review covers the exact changed values and commit metadata in
+this report, the matching content hashes, and the provenance behind any
+ownership change. Publish public app and publisher metadata and appropriate
+anonymous findings. Keep raw logs, account- or collection-tenant-linked
+observations, unredacted evidence, credentials, and private operational inputs
+local. Review the actual values in the diff, including free-text fields.
+Record the SHA-256 of the approved report in the operator's review record.
+The digest binds the approval to the exact report. Independent review and
+the operator's GitHub authority are established outside the helper.
+
+The authorized operator passes that independently approved digest to publish.
+The helper regenerates the report, checks the digest, confirms the current
+remote parent and pushes the exact candidate with an expected-parent lease.
+Use a checkout whose Git configuration preserves the reviewed HTTPS URL.
+The helper refuses URL rewrites and HTTP redirects. It checks the public ref
+after the attempt. A matching commit ID confirms the
+exact reviewed tree and its blob identities at the time of observation.
+
+```bash
+python3 -B scripts/Publish-TokenForgePublicCatalog.py \
+  --repo "$data_checkout" --expected-parent "$parent" --candidate "$candidate" \
+  --approved-review-sha256 "$approved_sha256"
+```
+
+Keep the candidate, report and approval. On an uncertain result, invoke the
+same command with the same inputs. It reads the remote ref first, returns
+`AlreadyPublished` if the exact commit is present, and refuses a different
+parent. If the ref still points to the reviewed parent, this invocation can
+retry the same commit. Publication and retry use retained Git objects and
+review, without recollecting evidence.
+
+## Report inputs
+
 Both commands pin a full Git commit ID and require its relevant Git objects to be present locally. They fail if a partial clone is missing an object needed for the report. When they compare identifiers, they use `applications.json` and `applications.non-verified.json` from that commit. Novelty is measured against the union of those partitions. Keep any live sign-in report in private storage. These commands emit reports to standard output and leave Git and catalog verification state intact.
 
 Use the [local exact-AppId reviewer](appid-batch-review.md) to process a saved issue batch and incoming reviewed evidence through a durable review queue.

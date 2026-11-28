@@ -67,9 +67,12 @@ def review(repo, parent, candidate):
     headers = raw_commit.split(b'\n\n', 1)[0].splitlines()
     if [header for header in headers if header.startswith(b'parent ')] != [b'parent ' + parent.encode()]:
         raise ValueError('Candidate must be one commit directly on the expected parent')
-    paths = proposal._read('diff-tree', '--no-commit-id', '--no-renames', '-r', '--name-only', '-z',
-                           parent, candidate).split(b'\0')[:-1]
-    if not paths or set(paths) - {name.encode() for name in CATALOG_FILES}:
+    catalog_paths = {name.encode() for name in CATALOG_FILES}
+    other_entries = []
+    for snapshot in (base, proposal):
+        tree = snapshot._read('ls-tree', '-z', snapshot.commit).split(b'\0')[:-1]
+        other_entries.append([entry for entry in tree if entry.split(b'\t', 1)[1] not in catalog_paths])
+    if other_entries[0] != other_entries[1]:
         raise ValueError('Candidate must change only the public catalog files')
     previous, _ = base.snapshot()
     proposed, hashes = proposal.snapshot()
@@ -96,10 +99,33 @@ def review(repo, parent, candidate):
     })
 
 
+def publication_git(repo):
+    git = ['git', '--no-replace-objects', '-C', repo,
+           '-c', f'http.{DATA_URL}.followRedirects=false']
+    rules = subprocess.run(
+        [*git, 'config', '--null', '--get-regexp', r'^(url\..*\.(insteadof|pushinsteadof)|remote\..*)$'],
+        capture_output=True, timeout=30)
+    if rules.returncode != 1:
+        rules.check_returncode()
+    url = DATA_URL.encode()
+    for rule in rules.stdout.split(b'\0')[:-1]:
+        key, _, prefix = rule.partition(b'\n')
+        section, _, setting = key.partition(b'.')
+        subsection = setting.rpartition(b'.')[0]
+        if ((section == b'remote' and subsection == url)
+                or (section == b'url' and url.startswith(prefix) and subsection != prefix)):
+            raise ValueError('Git rewrites the reviewed publication destination')
+    effective = subprocess.check_output([*git, 'ls-remote', '--get-url', DATA_URL], timeout=30, text=True)
+    if effective != DATA_URL + '\n':
+        raise ValueError('Git rewrites the reviewed publication destination')
+    return git
+
+
 def remote_tip(repo):
+    git = publication_git(repo)
     output = subprocess.check_output(
-        ['git', '--no-replace-objects', '-C', repo, 'ls-remote', '--exit-code', '--refs', DATA_URL, DATA_REF],
-        env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}, timeout=30, text=True)
+        [*git, 'ls-remote', '--exit-code', '--refs', DATA_URL, DATA_REF],
+        env={**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_LAZY_FETCH': '1'}, timeout=30, text=True)
     match = re.fullmatch(r'([0-9a-f]{40})\t' + re.escape(DATA_REF) + '\n', output)
     if not match:
         raise ValueError('Could not identify the exact publication ref')
@@ -115,11 +141,12 @@ def publish(repo, parent, candidate, approved_sha256):
         return {'status': 'AlreadyPublished', 'commit': candidate}
     if tip != parent:
         raise ValueError(f'Publication parent changed to {tip}; review a new candidate')
+    git = publication_git(repo)
     try:
         subprocess.run(
-            ['git', '--no-replace-objects', '-C', repo, 'push', '--no-follow-tags', '--recurse-submodules=no',
+            [*git, 'push', '--no-follow-tags', '--recurse-submodules=no',
              f'--force-with-lease={DATA_REF}:{parent}', DATA_URL, f'{candidate}:{DATA_REF}'],
-            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}, check=True, timeout=60, stdout=sys.stderr)
+            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_LAZY_FETCH': '1'}, check=True, timeout=60, stdout=sys.stderr)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         # A failed acknowledgement can still leave the reviewed commit published.
         pass

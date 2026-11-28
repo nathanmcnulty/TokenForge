@@ -49,6 +49,9 @@ class PublicCatalogPublication(unittest.TestCase):
 
     def commit(self, message):
         self.git('add', '.')
+        return self.commit_index(message)
+
+    def commit_index(self, message):
         self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
                  'commit', '-qm', message)
         return self.git('rev-parse', 'HEAD')
@@ -71,6 +74,34 @@ class PublicCatalogPublication(unittest.TestCase):
         self.assertEqual(publisher.publish(self.repo, self.parent, candidate, digest)['status'], 'Published')
         self.assertEqual(publisher.publish(self.repo, self.parent, candidate, digest)['status'], 'AlreadyPublished')
         self.assertEqual(publisher.remote_tip(self.repo), candidate)
+
+    def test_rejects_rewritten_read_or_push_destination(self):
+        candidate, receipt = self.candidate()
+        digest = hashlib.sha256(receipt).hexdigest()
+        alternate = self.remote + '.alternate'
+        subprocess.check_call(['git', 'init', '-q', '--bare', alternate])
+        self.git('push', alternate, f'{self.parent}:{publisher.DATA_REF}')
+        for rewrite in ('insteadOf', 'pushInsteadOf'):
+            with self.subTest(rewrite=rewrite):
+                key = f'url.{alternate}.{rewrite}'
+                self.git('config', key, self.remote)
+                try:
+                    with self.assertRaisesRegex(ValueError, 'rewrites the reviewed publication destination'):
+                        publisher.publish(self.repo, self.parent, candidate, digest)
+                finally:
+                    self.git('config', '--unset', key)
+                self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+                with patch.object(publisher, 'DATA_URL', alternate):
+                    self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+
+    def test_rejects_extra_gitlink_when_git_ignores_submodules(self):
+        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: {'Disposition': 'Pending'}})
+        self.git('add', '.')
+        self.git('update-index', '--add', '--cacheinfo', f'160000,{self.parent},unreviewed-submodule')
+        candidate = self.commit_index('Add a catalog entry and an unrelated gitlink')
+        self.git('config', 'diff.ignoreSubmodules', 'all')
+        with self.assertRaisesRegex(ValueError, 'only the public catalog files'):
+            publisher.review(self.repo, self.parent, candidate)
 
     def test_wrong_digest_and_stale_parent(self):
         candidate, receipt = self.candidate()

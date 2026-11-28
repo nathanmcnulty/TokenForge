@@ -33,7 +33,9 @@ the operator's GitHub authority are established outside the helper.
 The authorized operator passes that independently approved digest to publish.
 The helper regenerates the report, checks the digest, confirms the current
 remote parent and pushes the exact candidate with an expected-parent lease.
-It checks the public ref after the attempt. A matching commit ID confirms the
+Use a checkout whose Git configuration preserves the reviewed HTTPS URL.
+The helper refuses URL rewrites and HTTP redirects. It checks the public ref
+after the attempt. A matching commit ID confirms the
 exact reviewed tree and its blob identities at the time of observation.
 
 ```bash

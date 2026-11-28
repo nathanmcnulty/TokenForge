@@ -72,9 +72,16 @@ if($Action -eq 'Connect') {
 if($Action -eq 'Token') {
  if(-not $StatePath){throw 'Token requires private StatePath.'}
  if(@($EstsAuth,$PasskeyPath,$Browser|Where-Object {$_}).Count -gt 1){throw 'Choose one authentication method.'}
- $inventory=Get-Content -LiteralPath (Join-Path $StatePath 'inventory.json') -Raw|ConvertFrom-Json
- if(-not $DatabasePath){$DatabasePath=Join-Path $StatePath 'scopes.json'}
- $database=Get-TokenForgeScopeDatabase -Path $DatabasePath
+}elseif(-not $StatePath -or -not $PrincipalFingerprint){
+ throw 'Candidates, Plan and Maintain require private StatePath and PrincipalFingerprint.'
+}
+$inventory=Get-Content -LiteralPath (Join-Path $StatePath 'inventory.json') -Raw|ConvertFrom-Json
+if(-not $DatabasePath){
+ $sqlitePath=Join-Path $StatePath 'scopes.sqlite'
+ $DatabasePath=if(Test-Path -LiteralPath $sqlitePath -PathType Leaf){$sqlitePath}else{Join-Path $StatePath 'scopes.json'}
+}
+$database=Get-TokenForgeScopeDatabase -Path $DatabasePath
+if($Action -eq 'Token') {
  if($ManifestPath){
   if(-not $CheckId -or $Scope -or $ResourceId -ne [guid]::Empty -or $ApiUri){throw 'Use ManifestPath and CheckId instead of ResourceId, Scope, and ApiUri.'}
   $plan=Get-TokenForgeAssessmentPlan -ManifestPath $ManifestPath -Database $database -TenantFingerprint $inventory.TenantFingerprint -PrincipalFingerprint $inventory.PrincipalFingerprint -MaxAgeHours $MaxAgeHours
@@ -94,10 +101,6 @@ if($Action -eq 'Token') {
  Get-TokenForgeScopedToken @options
  return
 }
-if(-not $StatePath -or -not $PrincipalFingerprint){throw 'Candidates, Plan and Maintain require private StatePath and PrincipalFingerprint.'}
-$inventory=Get-Content -LiteralPath (Join-Path $StatePath 'inventory.json') -Raw|ConvertFrom-Json
-if(-not $DatabasePath){$DatabasePath=Join-Path $StatePath 'scopes.json'}
-$database=Get-TokenForgeScopeDatabase -Path $DatabasePath
 if($Action -eq 'Candidates'){
  if($ResourceId -eq [guid]::Empty -or -not $Scope){throw 'Candidates requires ResourceId and Scope.'}
  Get-TokenForgeScopeCandidates -Inventory $inventory -Database $database -ResourceId $ResourceId -Scope $Scope -PrincipalFingerprint $PrincipalFingerprint -MaxAgeHours $MaxAgeHours

@@ -4,6 +4,11 @@ For a step-by-step explanation of login, session cookies, authorization codes, t
 
 `Get-TokenForgeScopedToken` and `Invoke-TokenForge.ps1 -Action Token` reuse tenant-verified inventory and fresh private observations. They identify the authenticated account, rank its candidates by extra observed API scopes, request explicit scopes with PKCE, and verify issued tenant/principal/client/audience and `scp` coverage. Version 0.5 requires `prompt=none` for both bootstrap and final browser authorization, matching cookie/passkey behavior. Missing consent, login, MFA, or account selection stops silent acquisition; there is no interactive fallback or `.default` retry.
 
+The `Token`, `Candidates`, `Plan`, and `Maintain` actions use an explicit
+`-DatabasePath` when supplied. Otherwise they use `scopes.sqlite` in
+`-StatePath` when that file exists, falling back to `scopes.json` when it
+doesn't. SQLite reads use the executable included in the native package.
+
 ```powershell
 $token = ./scripts/Invoke-TokenForge.ps1 -Action Token `
     -StatePath $privateState -DatabasePath $observerDatabase `

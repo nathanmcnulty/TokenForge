@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,7 @@ class AppIdBatchReview(unittest.TestCase):
                'GIT_COMMITTER_NAME': 'Fixture', 'GIT_COMMITTER_EMAIL': 'fixture@example.invalid'}
         return subprocess.check_output(['git', '-C', str(self.repo), *args], env=env, text=True).strip()
 
-    def catalog(self, public_ids=(A,), claim_ids=None):
+    def catalog(self, public_ids=(A,), claim_ids=None, *, verified_ids=(B,)):
         data = {'resources': [{'resourceId': app} for app in public_ids],
                 'microsoftApps': [], 'roadtools': {'apps': {}, 'resourceidentifiers': {}}}
         stamps = []
@@ -57,7 +58,7 @@ class AppIdBatchReview(unittest.TestCase):
             claims = [{'Location': 'resources'}] if app in (public_ids if claim_ids is None else claim_ids) else []
             return {'Records': {'Discovery///': {'Attributes': {'SourceClaims': claims}}}}
         write_json(self.repo / 'applications.json',
-                   {'Format': 'TokenForgeApplicationMetadata', 'SchemaVersion': 2, 'Applications': {B: catalog_record(B)}})
+                   {'Format': 'TokenForgeApplicationMetadata', 'SchemaVersion': 2, 'Applications': {app: catalog_record(app) for app in verified_ids}})
         write_json(self.repo / 'applications.non-verified.json',
                    {'Format': 'TokenForgeNonVerifiedApplications', 'SchemaVersion': 1,
                     'Applications': {
@@ -68,14 +69,14 @@ class AppIdBatchReview(unittest.TestCase):
                     'Upstream': stamps})
         write_json(self.repo / 'applications.verified-evidence.json',
                    {'Format': 'TokenForgeVerifiedApplicationEvidence', 'SchemaVersion': 1,
-                    'Applications': {B: {'Result': 'AlreadyPresent'}}})
+                    'Applications': {app: {'Result': 'AlreadyPresent'} for app in verified_ids}})
         self.git('add', '.')
         self.git('commit', '--quiet', '-m', 'Synthetic catalog')
         return self.git('rev-parse', 'HEAD')
 
-    def job(self, name, day, *, apps=(A, B, C), records=None, catalog=None):
+    def job(self, name, day, *, apps=(A, B, C), records=None, catalog=None, audience='multi-tenant and personal'):
         body = '\n'.join(['<!-- tokenforge-signin-review:v3 -->', *(
-            f'- `{app}` | provisioning | multi-tenant and personal | verified publisher' for app in apps)])
+            f'- `{app}` | provisioning | {audience} | verified publisher' for app in apps)])
         snapshot = write_json(self.path / f'{name}-issue.json', {'issue': {
             'number': 151, 'html_url': 'https://github.com/nathanmcnulty/TokenForge/issues/151',
             'body': body, 'updated_at': f'2026-11-{day:02d}T01:00:00Z',
@@ -135,6 +136,91 @@ class AppIdBatchReview(unittest.TestCase):
         self.assertEqual(self.invoke('--job', job)['status'], 'unchanged')
         self.invoke('--job', self.job('03', 3, apps=(NEW_APP, C, B)))
         self.assertEqual(self.invoke('--queue')['attention'], [])
+
+    def pending_new_case(self):
+        self.invoke('--job', self.first)
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+        self.invoke('--job', self.job('02', 2, apps=(A, B, C, NEW_APP)))
+        item, = self.invoke('--queue')['attention']
+        self.assertEqual(item['appId'], NEW_APP)
+        self.assertEqual(item['reviewState'], 'Unresolved')
+        self.assertEqual(item['reasons'], ['NewCase'])
+        return item
+
+    def verify_new_case(self):
+        commit = self.catalog(verified_ids=(B, NEW_APP))
+        job = self.job('04', 3, apps=(A, B, C, NEW_APP), catalog=commit)
+        result = self.invoke('--job', job)
+        case = self.invoke('--report')['cases'][NEW_APP]
+        self.assertEqual((case['catalogDisposition'], case['reviewState']), ('Verified', 'MicrosoftOwner'))
+        return job, result
+
+    def test_catalog_verification_closes_pending_new_case(self):
+        old = self.pending_new_case()
+        job, result = self.verify_new_case()
+        self.assertEqual(result['attention'], 0)
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+        self.invoke('--ack', NEW_APP, old['fingerprint'], exit_code=2)
+        self.assertEqual(self.invoke('--job', job)['status'], 'unchanged')
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+
+    def test_catalog_verification_retains_independent_public_claim(self):
+        self.pending_new_case()
+        job = self.job('03', 2, apps=(A, B, C, NEW_APP))
+        public_id = self.add_public_handoff(job, NEW_APP)
+        self.invoke('--job', job)
+        old, = self.invoke('--queue')['attention']
+        self.assertEqual(old['reasons'], ['NewCase', 'PublicClaim'])
+
+        job, result = self.verify_new_case()
+        self.assertEqual(result['attention'], 1)
+        current, = self.invoke('--queue')['attention']
+        self.assertEqual(current['reasons'], ['PublicClaim'])
+        self.assertEqual((current['catalogDisposition'], current['reviewState']), ('Verified', 'MicrosoftOwner'))
+        self.assertEqual(current['publicEvidenceIds'], [public_id])
+        self.assertEqual(current['catalogEvidence'], {'Result': 'AlreadyPresent'})
+        self.assertEqual(current['evidenceNeeded'], [])
+        self.assertNotEqual(current['fingerprint'], old['fingerprint'])
+        self.invoke('--ack', NEW_APP, old['fingerprint'], exit_code=2)
+        self.assertEqual(self.invoke('--job', job)['status'], 'unchanged')
+        self.assertEqual(self.invoke('--queue')['attention'], [current])
+        self.invoke('--ack', NEW_APP, current['fingerprint'])
+
+    def test_saved_stale_item_and_ack_are_reconciled_without_a_new_import(self):
+        self.pending_new_case()
+        job = self.job('03', 2, apps=(A, B, C, NEW_APP))
+        self.add_public_handoff(job, NEW_APP)
+        self.invoke('--job', job)
+        old, = self.invoke('--queue')['attention']
+        job, _ = self.verify_new_case()
+        report = self.invoke('--report')
+
+        # Model a latest report and stale acknowledgment written by the earlier CLI.
+        report['pending'][NEW_APP] = old
+        with sqlite3.connect(self.state) as connection:
+            connection.execute('UPDATE review_runs SET report = ? WHERE sequence = (SELECT MAX(sequence) FROM review_runs)',
+                               (json.dumps(report),))
+            connection.execute('INSERT INTO review_acknowledgements VALUES (?)', (old['fingerprint'],))
+
+        self.assertEqual(self.invoke('--job', job)['status'], 'unchanged')
+        current, = self.invoke('--queue')['attention']
+        self.assertEqual(current['reasons'], ['PublicClaim'])
+        self.assertEqual(current['reviewState'], 'MicrosoftOwner')
+        self.assertNotEqual(current['fingerprint'], old['fingerprint'])
+        self.invoke('--ack', NEW_APP, old['fingerprint'], exit_code=2)
+        self.invoke('--ack', NEW_APP, current['fingerprint'])
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+
+    def test_changed_evidence_guidance_refreshes_pending_item(self):
+        old = self.pending_new_case()
+        job = self.job('03', 3, apps=(A, B, C, NEW_APP), audience='audience unknown')
+        self.invoke('--job', job)
+        current, = self.invoke('--queue')['attention']
+        self.assertEqual(current['reasons'], old['reasons'])
+        self.assertEqual(current['evidenceNeeded'], self.invoke('--report')['cases'][NEW_APP]['evidenceNeeded'])
+        self.assertNotEqual(current['evidenceNeeded'], old['evidenceNeeded'])
+        self.assertNotEqual(current['fingerprint'], old['fingerprint'])
+        self.invoke('--ack', NEW_APP, old['fingerprint'], exit_code=2)
 
     def assert_correction_replaces_fingerprint(self, *, acknowledged):
         receipt = dict(self.record('Inconclusive', 'CreationRefusal'), appId=NEW_APP)
@@ -286,10 +372,10 @@ class AppIdBatchReview(unittest.TestCase):
         self.invoke('--ack', A, current['fingerprint'])
         self.assertEqual(self.invoke('--queue')['attention'], [])
 
-    def test_public_handoff_reopens_without_resolving_ownership(self):
-        self.invoke('--job', self.first)
+    def add_public_handoff(self, job_path, app):
         baseline = self.invoke('--report')['captures']['resources']
-        before, after = [{'Location': 'resources'}], [{'Location': 'resources', 'Name': 'updated'}]
+        before = [{'Location': 'resources'}] if app == A else []
+        after = [{'Location': 'resources', 'Name': 'updated'}]
         key = hashlib.sha256(json.dumps(['resources', before, after], sort_keys=True,
                                         separators=(',', ':')).encode()).hexdigest()
         evidence = {'source': 'resources', 'url': 'resources', 'previousClaims': before, 'currentClaims': after,
@@ -301,12 +387,17 @@ class AppIdBatchReview(unittest.TestCase):
                                                  'resources': {'status': 'Compared', 'revision': 'b' * 40,
                                                                'verifiedCaptureSha256': 'e' * 64}},
                    'review': {'coverageGaps': {}, 'reviewItemCount': 1, 'reviewItems': [
-                        {'appId': A, 'disposition': 'Pending', 'evidence': [evidence]}
-                   ], 'nextState': {'cases': {A: {'evidenceIds': [key]}}}}}
-        job_path = self.job('02', 2)
+                        {'appId': app, 'disposition': 'Pending', 'evidence': [evidence]}
+                   ], 'nextState': {'cases': {app: {'evidenceIds': [key]}}}}}
         job = json.loads(job_path.read_bytes())
         job['publicHandoff'] = write_json(self.path / 'handoff.json', handoff)
         write_json(job_path, job)
+        return key
+
+    def test_public_handoff_reopens_without_resolving_ownership(self):
+        self.invoke('--job', self.first)
+        job_path = self.job('02', 2)
+        self.add_public_handoff(job_path, A)
         self.assertEqual(self.invoke('--job', job_path)['attention'], 1)
         item = self.invoke('--queue')['attention'][0]
         self.assertEqual(item['reviewState'], 'Unresolved')

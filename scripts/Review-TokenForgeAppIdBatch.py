@@ -257,53 +257,81 @@ def differences(before, after):
     return changes
 
 
-def queue_evidence(case):
-    return {key: case[key] for key in ('activeEvidenceIds', 'publicEvidenceIds', 'declaredAudiences', 'evidenceNeeded')}
+def retained_queue_reasons(item, case):
+    obsolete = set()
+    if case['reviewState'] != 'Unresolved':
+        obsolete.add('NewCase')
+    if (case['catalogDisposition'] == 'Verified' and case['reviewState'] == 'MicrosoftOwner'
+            and item.get('catalogDisposition') != 'Verified'):
+        obsolete.update(('ReviewState', 'ReviewedEvidence'))
+    return [reason for reason in item.get('reasons', []) if reason not in obsolete]
+
+
+def queue_item(app, case, reasons, previous, identity):
+    if not reasons:
+        return None
+    fields = ('reviewState', 'catalogDisposition', 'catalogEvidence', 'activeEvidenceIds',
+              'publicEvidenceIds', 'publicMatches', 'declaredAudiences', 'evidenceNeeded')
+    item = {'appId': app, 'reasons': list(dict.fromkeys(reasons)), **{key: case[key] for key in fields}}
+    if previous and item == {key: value for key, value in previous.items() if key != 'fingerprint'}:
+        return previous
+    item['fingerprint'] = digest(json_text([identity, item]).encode())
+    return item
+
+
+def current_pending(report, acknowledged=()):
+    # Older reports may contain a pending snapshot that predates the current case.
+    pending = {}
+    for app, previous in sorted(report.get('pending', {}).items()):
+        case = report['cases'].get(app)
+        if case is None:
+            continue
+        item = queue_item(app, case, retained_queue_reasons(previous, case), previous, previous['fingerprint'])
+        if item is None or item['fingerprint'] in acknowledged:
+            continue
+        # A schema upgrade alone does not reopen an acknowledged item.
+        if previous['fingerprint'] in acknowledged and all(
+                item.get(key) == value for key, value in previous.items() if key != 'fingerprint'):
+            continue
+        pending[app] = item
+    return pending
 
 
 def next_queue(previous, cases, changes, identity, acknowledged):
-    pending = {app: item for app, item in previous.get('pending', {}).items()
-               if app in cases and item['fingerprint'] not in acknowledged}
+    previous_items = current_pending(previous, acknowledged)
     old_cases = previous.get('cases', {})
+    changed = {change['appId']: change['reasons'] for change in changes}
+    pending = {}
     new_items = []
-    for change in changes:
-        app = change['appId']
+    for app in sorted(changed.keys() | previous_items.keys()):
         case = cases.get(app)
         if case is None:
             continue
         old = old_cases.get(app, {})
+        previous_item = previous_items.get(app)
+        retained = retained_queue_reasons(previous_item or {}, case)
         reasons = []
         published = case['catalogDisposition'] == 'Verified'
         state = case['reviewState']
-        retained = pending.get(app, {}).get('reasons', [])
         if previous and not old and state == 'Unresolved':
             reasons.append('NewCase')
         if state != old.get('reviewState', 'Unresolved'):
             if not published or state == 'Conflict' or old.get('reviewState') == 'Conflict':
                 reasons.append('ReviewState')
-        if published and state == 'MicrosoftOwner' and old.get('catalogDisposition') != 'Verified':
-            retained = [reason for reason in retained if reason != 'ReviewState']
-            if app in pending and not retained:
-                pending.pop(app)
         if case['declaredAudiences'] != old.get('declaredAudiences', []):
             reasons.append('DeclaredAudience')
         if (case['publicEvidenceIds'] != old.get('publicEvidenceIds', [])
-                or (old and 'PublicMembership' in change['reasons'])):
+                or (old and 'PublicMembership' in changed.get(app, ()))):
             reasons.append('PublicClaim')
         old_evidence = old.get('activeEvidenceIds', [])
         active_evidence = case['activeEvidenceIds']
         corrected = state == 'Unresolved' and set(old_evidence).difference(active_evidence)
-        if not reasons and old_evidence != active_evidence and (app in pending or corrected):
+        if not reasons and old_evidence != active_evidence and (retained or corrected):
             reasons.append('ReviewedEvidence')
-        if reasons or retained != pending.get(app, {}).get('reasons', []):
-            item = {
-                'appId': app, 'reasons': list(dict.fromkeys([*retained, *reasons])), 'reviewState': state,
-                'catalogDisposition': case['catalogDisposition'],
-                **queue_evidence(case),
-            }
-            item['fingerprint'] = digest(json_text([identity, item]).encode())
+        item = queue_item(app, case, retained + reasons, previous_item, identity)
+        if item is not None:
             pending[app] = item
-            if reasons:
+            if item != previous_item:
                 new_items.append(item)
     return pending, new_items
 
@@ -490,14 +518,7 @@ def acknowledgements(connection):
 
 
 def read_queue(connection, report):
-    acknowledged = acknowledgements(connection)
-    items = []
-    for app, item in sorted(report['pending'].items()):
-        if item['fingerprint'] not in acknowledged:
-            # Existing reports predating evidence snapshots store the context alongside the item.
-            if 'activeEvidenceIds' not in item:
-                item = {**item, **queue_evidence(report['cases'][app])}
-            items.append(item)
+    items = list(current_pending(report, acknowledgements(connection)).values())
     return {'issue': report['issue'], 'catalogCommit': report['catalogCommit'], 'attention': items}
 
 
@@ -505,7 +526,7 @@ def acknowledge(connection, app, fingerprint):
     with connection:
         connection.execute('BEGIN IMMEDIATE')
         report = load_report(connection)
-        item = report['pending'].get(app) if report else None
+        item = current_pending(report or {}).get(app)
         if item is None or item['fingerprint'] != fingerprint:
             raise ValueError('No current review item matches this AppId and fingerprint')
         connection.execute('INSERT OR IGNORE INTO review_acknowledgements VALUES (?)', (fingerprint,))

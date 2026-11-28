@@ -1,6 +1,6 @@
 # TokenForge roadmap
 
-The CLI and local MCP server can search published application evidence offline. Discovery runs in parallel and brings new evidence into exact-AppId review. This status reflects reviewed main `dd35fa3`. The [operator handoff](HANDOFF.md) links the supported baseline and remaining acceptance work.
+The CLI and local MCP server can search published application evidence offline. Discovery runs in parallel and brings new evidence into exact-AppId review. This status reflects integrated main `5b1ee8f`. The [operator handoff](HANDOFF.md) links the supported baseline and remaining acceptance work.
 
 ## Shipped on main
 
@@ -24,10 +24,15 @@ The [declared release-candidate support](native-releases.md) is **Linux x64 offl
 | Linux x64 at `5a682d3` | [Local package receipt](m4-linux-x64-qualification.md) and [independent byte-for-byte reproduction](m4-linux-x64-reproduction.md). [#175](https://github.com/nathanmcnulty/TokenForge/pull/175) and [#177](https://github.com/nathanmcnulty/TokenForge/pull/177) merged. |
 | Windows x64 at `fe39376` | [Local qualification receipt](m4-windows-x64-qualification.md) for the tested Windows build. [#180](https://github.com/nathanmcnulty/TokenForge/pull/180) and the subsequent Python ZIP verification change [#181](https://github.com/nathanmcnulty/TokenForge/pull/181) merged. |
 
+## Merged stabilization
+
+- [#189](https://github.com/nathanmcnulty/TokenForge/pull/189) made the PowerShell CLI prefer SQLite for scope state ([#187](https://github.com/nathanmcnulty/TokenForge/issues/187)).
+- [#190](https://github.com/nathanmcnulty/TokenForge/pull/190) made SQLite initialization atomic and added snapshot schema validation ([#185](https://github.com/nathanmcnulty/TokenForge/issues/185), [#186](https://github.com/nathanmcnulty/TokenForge/issues/186)).
+- [#191](https://github.com/nathanmcnulty/TokenForge/pull/191) made weekly batch publication retryable ([#188](https://github.com/nathanmcnulty/TokenForge/issues/188)).
+
 ## Open work
 
 - [#151](https://github.com/nathanmcnulty/TokenForge/issues/151) remains open for candidate review. The [local exact-AppId queue](appid-batch-review.md) shipped in [#182](https://github.com/nathanmcnulty/TokenForge/pull/182). Verified promotion requires evidence of Microsoft ownership for the exact AppId.
 - [#116](https://github.com/nathanmcnulty/TokenForge/issues/116) remains open for live stale and relevant-change receipts across Graph and ARM, exact frozen resume after time or evidence changes, and verification that the reviewed local export matches the retained selection. [#184](https://github.com/nathanmcnulty/TokenForge/pull/184) added the pre-export integrity check. See the [acceptance breakdown](goals/01-trustworthy-bounded-collector.md#incremental-assessment-acceptance-under-116).
-- The public stabilization PRs have been reviewed and remain unmerged. SQLite snapshot constraints and atomic initialization are tracked in [#185](https://github.com/nathanmcnulty/TokenForge/issues/185) and [#186](https://github.com/nathanmcnulty/TokenForge/issues/186), with draft [#190](https://github.com/nathanmcnulty/TokenForge/pull/190). SQLite-first PowerShell scope state is tracked in [#187](https://github.com/nathanmcnulty/TokenForge/issues/187), with draft [#189](https://github.com/nathanmcnulty/TokenForge/pull/189). Weekly publication recovery is tracked in [#188](https://github.com/nathanmcnulty/TokenForge/issues/188), with draft [#191](https://github.com/nathanmcnulty/TokenForge/pull/191).
 
 Use the smallest relevant local Linux checks and record the source revision, command, outcome and evidence gaps. Hosted runs, live tenant activity and additional platform runs require separate authorization.

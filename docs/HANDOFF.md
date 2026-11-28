@@ -1,6 +1,6 @@
 # Current handoff
 
-Reviewed main `dd35fa3` includes the shipped CLI/MCP search and handoff, discovery reporting and replay, the exact-AppId queue, the public catalog publisher and the frozen-selection export check. The [roadmap](roadmap.md) links their receipts, pinned M4 qualifications and open stabilization PRs. Declared release-candidate support remains [Linux x64 offline](native-releases.md).
+Integrated main `5b1ee8f` includes the shipped CLI/MCP search and handoff, discovery reporting and replay, the exact-AppId queue, the public catalog publisher and the frozen-selection export check. The [roadmap](roadmap.md) links their receipts, pinned M4 qualifications and merged stabilization PRs. Declared release-candidate support remains [Linux x64 offline](native-releases.md).
 
 [#113](https://github.com/nathanmcnulty/TokenForge/issues/113) closed after independently reviewed catalog publication, readback and retry. [#115](https://github.com/nathanmcnulty/TokenForge/issues/115) closed after the scoped VM cycle. [#151](https://github.com/nathanmcnulty/TokenForge/issues/151) continues exact-AppId review. [#116](https://github.com/nathanmcnulty/TokenForge/issues/116) still needs live stale and relevant-change receipts, frozen resume across elapsed time or changed evidence, and verification that the reviewed local export matches the retained selection. See the [operational closeouts and remaining acceptance](goals/01-trustworthy-bounded-collector.md#operational-backlog-reconciliation).
 

@@ -122,8 +122,6 @@ jobs:
           path: |
             ${{ runner.temp }}/discovery-data/applications.json
             ${{ runner.temp }}/discovery-data/weekly-*.json
-            ${{ runner.temp }}/discovery-data/selection-deep-*.json
-            ${{ runner.temp }}/discovery-data/selection-deep.json
             ${{ runner.temp }}/discovery-data/coverage-*.json
             ${{ runner.temp }}/discovery-data/reports/*.json
             ${{ runner.temp }}/discovery-data/scopes/*.json
@@ -137,7 +135,6 @@ jobs:
           path: |
             ${{ runner.temp }}/plan/state.json
             ${{ runner.temp }}/plan/request.json
-            ${{ runner.temp }}/plan/selection-deep.json
           overwrite: true
           retention-days: 8
           if-no-files-found: error
@@ -149,8 +146,6 @@ jobs:
           path: |
             ${{ runner.temp }}/discovery-data/applications.json
             ${{ runner.temp }}/discovery-data/weekly-*.json
-            ${{ runner.temp }}/discovery-data/selection-deep-*.json
-            ${{ runner.temp }}/discovery-data/selection-deep.json
             ${{ runner.temp }}/discovery-data/coverage-*.json
             ${{ runner.temp }}/discovery-data/reports/*.json
             ${{ runner.temp }}/discovery-data/scopes/*.json
@@ -324,8 +319,6 @@ jobs:
           path: |
             ${{ runner.temp }}/discovery-data/applications.json
             ${{ runner.temp }}/discovery-data/weekly-*.json
-            ${{ runner.temp }}/discovery-data/selection-deep-*.json
-            ${{ runner.temp }}/discovery-data/selection-deep.json
             ${{ runner.temp }}/discovery-data/coverage-*.json
             ${{ runner.temp }}/discovery-data/reports/*.json
             ${{ runner.temp }}/discovery-data/scopes/*.json

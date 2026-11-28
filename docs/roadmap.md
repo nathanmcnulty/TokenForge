@@ -1,76 +1,38 @@
 # TokenForge roadmap
 
-The first release lets an operator use the CLI or a local MCP client to answer “Which Microsoft applications match these attributes, and what evidence supports each match?” Discovery runs alongside product development. Subsequent milestones connect search to an operator-run token request and qualify additional platforms.
+The CLI and local MCP server can search published application evidence offline. Discovery runs in parallel and brings new evidence into exact-AppId review. This status reflects integrated main `5b1ee8f`. The [operator handoff](HANDOFF.md) links the supported baseline and remaining acceptance work.
 
-## Starting point
+## Shipped on main
 
-At discovery-data revision `ec3d72d`, the published partitions contain 5,500 distinct identifiers. The verified partition has 2,066 IDs with matching evidence records. Of these, 1,837 record a newly added service principal, 227 an existing one, and two an owner observed in sign-in data. The other 3,434 IDs are non-verified. The total population of Microsoft-owned multi-tenant applications is unknown.
+| Milestone | Capability and evidence | Merged PR |
+| --- | --- | --- |
+| A1 | [Native catalog search and exact lookup](a1-catalog-search.md), with verified entries by default, explicit inclusion of non-verified entries, and provenance for each match. | [#167](https://github.com/nathanmcnulty/TokenForge/pull/167) |
+| A2 | [Local stdio MCP](a2-catalog-mcp.md) exposes the same search and lookup with offline CLI/MCP parity. | [#170](https://github.com/nathanmcnulty/TokenForge/pull/170) |
+| B1 | [Deterministic discovery coverage](discovery-coverage.md) accounts for pinned sources, overlap, review dispositions and evidence gaps. | [#166](https://github.com/nathanmcnulty/TokenForge/pull/166) |
+| B2 | [Offline discovery replay](catalog-candidate-ingestion.md#hand-public-changes-to-candidate-review) emits additions, changed claims, and reopened cases with provenance. | [#169](https://github.com/nathanmcnulty/TokenForge/pull/169) |
+| B3 | [Public discovery replay](b3-public-discovery-replay.md) checked three upstream source revisions on 2026-11-28. All matched the pin, yielding zero additions, changed claims or reopened cases. | [#172](https://github.com/nathanmcnulty/TokenForge/pull/172) |
+| M3 | [Configured-client handoff](m3-cli-handoff.md) produces a credential-free MCP plan. The operator runs it in the local CLI, which handles credentials and validates the issued result. The receipt covers mocked identity responses. | [#173](https://github.com/nathanmcnulty/TokenForge/pull/173) |
 
-Ownership, observation in a tenant outside the owner's tenant, and configured sign-in audience answer different questions. The verified evidence records mark the owner as outside the target tenant. The reviewed catalog snapshot has no configured sign-in-audience attribute in its verified application records. Search results should preserve that distinction.
+At the milestone catalog pin `ec3d72d`, the published partitions held 5,500 distinct IDs, including 2,066 verified IDs with matching evidence. Ownership, observation outside the owner's tenant, and configured sign-in audience are distinct fields. The verified application records at that pin lacked configured audience. The total population of Microsoft-owned multi-tenant applications is unknown. [Original milestone plan](https://github.com/nathanmcnulty/TokenForge/blob/dd35fa3540eb53686f7679b646af9fb34b522992/docs/roadmap.md)
 
-At main revision `f7bf35e`, PowerShell supports offline evidence lookup, and the native CLI has SQLite reporting and token acquisition code. The documented release candidate supports Linux x64 offline use. The first combined discovery run covered five sources over a 30-day window and found 17 previously uncataloged IDs. Review verified four, identified one managed identity, and left 12 unresolved. See the [existing lookup](../README.md#get-started), [native CLI support](native-cli.md), and [discovery milestone evidence](signin-review-provisioning-plan.md#milestone-evidence).
+## M4 distribution qualifications
 
-## Parallel milestones
+The [declared release-candidate support](native-releases.md) is **Linux x64 offline only**. The M4 receipts cover clean installation, offline catalog CLI, MCP stdio and parity, and the M3 handoff with mocked identity responses on these exact local candidates. Live authorization remains unqualified.
 
-Start A1 and B1 together. Agent A owns the CLI query, MCP adapter, and parity tests. Agent B owns the discovery scripts, reports, and replay fixtures. Both use the pinned catalog revision and a small shared query fixture maintained by A. B can propose additional fields with examples independently of the first release.
+| Candidate | Qualification |
+| --- | --- |
+| Linux x64 at `5a682d3` | [Local package receipt](m4-linux-x64-qualification.md) and [independent byte-for-byte reproduction](m4-linux-x64-reproduction.md). [#175](https://github.com/nathanmcnulty/TokenForge/pull/175) and [#177](https://github.com/nathanmcnulty/TokenForge/pull/177) merged. |
+| Windows x64 at `fe39376` | [Local qualification receipt](m4-windows-x64-qualification.md) for the tested Windows build. [#180](https://github.com/nathanmcnulty/TokenForge/pull/180) and the subsequent Python ZIP verification change [#181](https://github.com/nathanmcnulty/TokenForge/pull/181) merged. |
 
-### A1 · Search the published catalog from the native CLI
+## Merged stabilization
 
-Provide a documented command for search and exact-ID detail. Default to verified applications and allow explicit inclusion of non-verified entries. Support ID, name, resource, scope, and tenancy-evidence filters.
+- [#189](https://github.com/nathanmcnulty/TokenForge/pull/189) made the PowerShell CLI prefer SQLite for scope state ([#187](https://github.com/nathanmcnulty/TokenForge/issues/187)).
+- [#190](https://github.com/nathanmcnulty/TokenForge/pull/190) made SQLite initialization atomic and added snapshot schema validation ([#185](https://github.com/nathanmcnulty/TokenForge/issues/185), [#186](https://github.com/nathanmcnulty/TokenForge/issues/186)).
+- [#191](https://github.com/nathanmcnulty/TokenForge/pull/191) made weekly batch publication retryable ([#188](https://github.com/nathanmcnulty/TokenForge/issues/188)).
 
-Acceptance criteria
+## Open work
 
-- The pinned snapshot returns 2,066 distinct IDs by default and 5,500 with both partitions included.
-- Stable JSON identifies the catalog revision, partition, matching evidence, source, observation date, and unknown fields.
-- Fixtures cover missing audience, conflicting metadata, no match, and multiple requested scopes. All requested scopes must match one evidence row for the same resource.
+- [#151](https://github.com/nathanmcnulty/TokenForge/issues/151) remains open for candidate review. The [local exact-AppId queue](appid-batch-review.md) shipped in [#182](https://github.com/nathanmcnulty/TokenForge/pull/182). Verified promotion requires evidence of Microsoft ownership for the exact AppId.
+- [#116](https://github.com/nathanmcnulty/TokenForge/issues/116) remains open for live stale and relevant-change receipts across Graph and ARM, exact frozen resume after time or evidence changes, and verification that the reviewed local export matches the retained selection. [#184](https://github.com/nathanmcnulty/TokenForge/pull/184) added the pre-export integrity check. See the [acceptance breakdown](goals/01-trustworthy-bounded-collector.md#incremental-assessment-acceptance-under-116).
 
-### A2 · Release searchable CLI and MCP interfaces
-
-After A1, expose the same query implementation through a local stdio MCP server with `search_applications` and `get_application`. The [Linux walkthrough and receipt](a2-catalog-mcp.md) use one catalog snapshot through both interfaces.
-
-Acceptance criteria
-
-- A fresh local MCP client can list the tools, search with bounded pagination in deterministic order, and retrieve an exact record.
-- CLI and MCP return the same IDs, catalog revision, and supporting evidence for the shared fixture. Both complete the walkthrough offline without credentials.
-
-### B1 · Measure discovery coverage
-
-Build a [deterministic offline report](discovery-coverage.md) from pinned partitions, upstream captures, and retained review receipts. Measure distinct IDs, overlap and unique contributions by source, review dispositions, and gaps in ownership and tenancy evidence.
-
-Acceptance criteria
-
-- A second run on the same inputs reproduces the report. The report reconciles both partitions and accounts separately for all 17 candidates in the recorded review batch.
-- The report attributes new candidates to sources wherever the retained evidence permits and labels missing inputs and unknown coverage explicitly.
-
-### B2 · Automate the next discovery increment
-
-After B1, extend the [existing delta and review workflow](catalog-candidate-ingestion.md) to compare a previous snapshot with a newer retained capture. Emit deduplicated additions, changed claims, provenance, and reasons for review.
-
-Acceptance criteria
-
-- An unchanged replay adds zero review items. A changed capture identifies the source of each change and reopens an unresolved case when new evidence arrives.
-- An interrupted or incomplete replay records its coverage gap. Verified promotion follows the existing exact-AppId ownership review.
-
-## After the searchable release
-
-### M3 · Hand off a token request to the local CLI
-
-Add an MCP planning tool that gives the operator a local CLI handoff for a resource and requested scopes using an explicitly configured, authorized client. Reuse the [existing scoped-token workflow](scope-token-workflow.md). The CLI checks the issued result and retains responsibility for handling credentials.
-
-Acceptance criteria
-
-- Mocked identity responses exercise success, missing scopes, wrong audience, and required user interaction through the handoff.
-- MCP receives neither access nor refresh credentials. Any separately authorized live qualification has its own receipt.
-
-### M4 · Qualify cross-platform distribution
-
-Apply the A2 walkthrough and M3 configured-client scenarios to each platform, starting with Linux x64. See the [Linux x64 package receipt](m4-linux-x64-qualification.md), [Linux x64 reproduction](m4-linux-x64-reproduction.md), and [Windows x64 package receipt](m4-windows-x64-qualification.md) for pinned candidates and capability results. Additional targets require explicit authorization.
-
-Acceptance criteria
-
-- Track installation, offline query, MCP stdio startup, and authorization separately for each OS and architecture tested.
-- Each published support claim identifies the package revision and a passing receipt for that capability. Untested capabilities remain marked as such.
-
-## Agent handoff and completion
-
-Use one issue per milestone with its owner, dependencies, pinned inputs, deliverable, and acceptance cases. Start from current main. Commit and push scoped changes after the smallest relevant local Linux checks. Record the revision, command, outcome, and remaining unknowns in the milestone receipt. Reuse retained evidence for discovery replay. Hosted runs, live tenant activity, and additional platform runs require separate authorization.
+Use the smallest relevant local Linux checks and record the source revision, command, outcome and evidence gaps. Hosted runs, live tenant activity and additional platform runs require separate authorization.

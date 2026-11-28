@@ -1,6 +1,12 @@
-# Current public metadata health and workstation loop
+# Current handoff
 
-PR #127 adds an accounted MicrosoftApps adapter. A Linux x64 package replayed retained real public responses into a complete snapshot of 5,467 admissible candidates and 201 conflicts; one malformed documentation row was quarantined and one zero placeholder excluded. Local SQLite import, repeat import, status and nonempty name/ID lookups passed. These results do not establish tenant access or token availability, and they do not prove a fresh hosted schema-2 collection or artifact transfer. See [the exact validation and limitations](microsoftapps-adapter-validation.json) and [the operator guide](public-metadata-health.md). Packages, raw inputs and receipts remain local; dormant jobs remain unchanged. Keep #113, #115 and #116 open for their separate acceptance criteria.
+Integrated main `5b1ee8f` includes the shipped CLI/MCP search and handoff, discovery reporting and replay, the exact-AppId queue, the public catalog publisher and the frozen-selection export check. The [roadmap](roadmap.md) links their receipts, pinned M4 qualifications and merged stabilization PRs. Declared release-candidate support remains [Linux x64 offline](native-releases.md).
+
+[#113](https://github.com/nathanmcnulty/TokenForge/issues/113) closed after independently reviewed catalog publication, readback and retry. [#115](https://github.com/nathanmcnulty/TokenForge/issues/115) closed after the scoped VM cycle. [#151](https://github.com/nathanmcnulty/TokenForge/issues/151) continues exact-AppId review. [#116](https://github.com/nathanmcnulty/TokenForge/issues/116) still needs live stale and relevant-change receipts, frozen resume across elapsed time or changed evidence, and verification that the reviewed local export matches the retained selection. See the [operational closeouts and remaining acceptance](goals/01-trustworthy-bounded-collector.md#operational-backlog-reconciliation).
+
+## Historical public metadata health and workstation loop
+
+PR #127 added an accounted MicrosoftApps adapter. A Linux x64 package replayed retained real public responses into a complete snapshot of 5,467 admissible candidates and 201 conflicts; one malformed documentation row was quarantined and one zero placeholder excluded. Local SQLite import, repeat import, status and nonempty name/ID lookups passed. These results do not establish tenant access or token availability, and they do not prove a fresh hosted schema-2 collection or artifact transfer. See [the exact validation and limitations](microsoftapps-adapter-validation.json) and [the operator guide](public-metadata-health.md). Packages, raw inputs and receipts remain local; dormant jobs remain unchanged. At that checkpoint, #113, #115 and #116 were open.
 
 ## Earlier hosted trial (historical)
 
@@ -9,7 +15,7 @@ Main includes #124's synthetic compatibility milestone and #125's dormant-workfl
 shell fix. The public-health path uses ordinary named-run artifact transfer and
 local SQLite; older Goal6 publication research is not a prerequisite.
 
-The current source adds private workstation name/AppId lookup, per-source saved
+The trial source added private workstation name/AppId lookup, per-source saved
 status and accepted-binary source-overlay packaging. An approved fresh hosted
 collection at `6ab34622928b500f068984f75153b17c5fc2a9d8`, run `42266672386`, passed
 using the exact published code-only package from source `1d6617e6f724fc27fc6e7e64b3ea3dbd407b7168`.
@@ -24,14 +30,13 @@ lookup demonstrates nonempty results. The accepted code package was explicitly
 approved for public prerelease publication; raw source inputs, ZIP/import receipts,
 private catalog and lookup output stay local. The completed trial job is again
 quarantined. No schedule, old credentialed workflow, permission/protection change,
-merge or private evidence publication occurred. Keep #113/#115/#116 open for their
-actual remaining acceptance criteria.
+merge or private evidence publication occurred. At the time of the trial, #113, #115 and #116 were open.
 
 Earlier handoffs below describe historical revisions and approval states.
 
-# PR123 corrected offline-v1 acceptance
+# Historical PR123 corrected offline-v1 acceptance
 
-Current corrected package/source: `76efe6e878ed0a1c2d4c9dba36657c6677e8c2d7`. Read [the current correction acceptance](offline-v1-convergence.md#current-correction-and-final-acceptance) and [directly audited correction receipt](pr123-correction-validation.json). Both source and packaged affected checks pass 70/0/0; actual expiry runner exits 1  with SessionExpired/zero counters while its harness exits 0. Raw evidence/archive were inspected directly. Retire #100/#117–121 and close #114 only after Nathan approves exact reviewed merge/cleanup; keep #113/#115/#116 open and #69/#74 parked. Earlier handoffs below retain historical source identities and limitations.
+Corrected package/source at review: `76efe6e878ed0a1c2d4c9dba36657c6677e8c2d7`. Read [the current correction acceptance](offline-v1-convergence.md#current-correction-and-final-acceptance) and [directly audited correction receipt](pr123-correction-validation.json). Both source and packaged affected checks pass 70/0/0; actual expiry runner exits 1  with SessionExpired/zero counters while its harness exits 0. Raw evidence/archive were inspected directly. At that review, the proposed cleanup was to retire #100/#117–121, close #114 after approval and merge, keep #113/#115/#116 open, and park #69/#74. Earlier handoffs below retain historical source identities and limitations.
 
 # Linux x64 offline-v1 convergence for final review
 

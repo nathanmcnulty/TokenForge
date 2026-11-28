@@ -11,7 +11,14 @@ internal static class SqliteSnapshotChecks
         if (!OperatingSystem.IsLinux()) return;
         string root = Path.Combine(Path.GetTempPath(), "TokenForge-snapshot-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        void Sql(string path, string sql) { using var db = new SqliteConnection("Data Source=" + path + ";Pooling=False"); db.Open(); using var cmd = db.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
+        object? Sql(string path, string sql)
+        {
+            using var db = new SqliteConnection("Data Source=" + path + ";Pooling=False");
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = sql;
+            return cmd.ExecuteScalar();
+        }
         try
         {
             string source = Path.Combine(root, "scopes.sqlite"), snapshot = Path.Combine(root, "snapshot.sqlite");
@@ -29,7 +36,25 @@ internal static class SqliteSnapshotChecks
             check(((int)File.GetUnixFileMode(snapshot) & 511) == 384);
             using (var restored = new EvidenceStore(snapshot, readOnly:true)) check(restored.Pending(plan) == original && JsonDocument.Parse(original).RootElement.GetArrayLength() == 0);
             string restoredPath = Path.Combine(root, "restored.sqlite"); SqliteSnapshot.Save(snapshot, restoredPath, "scopes");
-            using (var restored = new EvidenceStore(restoredPath, readOnly:true)) check(restored.Pending(plan) == original);
+            using (var restored = new EvidenceStore(restoredPath, requireExisting: true))
+            {
+                check(restored.Pending(plan) == original);
+                check((string?)Sql(restoredPath, "SELECT outcome FROM checkpoints;") == "Failed");
+                restored.Complete(plan, "11111111-1111-1111-1111-111111111111", "Succeeded");
+                check((string?)Sql(restoredPath, "SELECT outcome FROM checkpoints;") == "Succeeded");
+                check(Convert.ToInt32(Sql(restoredPath, "SELECT count(*) FROM checkpoints;")) == 1);
+            }
+            Sql(restoredPath, """
+                ALTER TABLE checkpoints RENAME TO old_checkpoints;
+                CREATE TABLE checkpoints(plan TEXT NOT NULL,client TEXT NOT NULL,outcome TEXT NOT NULL,completed TEXT NOT NULL);
+                INSERT INTO checkpoints SELECT * FROM old_checkpoints;
+                DROP TABLE old_checkpoints;
+                """);
+            string invalidRestore = Path.Combine(root, "invalid-restore.sqlite");
+            byte[] malformed = File.ReadAllBytes(restoredPath);
+            reject(() => SqliteSnapshot.Save(restoredPath, invalidRestore, "scopes"));
+            check(!File.Exists(invalidRestore) && malformed.SequenceEqual(File.ReadAllBytes(restoredPath)));
+            check((string?)Sql(source, "SELECT outcome FROM checkpoints;") == "Failed");
             byte[] saved = File.ReadAllBytes(snapshot); reject(() => SqliteSnapshot.Save(source, snapshot, "scopes")); check(saved.SequenceEqual(File.ReadAllBytes(snapshot)));
             reject(() => SqliteSnapshot.Save(source, source, "scopes"));
             reject(() => SqliteSnapshot.Save(source, Path.Combine(root,"wrong.sqlite"), "flows"));
@@ -54,7 +79,7 @@ internal static class SqliteSnapshotChecks
             reject(() => SqliteSnapshot.Save(corrupt,Path.Combine(root,"bad.sqlite"),"scopes"));
             string flow = Path.Combine(root,"flows.sqlite"); using(var f=new FlowEvidenceStore(flow)){}
             var flowResult=SqliteSnapshot.Save(flow,Path.Combine(root,"flows-copy.sqlite"),"flows"); check(flowResult.ApplicationId==0x54464746);
-            Sql(flow,"DROP TABLE flow_attempts; CREATE TABLE flow_attempts(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,slot TEXT NOT NULL,plan TEXT NOT NULL,observed TEXT NOT NULL,outcome TEXT NOT NULL,payload TEXT NOT NULL); INSERT INTO flow_attempts(id,slot,plan,observed,outcome,payload) VALUES('id','slot','missing','2026-01-01T00:00:00Z','Failed','{}');");
+            Sql(flow,"PRAGMA foreign_keys=OFF; INSERT INTO flow_attempts(id,slot,plan,observed,outcome,payload) VALUES('id','slot','missing','2026-01-01T00:00:00Z','Failed','{}');");
             reject(()=>SqliteSnapshot.Save(flow,Path.Combine(root,"orphan.sqlite"),"flows"));
             string app=Path.Combine(root,"applications.sqlite"); using(var a=new ApplicationCatalogStore(app)){}
             Sql(app,"PRAGMA user_version=1;");
@@ -67,7 +92,8 @@ internal static class SqliteSnapshotChecks
                 Sql(app,objectSql); reject(()=>SqliteSnapshot.Save(app,Path.Combine(root,"prefix.sqlite"),"applications"));
                 Sql(app,"DROP " + (objectSql.Contains("TRIGGER") ? "TRIGGER" : objectSql.Contains("VIEW") ? "VIEW" : "TABLE") + " sqlitex_bad;");
             }
-            Sql(app,"DROP TABLE catalog_info; CREATE TABLE catalog_info(id INTEGER PRIMARY KEY,created TEXT NOT NULL,updated TEXT NOT NULL); INSERT INTO catalog_info VALUES(2,'2026-01-01T00:00:00.0000000+00:00','2026-01-01T00:00:00.0000000+00:00');");
+            // A valid DDL definition can still contain invalid metadata.
+            Sql(app,"INSERT INTO catalog_info VALUES(1,'2026-01-02T00:00:00.0000000+00:00','2026-01-01T00:00:00.0000000+00:00');");
             reject(()=>SqliteSnapshot.Save(app,Path.Combine(root,"aux.sqlite"),"applications"));Sql(app,"DELETE FROM catalog_info;");
             Sql(app,"CREATE TRIGGER bad AFTER INSERT ON catalog_apps BEGIN DELETE FROM catalog_apps; END;");
             reject(()=>SqliteSnapshot.Save(app,Path.Combine(root,"trigger.sqlite"),"applications"));
@@ -80,7 +106,70 @@ internal static class SqliteSnapshotChecks
             Sql(source,"DELETE FROM sources;");
             Sql(source,"UPDATE plans SET payload='[]';"); reject(()=>SqliteSnapshot.Save(source,Path.Combine(root,"plan-corrupt.sqlite"),"scopes"));
             check(!File.Exists(Path.Combine(root,"plan-corrupt.sqlite")) && !Directory.EnumerateFiles(root,"*.tmp*").Any());
+            CheckInitialization(root, check, reject);
         }
         finally { Directory.Delete(root,true); }
     }
+
+    private static void CheckInitialization(string root, Action<bool> check, Action<Action> reject)
+    {
+        foreach (var (domain, open) in new (string, Func<string, IDisposable>)[]
+        {
+            ("scopes", path => new EvidenceStore(path)),
+            ("flows", path => new FlowEvidenceStore(path)),
+            ("applications", path => new ApplicationCatalogStore(path))
+        })
+        {
+            string path = Path.Combine(root, domain + "-first-open.sqlite");
+            using var start = new ManualResetEventSlim();
+            var openers = Enumerable.Range(0, 4).Select(_ => Task.Factory.StartNew(() =>
+            {
+                start.Wait();
+                using var store = open(path);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+            start.Set();
+            Task.WaitAll(openers);
+            check(SqliteSnapshot.Save(path, path + ".copy", domain).Bytes > 0);
+        }
+
+        string retryPath = PrivatePath.Prepare(Path.Combine(root, "retry.sqlite"));
+        using (var blocker = new SqliteConnection("Data Source=" + retryPath + ";Pooling=False"))
+        {
+            blocker.Open();
+            using var read = blocker.BeginTransaction(deferred: true);
+            using var query = blocker.CreateCommand();
+            query.Transaction = read;
+            query.CommandText = "SELECT count(*) FROM sqlite_schema;";
+            check(Convert.ToInt32(query.ExecuteScalar()) == 0);
+            try
+            {
+                using var unexpected = new EvidenceStore(retryPath);
+                check(false);
+            }
+            catch (SqliteException e) when (e.SqliteErrorCode == 5) { check(true); }
+
+            query.CommandText = "SELECT application_id, user_version FROM pragma_application_id(), pragma_user_version();";
+            using var markers = query.ExecuteReader();
+            check(markers.Read() && markers.GetInt32(0) == 0 && markers.GetInt32(1) == 0);
+        }
+        check(new FileInfo(retryPath).Length == 0);
+        reject(() => new EvidenceStore(retryPath, requireExisting: true));
+        using (var retry = new EvidenceStore(retryPath)) { }
+        check(SqliteSnapshot.Save(retryPath, retryPath + ".copy", "scopes").StoreVersion == 1);
+
+        string unrelated = PrivatePath.Prepare(Path.Combine(root, "unrelated.sqlite"));
+        using (var db = new SqliteConnection("Data Source=" + unrelated + ";Pooling=False"))
+        {
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES('preserve');";
+            command.ExecuteNonQuery();
+        }
+        byte[] original = File.ReadAllBytes(unrelated);
+        reject(() => new EvidenceStore(unrelated));
+        reject(() => new FlowEvidenceStore(unrelated));
+        reject(() => new ApplicationCatalogStore(unrelated));
+        check(original.SequenceEqual(File.ReadAllBytes(unrelated)));
+    }
+
 }

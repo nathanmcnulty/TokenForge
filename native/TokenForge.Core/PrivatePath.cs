@@ -60,7 +60,10 @@ public static class PrivatePath
         {
             var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
             if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using var file = new FileStream(path, options);
+            FileStream file;
+            try { file = new FileStream(path, options); }
+            catch (IOException) when (File.Exists(path)) { return ValidateExisting(path); }
+            file.Dispose();
             if(OperatingSystem.IsWindows())
             {
                 var sid=WindowsIdentity.GetCurrent().User!;var acl=new FileSecurity();

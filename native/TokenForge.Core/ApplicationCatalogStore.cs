@@ -16,33 +16,7 @@ public sealed class ApplicationCatalogStore : IDisposable
     private readonly SqliteConnection connection;
     public ApplicationCatalogStore(string path, bool readOnly = false)
     {
-        if(readOnly && !File.Exists(path)) throw Invalid();
-        var empty=!File.Exists(path) || new FileInfo(path).Length==0;
-        path=PrivatePath.Prepare(path);
-        connection=new SqliteConnection(new SqliteConnectionStringBuilder {DataSource=path,Pooling=false,DefaultTimeout=5,Mode=readOnly?SqliteOpenMode.ReadOnly:SqliteOpenMode.ReadWrite}.ToString());
-        try {
-            connection.Open();using var command=connection.CreateCommand();
-            command.CommandText="PRAGMA application_id;";var app=Convert.ToInt32(command.ExecuteScalar());
-            command.CommandText="PRAGMA user_version;";var version=Convert.ToInt32(command.ExecuteScalar());
-            if(!empty && (app!=0x54464741 || version is not (1 or 2)) || empty && readOnly) throw Invalid();
-            command.CommandText="PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;";command.ExecuteNonQuery();
-            if(!empty)return;
-            using var transaction=connection.BeginTransaction();command.Transaction=transaction;
-            command.CommandText="""
-                CREATE TABLE catalog_info(id INTEGER PRIMARY KEY CHECK(id=1),created TEXT NOT NULL,updated TEXT NOT NULL);
-                CREATE TABLE catalog_apps(id TEXT PRIMARY KEY,first TEXT NOT NULL,last TEXT NOT NULL);
-                CREATE TABLE catalog_runs(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,observed TEXT NOT NULL,payload TEXT NOT NULL,request TEXT);
-                CREATE TABLE catalog_origins(id TEXT PRIMARY KEY,kind TEXT NOT NULL,observed TEXT NOT NULL,run TEXT NOT NULL REFERENCES catalog_runs(id),payload TEXT NOT NULL);
-                CREATE TABLE catalog_records(app TEXT NOT NULL REFERENCES catalog_apps(id),origin TEXT NOT NULL,first TEXT NOT NULL,last TEXT NOT NULL,present INTEGER NOT NULL,hash TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(app,origin),FOREIGN KEY(origin) REFERENCES catalog_origins(id) DEFERRABLE INITIALLY DEFERRED);
-                CREATE INDEX catalog_origin ON catalog_records(origin,app);
-                CREATE TABLE catalog_versions(sequence INTEGER PRIMARY KEY AUTOINCREMENT,app TEXT NOT NULL,origin TEXT NOT NULL,id TEXT NOT NULL,first TEXT NOT NULL,last TEXT NOT NULL,payload TEXT NOT NULL,hash TEXT NOT NULL,UNIQUE(app,origin,id),FOREIGN KEY(app,origin) REFERENCES catalog_records(app,origin));
-                CREATE INDEX catalog_history ON catalog_versions(app,origin,first,last,sequence);
-                CREATE INDEX catalog_version_payload ON catalog_versions(app,origin,hash);
-                PRAGMA application_id=1413891905; PRAGMA user_version=2;
-                """;
-            command.ExecuteNonQuery();transaction.Commit();command.Transaction=null;
-            command.CommandText="PRAGMA journal_mode=WAL;";command.ExecuteNonQuery();
-        }catch{connection.Dispose();throw;}
+        connection = SqliteStore.Open(path, SqliteStore.Applications, readOnly, requireExisting: false, Invalid());
     }
     public object Update(string json)
     {

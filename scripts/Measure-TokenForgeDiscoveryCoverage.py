@@ -3,7 +3,6 @@
 
 import argparse
 from collections import Counter
-import hashlib
 from itertools import combinations
 import json
 from pathlib import Path
@@ -11,11 +10,11 @@ import subprocess
 import sys
 
 from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, decode
+from tokenforge_public_membership import capture_ids
 
 
 RECEIPT = Path(__file__).resolve().parents[1] / 'docs/discovery-coverage-issue-151.json'
 SOURCES = ('microsoftApps', 'resources', 'roadtools')
-ZERO_ID = '00000000-0000-0000-0000-000000000000'
 SIGN_IN_STREAMS = ('interactiveUser', 'nonInteractiveUser', 'servicePrincipal', 'managedIdentity')
 
 
@@ -44,34 +43,6 @@ def set_metrics(sources, catalog_ids):
             for left, right in combinations(sources, 2)
         ],
     }
-
-
-def capture_ids(name, path, sha256):
-    # Only project identity membership from the exact published bytes.
-    with path.open('rb') as stream:
-        raw = stream.read(8388609)
-    if len(raw) > 8388608 or hashlib.sha256(raw).hexdigest() != sha256:
-        raise ValueError(f'{name} capture exceeds the size limit or fails the pinned SHA-256')
-    data = decode(raw)
-    if name == 'roadtools':
-        values = list(data['apps']) + list(data['resourceidentifiers'].values())
-        for app in data['apps'].values():
-            values.extend(app['scopes'])
-    elif name == 'resources':
-        values = [row['resourceId'] for row in data]
-    else:
-        values = []
-        for row in data:
-            value = row['AppId']
-            if row['Source'] == 'EntraDocs':
-                value = value.strip()
-                if not app_id_is_canonical(value.lower()) and value.lower() != ZERO_ID:
-                    continue
-            values.append(value)
-    ids = {value.lower() for value in values} - {ZERO_ID}
-    if not all(app_id_is_canonical(value) for value in ids):
-        raise ValueError(f'{name} capture contains an invalid AppId')
-    return ids
 
 
 def partitions(catalog):

@@ -2,6 +2,8 @@
 
 Both commands pin a full Git commit ID and require its relevant Git objects to be present locally. They fail if a partial clone is missing an object needed for the report. When they compare identifiers, they use `applications.json` and `applications.non-verified.json` from that commit. Novelty is measured against the union of those partitions. Keep any live sign-in report in private storage. These commands emit reports to standard output and leave Git and catalog verification state intact.
 
+Use the [local exact-AppId reviewer](appid-batch-review.md) to process a saved issue batch and incoming reviewed evidence through a durable review queue.
+
 ## Compare retained public source observations
 
 ```bash

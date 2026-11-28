@@ -165,6 +165,56 @@ Describe 'Frozen queue integration' {
   Remove-Item "$bundle/selection-deep.json"
   {& "$PSScriptRoot/../scripts/Invoke-TokenForgeCiDiscovery.ps1" -DataPath $data -WeeklyStatePath "$bundle/state.json" -ChunkIndex 0 -PublicOnly}|Should -Throw '*Missing frozen evidence*'
  }
+ It 'refuses a missing or changed transported selection before publishing worker output' {
+  $null=& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Deep -DeepMaxApplications 1
+  $before=Get-Content "$data/weekly-deep.json" -Raw
+  $path=Join-Path $bundle selection-deep.json
+  $selection=Get-Content $path -Raw
+  Remove-Item -LiteralPath $path
+  {& $runner -Action Publish -DataPath $data -BundlePath $bundle -Mode Deep}|Should -Throw '*Missing frozen evidence*'
+  Set-Content -LiteralPath $path -Value $selection.Replace('MissingEvidence','StaleEvidence')
+  {& $runner -Action Publish -DataPath $data -BundlePath $bundle -Mode Deep}|Should -Throw '*binding*'
+  (Get-Content "$data/weekly-deep.json" -Raw)|Should -BeExactly $before
+  Test-Path "$data/scopes"|Should -BeFalse
+ }
+ It 'preserves the selected plan and generation during export and no-work retry' {
+  $previous=New-QueueState $now.AddHours(-12)
+  Save-TfCiAtomicJson $previous (Join-Path $data weekly-deep.json)
+  $changed=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson(($discovery|ConvertTo-Json -Depth 100))
+  $changed.Applications[-1].RedirectUris+=@('https://login.microsoftonline.com/organizations/oauth2/nativeclient')
+  Mock Update-TokenForgeDiscovery {$changed}
+  $null=& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Deep -DeepMaxApplications 2
+  $state=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson((Get-Content "$bundle/state.json" -Raw))
+  $frozen=Read-TfCiEvidenceSelection $state $bundle
+  $frozen.Queue.Items.Reason|Should -Be @('ChangedPublicHints','StaleEvidence')
+  $generation=Get-TfCiEvidenceSelectionPath $data $state.EvidenceSelectionSha256
+  $before=(Get-FileHash -LiteralPath $generation).Hash
+  $result=Join-Path $bundle result-0
+  $null=New-Item -ItemType Directory $result
+  Save-TfCiAtomicJson ([ordered]@{
+   SchemaVersion=2;PlanId=$state.PlanId;Index=0;Attempt=1;Status='Complete'
+   Assessed=2;Successful=0;AssessedPairs=4;SuccessfulPairs=0;DurationSeconds=1
+   ObservedAt=[DateTimeOffset]::UtcNow.ToString('o')
+  }) (Join-Path $result receipt.json)
+  Save-TfCiAtomicJson ([ordered]@{
+   SchemaVersion=1;Observations=@()
+   Disclaimer='Observed scopes are session/tenant dependent, not universal consent or guaranteed API access.'
+  }) (Join-Path $result scopes.json)
+  $report=& $runner -Action Publish -DataPath $data -BundlePath $bundle -Mode Deep
+  $report.AssessedPairs|Should -Be 4
+  $report.SuccessfulPairs|Should -Be 0
+  $export=(Get-FileHash -LiteralPath "$data/scopes/chunk-0000.json").Hash
+  Remove-Item -LiteralPath $result -Recurse
+  $null=& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Deep
+  (Get-Content "$bundle/request.json" -Raw|ConvertFrom-Json).Indices.Count|Should -Be 0
+  $null=& $runner -Action Publish -DataPath $data -BundlePath $bundle -Mode Deep
+  $retained=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson((Get-Content "$data/weekly-deep.json" -Raw))
+  $retained.PlanId|Should -BeExactly $state.PlanId
+  $retained.EvidenceSelectionSha256|Should -BeExactly $state.EvidenceSelectionSha256
+  (Get-FileHash -LiteralPath "$bundle/selection-deep.json").Hash|Should -BeExactly $before
+  (Get-FileHash -LiteralPath $generation).Hash|Should -BeExactly $before
+  (Get-FileHash -LiteralPath "$data/scopes/chunk-0000.json").Hash|Should -BeExactly $export
+ }
  It 'keeps native report compatibility while rejecting invalid selection markers' {
   $null=& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Deep
   $s=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson((Get-Content "$data/weekly-deep.json" -Raw))

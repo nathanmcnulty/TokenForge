@@ -112,49 +112,20 @@ public static class SqliteSnapshot
         using var command = connection.CreateCommand(); command.Transaction = transaction;
         int Value(string sql) { command.CommandText = sql; return Convert.ToInt32(command.ExecuteScalar()); }
         int app = Value("PRAGMA application_id;"), version = Value("PRAGMA user_version;");
-        int expected = domain switch { "scopes" => 0x54464745, "flows" => 0x54464746, _ => 0x54464741 };
-        if (app != expected || (domain == "applications" ? version is not (1 or 2) : version != 1)) throw new InvalidOperationException();
+        var schema = domain switch
+        {
+            "scopes" => SqliteStore.Scopes,
+            "flows" => SqliteStore.Flows,
+            _ => SqliteStore.Applications
+        };
+        if (!schema.Supports(app, version)) throw new InvalidOperationException();
         long pages = Value("PRAGMA page_count;"), pageSize = Value("PRAGMA page_size;");
         if (pages <= 0 || pages * pageSize > MaxBytes) throw new InvalidOperationException();
         command.CommandText = "PRAGMA integrity_check;";
         using (var reader = command.ExecuteReader()) if (!reader.Read() || reader.GetString(0) != "ok" || reader.Read()) throw new InvalidOperationException();
         command.CommandText = "PRAGMA foreign_key_check;";
         using (var reader = command.ExecuteReader()) if (reader.Read()) throw new InvalidOperationException();
-        // Unknown executable schema objects are never promoted into a restored operational store.
-        string[] tables = domain switch
-        {
-            "scopes" => new[] { "observations", "sources", "registration_attempts", "plans", "checkpoints" },
-            "flows" => new[] { "flow_plans", "flow_attempts" },
-            _ => new[] { "catalog_info", "catalog_apps", "catalog_runs", "catalog_origins", "catalog_records", "catalog_versions" }
-        };
-        command.CommandText = "SELECT type,name FROM sqlite_schema WHERE substr(name,1,7) <> 'sqlite_';";
-        var found = new HashSet<string>(StringComparer.Ordinal);
-        using (var reader = command.ExecuteReader())
-            while (reader.Read())
-            {
-                string type = reader.GetString(0), name = reader.GetString(1);
-                if (type == "table") { if (!tables.Contains(name, StringComparer.Ordinal) || !found.Add(name)) throw new InvalidOperationException(); }
-                else if (type != "index" || !(domain switch {
-                    "scopes" => new[] { "coverage" }, "flows" => new[] { "flow_context", "flow_latest" },
-                    _ => new[] { "catalog_origin", "catalog_history", "catalog_version_payload" }
-                }).Contains(name, StringComparer.Ordinal)) throw new InvalidOperationException();
-            }
-        if (!found.SetEquals(tables)) throw new InvalidOperationException();
-        var columns = new Dictionary<string, string>(StringComparer.Ordinal) {
-            ["observations"]="id,tenant,principal,client,resource,observed,payload", ["sources"]="observation_id,source,imported",
-            ["registration_attempts"]="id,payload", ["plans"]="id,batch_size,payload", ["checkpoints"]="plan,client,outcome,completed",
-            ["flow_plans"]="id,tenant,principal,client,resource,planned,payload", ["flow_attempts"]="sequence,id,slot,plan,observed,outcome,payload",
-            ["catalog_info"]="id,created,updated", ["catalog_apps"]="id,first,last", ["catalog_runs"]="sequence,id,kind,observed,payload,request",
-            ["catalog_origins"]="id,kind,observed,run,payload", ["catalog_records"]="app,origin,first,last,present,hash,payload,digest",
-            ["catalog_versions"]="sequence,app,origin,id,first,last,payload,hash"
-        };
-        foreach (string table in tables)
-        {
-            command.CommandText = "PRAGMA table_xinfo(" + table + ");";
-            var names = new List<string>(); using var reader = command.ExecuteReader();
-            while (reader.Read()) { if (reader.GetInt32(6) != 0) throw new InvalidOperationException(); names.Add(reader.GetString(1)); }
-            if (string.Join(",", names) != columns[table]) throw new InvalidOperationException();
-        }
+        schema.ValidateDefinition(command);
         if (domain == "scopes")
         {
             command.CommandText = "SELECT source,imported FROM sources;"; long total = 0;

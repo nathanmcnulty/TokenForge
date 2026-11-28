@@ -11,34 +11,7 @@ public sealed class EvidenceStore : IDisposable
     private static readonly HashSet<string> Fields = new("ClientId ResourceId Outcome TenantFingerprint PrincipalFingerprint ObservedAt Protocol Spa RedirectFingerprint RequestedScopes ResponseScopes ScpScopes ClaimsReadable HasScpClaim NamespaceVerification RequestVerification SignatureValidated ErrorCodes AttemptCount ElapsedSeconds CatalogHash PlanFingerprint ComparisonContext".Split(' '), StringComparer.Ordinal);
     public EvidenceStore(string path, bool readOnly = false, bool requireExisting = false)
     {
-        if((readOnly || requireExisting) && !File.Exists(path)) throw new InvalidOperationException("Evidence database does not exist.");
-        var wasEmpty=!File.Exists(path) || new FileInfo(path).Length==0;
-        path = readOnly || requireExisting ? PrivatePath.ValidateExisting(path) : PrivatePath.Prepare(path);
-        connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false, DefaultTimeout = 5, Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWrite }.ToString());
-        connection.Open();
-        using var command = connection.CreateCommand();
-        try
-        {
-            command.CommandText="PRAGMA application_id;";var applicationId=Convert.ToInt32(command.ExecuteScalar());
-            command.CommandText="PRAGMA user_version;";var version=Convert.ToInt32(command.ExecuteScalar());
-            if(!wasEmpty && (applicationId!=0x54464745 || version!=1)) throw new InvalidOperationException("Unknown evidence database format.");
-            if((readOnly || requireExisting) && wasEmpty) throw new InvalidOperationException("Evidence database is not initialized.");
-            command.CommandText="PRAGMA trusted_schema=OFF;";command.ExecuteNonQuery();
-            if(!wasEmpty) return;
-        }
-        catch{connection.Dispose();throw;}
-        command.CommandText = """
-            PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS observations(id TEXT PRIMARY KEY,tenant TEXT,principal TEXT,client TEXT NOT NULL,resource TEXT NOT NULL,observed TEXT NOT NULL,payload TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS coverage ON observations(tenant,principal,resource,client,observed);
-            CREATE TABLE IF NOT EXISTS sources(observation_id TEXT NOT NULL,source TEXT NOT NULL,imported TEXT NOT NULL,PRIMARY KEY(observation_id,source));
-            CREATE TABLE IF NOT EXISTS registration_attempts(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,batch_size INTEGER NOT NULL,payload TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS checkpoints(plan TEXT NOT NULL,client TEXT NOT NULL,outcome TEXT NOT NULL,completed TEXT NOT NULL,PRIMARY KEY(plan,client));
-            PRAGMA application_id=1413891909;
-            PRAGMA user_version=1;
-            """;
-        command.ExecuteNonQuery();
+        connection = SqliteStore.Open(path, SqliteStore.Scopes, readOnly, requireExisting, new InvalidOperationException("Unknown evidence database format."));
     }
     public int Import(string json, string source)
     {

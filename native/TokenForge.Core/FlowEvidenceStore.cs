@@ -12,44 +12,10 @@ namespace TokenForge.Core;
 public sealed class FlowEvidenceStore : IDisposable
 {
     private readonly SqliteConnection connection;
-    private const int ApplicationId = 0x54464746;
     private const int MaxDocumentBytes = 128 * 1024 * 1024;
     public FlowEvidenceStore(string path, bool readOnly = false)
     {
-        if (readOnly && !File.Exists(path)) throw new InvalidOperationException("Flow store does not exist.");
-        var empty = !File.Exists(path) || new FileInfo(path).Length == 0;
-        path = PrivatePath.Prepare(path);
-        connection = new SqliteConnection(new SqliteConnectionStringBuilder {
-            DataSource = path, Pooling = false, DefaultTimeout = 5,
-            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWrite }.ToString());
-        try
-        {
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA application_id;";
-            var app = Convert.ToInt32(command.ExecuteScalar());
-            command.CommandText = "PRAGMA user_version;";
-            var version = Convert.ToInt32(command.ExecuteScalar());
-            if (!empty && (app != ApplicationId || version != 1)) throw new InvalidOperationException("Unknown flow store format.");
-            if (empty && readOnly) throw new InvalidOperationException("Flow store is not initialized.");
-            command.CommandText = "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;";
-            command.ExecuteNonQuery();
-            if (!empty) return;
-            using var transaction = connection.BeginTransaction();
-            command.Transaction = transaction;
-            command.CommandText = """
-                CREATE TABLE flow_plans(id TEXT PRIMARY KEY,tenant TEXT NOT NULL,principal TEXT NOT NULL,client TEXT NOT NULL,resource TEXT NOT NULL,planned TEXT NOT NULL,payload TEXT NOT NULL);
-                CREATE INDEX flow_context ON flow_plans(tenant,principal,client,resource,planned);
-                CREATE TABLE flow_attempts(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,slot TEXT NOT NULL,plan TEXT NOT NULL REFERENCES flow_plans(id),observed TEXT NOT NULL,outcome TEXT NOT NULL,payload TEXT NOT NULL);
-                CREATE INDEX flow_latest ON flow_attempts(plan,slot,observed DESC,sequence DESC);
-                PRAGMA application_id=1413891910;
-                PRAGMA user_version=1;
-                """;
-            command.ExecuteNonQuery(); transaction.Commit();
-            command.Transaction = null;
-            command.CommandText = "PRAGMA journal_mode=WAL;"; command.ExecuteNonQuery();
-        }
-        catch { connection.Dispose(); throw; }
+        connection = SqliteStore.Open(path, SqliteStore.Flows, readOnly, requireExisting: false, new InvalidOperationException("Unknown flow store format."));
     }
 
     // Validate a complete input before a read-only consumer selects its context.

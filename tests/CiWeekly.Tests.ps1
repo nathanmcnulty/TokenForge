@@ -357,6 +357,76 @@ Describe 'Weekly publisher integration' {
   {& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Deep -Workers 1 -AppId @([guid[]]@('11111111-1111-1111-1111-111111111111','22222222-2222-2222-2222-222222222222','33333333-3333-3333-3333-333333333333','44444444-4444-4444-4444-444444444444')) -ValidationOnly}|Should -Throw '*enough workers*'
   Test-Path "$data/weekly-deep.json"|Should -BeFalse
  }
+ It 'validates both partitions before changes and converges after interrupted publication' {
+  $options=@{DataPath=$data;BundlePath=$bundle;Mode='Deep';ValidationOnly=$true}
+  $ids=@($discovery.Applications.AppId|Select-Object -First 3)
+  $null=& $runner -Action Prepare @options -AppId $ids
+  $statePath="$data/weekly-deep.json";$coveragePath="$data/coverage-deep.json"
+  $state=Get-Content "$bundle/state.json" -Raw|ConvertFrom-Json -AsHashtable
+  $beforeState=Get-Content $statePath -Raw
+  $beforeCoverage=Get-Content $coveragePath -Raw
+  $timestamp=[DateTimeOffset]::UtcNow.ToString('o')
+  $export=[ordered]@{
+   SchemaVersion=1
+   Observations=@([ordered]@{
+    ClientId=$state.Recipe.AppIds[0];ResourceId=$state.Recipe.ResourceIds[0]
+    ObservedAt=$timestamp;Scopes=@('User.Read');Evidence='AnonymousTenantTokenObservation';SignatureValidated=$false
+   })
+   Disclaimer='Observed scopes are session/tenant dependent, not universal consent or guaranteed API access.'
+  }
+  $prior=$export|ConvertTo-Json -Depth 10|ConvertFrom-Json -AsHashtable -DateKind String
+  $prior.Observations[0].ClientId='ffffffff-ffff-ffff-ffff-ffffffffffff'
+  $null=New-Item -ItemType Directory "$data/scopes","$bundle/result-0","$bundle/result-1"
+  $scopePath="$data/scopes/chunk-0000.json"
+  $prior|ConvertTo-Json -Depth 10|Set-Content $scopePath
+  $beforeScope=Get-Content $scopePath -Raw
+  $export|ConvertTo-Json -Depth 10|Set-Content "$bundle/result-0/scopes.json"
+  $receipt=[ordered]@{
+   SchemaVersion=2;PlanId=$state.PlanId;Index=0;Attempt=1;Status='Complete'
+   Assessed=2;Successful=1;AssessedPairs=4;SuccessfulPairs=1;DurationSeconds=1;ObservedAt=$timestamp
+  }
+  $receipt|ConvertTo-Json|Set-Content "$bundle/result-0/receipt.json"
+  '{}'|Set-Content "$bundle/result-1/receipt.json"
+  {& $runner -Action Publish @options}|Should -Throw '*fields*'
+  (Get-Content $scopePath -Raw)|Should -BeExactly $beforeScope
+  (Get-Content $statePath -Raw)|Should -BeExactly $beforeState
+  (Get-Content $coveragePath -Raw)|Should -BeExactly $beforeCoverage
+  Test-Path "$data/scopes/chunk-0001.json"|Should -BeFalse
+
+  $receipt.Index=1;$receipt.Assessed=1;$receipt.AssessedPairs=2
+  $receipt.Successful=0;$receipt.SuccessfulPairs=0
+  $receipt|ConvertTo-Json|Set-Content "$bundle/result-1/receipt.json"
+  $export.Observations=@()
+  $export|ConvertTo-Json -Depth 10|Set-Content "$bundle/result-1/scopes.json"
+  $requestPath="$bundle/request.json"
+  $request=Get-Content $requestPath -Raw|ConvertFrom-Json -AsHashtable
+  $request.Indices=@(1,0);$request|ConvertTo-Json -Depth 10|Set-Content $requestPath
+  {& $runner -Action Publish @options}|Should -Throw '*partition selection*'
+  (Get-Content $scopePath -Raw)|Should -BeExactly $beforeScope
+  $request.Indices=@(0,1);$request|ConvertTo-Json -Depth 10|Set-Content $requestPath
+
+  # Restore the checkpoints at each interruption boundary while retaining scope outputs.
+  $report=& $runner -Action Publish @options
+  $report.Complete|Should -BeTrue
+  $report.SuccessfulPairs|Should -Be 1
+  $afterState=Get-Content $statePath -Raw
+  $afterScope=Get-Content $scopePath -Raw
+  ($afterScope|ConvertFrom-Json).Observations.Count|Should -Be 2
+  [IO.File]::WriteAllText($statePath,$beforeState)
+  [IO.File]::WriteAllText($coveragePath,$beforeCoverage)
+  '{}'|Set-Content "$data/.chunk-0001.json.abandoned.tmp"
+  $null=& $runner -Action Publish @options
+  (Get-Content $scopePath -Raw)|Should -BeExactly $afterScope
+  (Get-Content $statePath -Raw)|Should -BeExactly $afterState
+  [IO.File]::WriteAllText($coveragePath,$beforeCoverage)
+  $recovered=& $runner -Action Publish @options
+  $recovered.Complete|Should -BeTrue
+  $afterCoverage=Get-Content $coveragePath -Raw
+  $null=& $runner -Action Publish @options
+  (Get-Content $scopePath -Raw)|Should -BeExactly $afterScope
+  (Get-Content $statePath -Raw)|Should -BeExactly $afterState
+  (Get-Content $coveragePath -Raw)|Should -BeExactly $afterCoverage
+ }
  It 'records missing worker artifacts as failed work instead of claiming completion' {
   $null=& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Shallow
   $report=& $runner -Action Publish -DataPath $data -BundlePath $bundle
@@ -364,6 +434,9 @@ Describe 'Weekly publisher integration' {
   $state=Get-Content "$data/weekly-shallow.json" -Raw|ConvertFrom-Json -AsHashtable
   $state.Batches[0].Status|Should -Be Failed
   $state.Batches[0].Attempts|Should -Be 1
+  $before=Get-Content "$data/weekly-shallow.json" -Raw
+  $null=& $runner -Action Publish -DataPath $data -BundlePath $bundle
+  (Get-Content "$data/weekly-shallow.json" -Raw)|Should -BeExactly $before
  }
 }
 

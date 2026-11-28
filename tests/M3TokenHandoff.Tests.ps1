@@ -80,12 +80,27 @@ Describe 'M3 operator-run scoped-token handoff' -Skip:(-not $env:TOKENFORGE_M3_H
         $options.EstsAuth.Dispose()
     }
 
-    It 'handles <case> with only the configured final client' -TestCases @(
-        @{case='success';audience='00000003-0000-0000-c000-000000000000';issuedScope='User.Read'}
-        @{case='missing scopes';audience='00000003-0000-0000-c000-000000000000';issuedScope='Mail.Read'}
-        @{case='wrong audience';audience='https://other.example.test';issuedScope='User.Read'}
-        @{case='interaction';audience='00000003-0000-0000-c000-000000000000';issuedScope='User.Read'}
+    It 'handles <case> from <store> with only the configured final client' -TestCases @(
+        @{store='JSON';case='success';audience='00000003-0000-0000-c000-000000000000';issuedScope='User.Read'}
+        @{store='JSON';case='missing scopes';audience='00000003-0000-0000-c000-000000000000';issuedScope='Mail.Read'}
+        @{store='JSON';case='wrong audience';audience='https://other.example.test';issuedScope='User.Read'}
+        @{store='JSON';case='interaction';audience='00000003-0000-0000-c000-000000000000';issuedScope='User.Read'}
+        @{store='SQLite';case='success';audience='00000003-0000-0000-c000-000000000000';issuedScope='User.Read'}
     ) {
+        if($store -eq 'SQLite'){
+            $nativeName=if($IsWindows){'tokenforge.exe'}else{'tokenforge'}
+            if(-not (Test-Path -LiteralPath (Join-Path $root $nativeName) -PathType Leaf)){
+                Set-ItResult -Skipped -Because 'A native executable beside the package is required.'
+                return
+            }
+            $legacy=Join-Path $options.StatePath scopes.json
+            if(-not $IsWindows){
+                [IO.File]::SetUnixFileMode($options.StatePath, 'UserRead,UserWrite,UserExecute')
+                [IO.File]::SetUnixFileMode($legacy, 'UserRead,UserWrite')
+            }
+            (Import-TokenForgeScopeDatabase -Path (Join-Path $options.StatePath scopes.sqlite) -InputPath $legacy).Imported | Should -Be 2
+            New-TokenForgeScopeDatabase | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $legacy
+        }
         $issuedAccess=New-MockAccessToken $configuredClient $audience $issuedScope
         if($case -eq 'success'){
             $result=& $cli @options

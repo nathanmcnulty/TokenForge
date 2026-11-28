@@ -257,6 +257,10 @@ def differences(before, after):
     return changes
 
 
+def queue_evidence(case):
+    return {key: case[key] for key in ('activeEvidenceIds', 'publicEvidenceIds', 'declaredAudiences', 'evidenceNeeded')}
+
+
 def next_queue(previous, cases, changes, identity, acknowledged):
     pending = {app: item for app, item in previous.get('pending', {}).items()
                if app in cases and item['fingerprint'] not in acknowledged}
@@ -272,6 +276,8 @@ def next_queue(previous, cases, changes, identity, acknowledged):
         published = case['catalogDisposition'] == 'Verified'
         state = case['reviewState']
         retained = pending.get(app, {}).get('reasons', [])
+        if previous and not old and state == 'Unresolved':
+            reasons.append('NewCase')
         if state != old.get('reviewState', 'Unresolved'):
             if not published or state == 'Conflict' or old.get('reviewState') == 'Conflict':
                 reasons.append('ReviewState')
@@ -284,12 +290,18 @@ def next_queue(previous, cases, changes, identity, acknowledged):
         if (case['publicEvidenceIds'] != old.get('publicEvidenceIds', [])
                 or (old and 'PublicMembership' in change['reasons'])):
             reasons.append('PublicClaim')
+        old_evidence = old.get('activeEvidenceIds', [])
+        active_evidence = case['activeEvidenceIds']
+        corrected = state == 'Unresolved' and set(old_evidence).difference(active_evidence)
+        if not reasons and old_evidence != active_evidence and (app in pending or corrected):
+            reasons.append('ReviewedEvidence')
         if reasons or retained != pending.get(app, {}).get('reasons', []):
             item = {
                 'appId': app, 'reasons': list(dict.fromkeys([*retained, *reasons])), 'reviewState': state,
                 'catalogDisposition': case['catalogDisposition'],
-                'fingerprint': digest(json_text([identity, app, reasons]).encode()),
+                **queue_evidence(case),
             }
+            item['fingerprint'] = digest(json_text([identity, item]).encode())
             pending[app] = item
             if reasons:
                 new_items.append(item)
@@ -482,11 +494,10 @@ def read_queue(connection, report):
     items = []
     for app, item in sorted(report['pending'].items()):
         if item['fingerprint'] not in acknowledged:
-            case = report['cases'][app]
-            items.append({**item, 'activeEvidenceIds': case['activeEvidenceIds'],
-                          'publicEvidenceIds': case['publicEvidenceIds'],
-                          'declaredAudiences': case['declaredAudiences'],
-                          'evidenceNeeded': case['evidenceNeeded']})
+            # Existing reports predating evidence snapshots store the context alongside the item.
+            if 'activeEvidenceIds' not in item:
+                item = {**item, **queue_evidence(report['cases'][app])}
+            items.append(item)
     return {'issue': report['issue'], 'catalogCommit': report['catalogCommit'], 'attention': items}
 
 

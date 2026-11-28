@@ -13,6 +13,7 @@ TOOL = ROOT / 'scripts/Review-TokenForgeAppIdBatch.py'
 A = '0016caef-2ec6-45cb-9731-80a22f0f7d6a'  # Historical unresolved case
 B = '00000000-0000-0000-0000-000000000002'
 C = '00000000-0000-0000-0000-000000000003'
+NEW_APP = '00000000-0000-4000-8000-000000000004'
 
 
 def write_json(path, data):
@@ -120,6 +121,63 @@ class AppIdBatchReview(unittest.TestCase):
         self.assertEqual(self.invoke('--queue')['attention'], [])
         self.assertEqual(self.invoke('--job', self.first)['status'], 'unchanged')
         self.assertEqual(self.invoke('--report'), report)
+
+    def test_new_unresolved_app_is_queued_after_quiet_bootstrap(self):
+        self.assertEqual(self.invoke('--job', self.job('00', 1, apps=(C,)))['attention'], 0)
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+        job = self.job('02', 2, apps=(NEW_APP, C, B))
+        self.assertEqual(self.invoke('--job', job)['attention'], 1)
+        queue = self.invoke('--queue')['attention']
+        self.assertEqual([(item['appId'], item['reasons']) for item in queue], [(NEW_APP, ['NewCase'])])
+        self.assertEqual(self.invoke('--job', job)['status'], 'unchanged')
+        self.assertEqual(self.invoke('--queue')['attention'], queue)
+        self.invoke('--ack', NEW_APP, queue[0]['fingerprint'])
+        self.assertEqual(self.invoke('--job', job)['status'], 'unchanged')
+        self.invoke('--job', self.job('03', 3, apps=(NEW_APP, C, B)))
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+
+    def assert_correction_replaces_fingerprint(self, *, acknowledged):
+        receipt = dict(self.record('Inconclusive', 'CreationRefusal'), appId=NEW_APP)
+        audience = dict(self.record('Audience', 'DeclaredAudience', 'a'), appId=NEW_APP,
+                        audience='AzureADMultipleOrgs')
+        self.invoke('--job', self.job('02', 2, apps=(NEW_APP,), records=[receipt, audience]))
+        report = self.invoke('--report')
+        original_id = next(key for key, row in report['reviewedEvidence'].items()
+                           if row['receiptId'] == receipt['receiptId'])
+        old = self.invoke('--queue')['attention'][0]
+        self.assertIn(original_id, old['activeEvidenceIds'])
+        if acknowledged:
+            self.invoke('--ack', NEW_APP, old['fingerprint'])
+            self.assertEqual(self.invoke('--queue')['attention'], [])
+
+        correction = dict(self.record('Inconclusive', 'OwnerUnavailable', 'f'), appId=NEW_APP,
+                          observedOn='2026-11-03', supersedes=original_id)
+        job = self.job('03', 2, apps=(NEW_APP,), records=[correction])
+        self.invoke('--job', job)
+        report = self.invoke('--report')
+        replacement_id = next(key for key, row in report['reviewedEvidence'].items()
+                              if row['receiptId'] == correction['receiptId'])
+        queue = self.invoke('--queue')['attention']
+        self.assertEqual(len(queue), 1)
+        current = queue[0]
+        self.assertEqual(current['reviewState'], old['reviewState'])
+        self.assertEqual(current['declaredAudiences'], old['declaredAudiences'])
+        self.assertCountEqual(current['activeEvidenceIds'],
+                              (set(old['activeEvidenceIds']) - {original_id}) | {replacement_id})
+        self.assertNotEqual(current['fingerprint'], old['fingerprint'])
+        self.invoke('--ack', NEW_APP, old['fingerprint'], exit_code=2)
+        self.assertEqual(self.invoke('--job', job)['status'], 'unchanged')
+        no_op = self.job('04', 2, apps=(NEW_APP,), records=[correction])
+        self.assertEqual(self.invoke('--job', no_op)['status'], 'unchanged')
+        self.assertEqual(self.invoke('--queue')['attention'], queue)
+        self.invoke('--ack', NEW_APP, current['fingerprint'])
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+
+    def test_correction_replaces_pending_fingerprint_without_changing_verdict(self):
+        self.assert_correction_replaces_fingerprint(acknowledged=False)
+
+    def test_correction_reopens_acknowledged_fingerprint_without_changing_verdict(self):
+        self.assert_correction_replaces_fingerprint(acknowledged=True)
 
     def test_exact_review_updates_and_persists_across_jobs(self):
         self.invoke('--job', self.first)

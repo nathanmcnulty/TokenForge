@@ -111,7 +111,7 @@ function Read-TfCiEvidenceSelection($State,[string]$Directory) {
  }
  $snapshot
 }
-function Save-TfCiAtomicJson($Value,[string]$Path,[switch]$Immutable) {
+function Save-TfCiAtomicJson($Value,[string]$Path,[switch]$Immutable,[string]$TemporaryDirectory) {
  $full=[IO.Path]::GetFullPath($Path);$directory=[IO.DirectoryInfo]::new((Split-Path $full -Parent))
  $cursor=$directory;while($cursor){if($cursor.LinkTarget){throw 'Linked evidence output directory.'};$cursor=$cursor.Parent}
  if((Test-Path -LiteralPath $full) -and (Get-Item -LiteralPath $full -Force).LinkType){throw 'Linked evidence output file.'}
@@ -119,7 +119,8 @@ function Save-TfCiAtomicJson($Value,[string]$Path,[switch]$Immutable) {
   $existing=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([IO.File]::ReadAllText($full))
   if((Get-TfCiHash $existing) -cne (Get-TfCiHash $Value)){throw 'Immutable evidence generation differs.'};return
  }
- $temporary=$full+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+ $temporaryName='.'+[IO.Path]::GetFileName($full)+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+ $temporary=Join-Path $(if($TemporaryDirectory){$TemporaryDirectory}else{$directory.FullName}) $temporaryName
  try{
   $stream=[IO.File]::Open($temporary,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
   try{if(-not $IsWindows){[IO.File]::SetUnixFileMode($temporary,[IO.UnixFileMode]384)};$bytes=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Value -Depth 100));$stream.Write($bytes);$stream.Flush($true)}finally{$stream.Dispose()}

@@ -127,13 +127,13 @@ def check(command, client, fixture):
     print("18 invalid calls rejected; default and past-end pagination passed")
 
 
-def check_protocol(snapshot, revision):
+def check_protocol(executable, snapshot, revision):
     a1 = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
     a1["fixture"](snapshot, [(a1["RESOURCE"], ["Sample.Read"])])
     client_id = "22222222-2222-2222-2222-222222222222"
 
     def command(operation):
-        return [*sys.argv[1:], "catalog", operation, "--snapshot", str(snapshot), "--revision", revision]
+        return [*executable, "catalog", operation, "--snapshot", str(snapshot), "--revision", revision]
 
     def exchange(messages):
         server = command("mcp") + ["--authorized-client-id", client_id]
@@ -233,12 +233,18 @@ def check_protocol(snapshot, revision):
 
 
 def main():
-    if len(sys.argv) < 2:
-        raise SystemExit("Usage: python3 tests/PublishedCatalogMcp.test.py <tokenforge command...>")
-    fixture = json.loads(FIXTURE.read_bytes())
-    revision = fixture["revision"]
-    with tempfile.TemporaryDirectory() as directory:
-        check_protocol(Path(directory), revision)
+    arguments = sys.argv[1:]
+    synthetic_only = arguments[:1] == ["--synthetic-only"]
+    executable = arguments[1:] if synthetic_only else arguments
+    if not executable:
+        raise SystemExit("Usage: python3 tests/PublishedCatalogMcp.test.py [--synthetic-only] <tokenforge command...>")
+    fixture = None if synthetic_only else json.loads(FIXTURE.read_bytes())
+    revision = "0" * 40 if fixture is None else fixture["revision"]
+    with tempfile.TemporaryDirectory(prefix="tokenforge mcp smoke ") as directory:
+        check_protocol(executable, Path(directory), revision)
+    if synthetic_only:
+        print("Synthetic MCP smoke passed")
+        return
     git_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     with tempfile.TemporaryDirectory() as directory:
         for filename in FILES:
@@ -247,7 +253,7 @@ def main():
             (Path(directory) / filename).write_bytes(data)
 
         def command(operation):
-            return [*sys.argv[1:], "catalog", operation, "--snapshot", directory, "--revision", revision]
+            return [*executable, "catalog", operation, "--snapshot", directory, "--revision", revision]
 
         with subprocess.Popen(command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True, encoding="utf-8") as process:

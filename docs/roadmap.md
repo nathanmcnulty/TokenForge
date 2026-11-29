@@ -1,6 +1,6 @@
 # TokenForge roadmap
 
-The CLI and local MCP server can search published application evidence offline. Discovery runs in parallel and brings new evidence into exact-AppId review. This status reflects integrated main `5b1ee8f`. The [operator handoff](HANDOFF.md) links the supported baseline and remaining acceptance work.
+The CLI and local MCP server can search published application evidence offline. Discovery runs in parallel and brings new evidence into exact-AppId review. The [operator handoff](HANDOFF.md) links the supported baseline and remaining acceptance work.
 
 ## Shipped on main
 
@@ -30,9 +30,14 @@ The [declared release-candidate support](native-releases.md) is **Linux x64 offl
 - [#190](https://github.com/nathanmcnulty/TokenForge/pull/190) made SQLite initialization atomic and added snapshot schema validation ([#185](https://github.com/nathanmcnulty/TokenForge/issues/185), [#186](https://github.com/nathanmcnulty/TokenForge/issues/186)).
 - [#191](https://github.com/nathanmcnulty/TokenForge/pull/191) made weekly batch publication retryable ([#188](https://github.com/nathanmcnulty/TokenForge/issues/188)).
 
+## Offline CLI and MCP reliability
+
+[#203](https://github.com/nathanmcnulty/TokenForge/pull/203) distinguishes missing catalog inputs from malformed ones at MCP startup. [#204](https://github.com/nathanmcnulty/TokenForge/pull/204) aligns storage help entry points, and [#205](https://github.com/nathanmcnulty/TokenForge/pull/205) adds redacted snapshot recovery diagnostics. [#206](https://github.com/nathanmcnulty/TokenForge/pull/206) adds synthetic smoke for an extracted Linux package, and [#207](https://github.com/nathanmcnulty/TokenForge/pull/207) exposes it through the `OfflineCatalog` local validation preset.
+
 ## Open work
 
-- [#151](https://github.com/nathanmcnulty/TokenForge/issues/151) remains open for candidate review. The [local exact-AppId queue](appid-batch-review.md) shipped in [#182](https://github.com/nathanmcnulty/TokenForge/pull/182). Verified promotion requires evidence of Microsoft ownership for the exact AppId.
-- [#116](https://github.com/nathanmcnulty/TokenForge/issues/116) remains open for live stale and relevant-change receipts across Graph and ARM, exact frozen resume after time or evidence changes, and verification that the reviewed local export matches the retained selection. [#184](https://github.com/nathanmcnulty/TokenForge/pull/184) added the pre-export integrity check. See the [acceptance breakdown](goals/01-trustworthy-bounded-collector.md#incremental-assessment-acceptance-under-116).
+- [#151](https://github.com/nathanmcnulty/TokenForge/issues/151) is the standing exact-AppID review queue. Verified promotion requires direct lab service-principal readback identifying a Microsoft-owned application at that exact AppID. [The first tenant-first batch](issue-151-first-batch.md) produced zero verified promotions. A reviewed catalog update still follows the [publication procedure](catalog-candidate-ingestion.md#publish-a-reviewed-catalog-update).
+- Stronger offline catalog provenance remains deferred. The revision label supplied by the caller does not verify the bytes of the three catalog files. A future design can bind a trusted revision to hashes of those files.
+- [#116](https://github.com/nathanmcnulty/TokenForge/issues/116) closed on weekly CI scope after [#195](https://github.com/nathanmcnulty/TokenForge/pull/195) added frozen-selection artifact transport. Live stale and relevant-change assessment coverage remains unqualified. See the [acceptance breakdown](goals/01-trustworthy-bounded-collector.md#incremental-assessment-acceptance-under-116).
 
 Use the smallest relevant local Linux checks and record the source revision, command, outcome and evidence gaps. Hosted runs, live tenant activity and additional platform runs require separate authorization.

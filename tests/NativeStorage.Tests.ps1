@@ -1,9 +1,49 @@
 BeforeDiscovery {$hasNative=[bool]($env:TOKENFORGE_TEST_NATIVE -and (Test-Path -LiteralPath $env:TOKENFORGE_TEST_NATIVE))}
 BeforeAll {
  function Invoke-StorageFixture([string[]]$Arguments,[int]$Expected=0){
-  $result=& $env:TOKENFORGE_TEST_NATIVE @Arguments 2>&1
-  $LASTEXITCODE|Should -Be $Expected
-  ($result -join "`n")|ConvertFrom-Json
+  $start = [Diagnostics.ProcessStartInfo]::new($env:TOKENFORGE_TEST_NATIVE)
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+  $process = [Diagnostics.Process]::Start($start)
+  try {
+   $stdout = $process.StandardOutput.ReadToEndAsync()
+   $stderr = $process.StandardError.ReadToEndAsync()
+   $process.WaitForExit()
+   $process.ExitCode | Should -Be $Expected
+   if ($Expected -eq 0) {
+    $stderr.Result | Should -BeExactly ''
+    return $stdout.Result | ConvertFrom-Json
+   }
+   $stdout.Result | Should -BeExactly ''
+   return $stderr.Result | ConvertFrom-Json
+  } finally {
+   $process.Dispose()
+  }
+ }
+}
+Describe 'Storage snapshot argument diagnostics' -Skip:(-not $hasNative) {
+ It 'reports <Case> in the existing error envelope' -ForEach @(
+  @{ Case='missing subcommand'; Suffix=@(); Message='Use storage snapshot --database <source> --output-path <destination> --domain <domain> [--json].' }
+  @{ Case='unknown subcommand'; Suffix=@('private-command'); Message='Use storage snapshot --database <source> --output-path <destination> --domain <domain> [--json].' }
+  @{ Case='unknown flag'; Suffix=@('snapshot','--private-option','private-value'); Message='Use only --database, --output-path, --domain, and --json with storage snapshot.' }
+  @{ Case='duplicate valued flag'; Suffix=@('snapshot','--database','private-source','--database','private-other'); Message='Specify --database only once.' }
+  @{ Case='duplicate switch'; Suffix=@('snapshot','--json','--json'); Message='Specify --json only once.' }
+  @{ Case='missing value'; Suffix=@('snapshot','--output-path'); Message='Provide a value after --output-path.' }
+  @{ Case='empty value'; Suffix=@('snapshot','--domain',''); Message='Provide a value after --domain.' }
+  @{ Case='flag in value position'; Suffix=@('snapshot','--domain','--private-option'); Message='Provide a value after --domain.' }
+  @{ Case='oversized value'; Suffix=@('snapshot','--database',('p' * 4097)); Message='Use a value of at most 4096 characters for --database.' }
+  @{ Case='missing database'; Suffix=@('snapshot'); Message='Specify the required --database option.' }
+  @{ Case='missing output path'; Suffix=@('snapshot','--database','private-source'); Message='Specify the required --output-path option.' }
+  @{ Case='missing domain'; Suffix=@('snapshot','--database','private-source','--output-path','private-destination'); Message='Specify the required --domain option.' }
+  @{ Case='invalid domain'; Suffix=@('snapshot','--database','private-source','--output-path','private-destination','--domain','Scopes'); Message='Use scopes, flows, or applications for --domain.' }
+ ) {
+  $result = Invoke-StorageFixture (@('storage') + $Suffix) 1
+  ($result.PSObject.Properties.Name -join ',') | Should -BeExactly 'SchemaVersion,Succeeded,Code,Message'
+  $result.SchemaVersion | Should -Be 1
+  $result.Succeeded | Should -BeFalse
+  $result.Code | Should -BeExactly 'OperationFailed'
+  $result.Message | Should -BeExactly $Message
  }
 }
 Describe 'Linux SQLite snapshot CLI boundaries' -Skip:(-not $hasNative) {
@@ -22,13 +62,18 @@ Describe 'Linux SQLite snapshot CLI boundaries' -Skip:(-not $hasNative) {
   (Invoke-StorageFixture $options 1).Code|Should -Be OperationFailed
   (Get-FileHash $destination -Algorithm SHA256).Hash.ToLowerInvariant()|Should -BeExactly $result.Sha256
  }
- It 'rejects duplicate or unknown flags without exposing paths' -ForEach @(@{Flag='--domain'},@{Flag='--unknown'},@{Flag='--json'}) {
-  $result=Invoke-StorageFixture ($options+@($Flag,'synthetic-private')) 1
-  $result.Code|Should -Be OperationFailed;($result|ConvertTo-Json -Compress)|Should -Not -Match 'synthetic-private|snapshot.sqlite';Test-Path $destination|Should -BeFalse
+ It 'leaves the source and destination untouched when a trailing argument is invalid' {
+  $sourceHash = (Get-FileHash $database -Algorithm SHA256).Hash
+  $result = Invoke-StorageFixture ($options + 'private-positional-value') 1
+  $result.Message | Should -BeExactly 'Use only --database, --output-path, --domain, and --json with storage snapshot.'
+  Test-Path -LiteralPath $destination | Should -BeFalse
+  (Get-FileHash $database -Algorithm SHA256).Hash | Should -BeExactly $sourceHash
  }
  It 'refuses mismatched domain and pre-existing sidecars without output' {
   $options[$options.IndexOf('scopes')]='flows'
-  (Invoke-StorageFixture $options 1).Code|Should -Be OperationFailed
+  $result=Invoke-StorageFixture $options 1
+  $result.Code|Should -Be OperationFailed
+  $result.Message|Should -BeExactly 'Operation failed; details suppressed. Check the command, private paths, and installed runtime.'
   $options[$options.IndexOf('flows')]='scopes';[IO.File]::WriteAllText("$destination-journal",'synthetic')
   (Invoke-StorageFixture $options 1).Code|Should -Be OperationFailed
   Test-Path $destination|Should -BeFalse

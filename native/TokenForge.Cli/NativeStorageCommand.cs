@@ -5,20 +5,51 @@ internal static class NativeStorageCommand
 {
     internal static int Run(string[] args)
     {
-        if (args.Length < 2 || args[1] != "snapshot") throw new InvalidOperationException();
-        var options = new Dictionary<string, string>(StringComparer.Ordinal); var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (args.Length < 2 || args[1] != "snapshot")
+            return ArgumentError("Use storage snapshot --database <source> --output-path <destination> --domain <domain> [--json].");
+
+        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i++)
         {
-            string key = args[i]; if (!seen.Add(key)) throw new InvalidOperationException();
+            string key = args[i];
+            if (key is not ("--database" or "--output-path" or "--domain" or "--json"))
+                return ArgumentError("Use only --database, --output-path, --domain, and --json with storage snapshot.");
+            if (!seen.Add(key))
+                return ArgumentError($"Specify {key} only once.");
             if (key == "--json") continue;
-            if (key is not ("--database" or "--output-path" or "--domain") || ++i >= args.Length || args[i].Length is < 1 or > 4096 || args[i].StartsWith("--", StringComparison.Ordinal)) throw new InvalidOperationException();
+
+            if (++i >= args.Length || args[i].Length == 0 || args[i].StartsWith("--", StringComparison.Ordinal))
+                return ArgumentError($"Provide a value after {key}.");
+            if (args[i].Length > 4096)
+                return ArgumentError($"Use a value of at most 4096 characters for {key}.");
             options.Add(key, args[i]);
         }
-        foreach (string key in new[] { "--database", "--output-path", "--domain" }) if (!options.ContainsKey(key)) throw new InvalidOperationException();
+        foreach (string key in new[] { "--database", "--output-path", "--domain" })
+            if (!options.ContainsKey(key))
+                return ArgumentError($"Specify the required {key} option.");
+
+        // Match the domain names accepted by SqliteSnapshot.Save.
+        string domain = options["--domain"];
+        if (domain is not ("scopes" or "flows" or "applications"))
+            return ArgumentError("Use scopes, flows, or applications for --domain.");
+
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; stop.Cancel(); }; Console.CancelKeyPress += handler;
-        try { Console.WriteLine(JsonSerializer.Serialize(SqliteSnapshot.Save(options["--database"], options["--output-path"], options["--domain"], stop.Token))); return 0; }
+        try { Console.WriteLine(JsonSerializer.Serialize(SqliteSnapshot.Save(options["--database"], options["--output-path"], domain, stop.Token))); return 0; }
         catch (SqliteSnapshotCleanupException error) { Console.Error.WriteLine(JsonSerializer.Serialize(new { Code = "OperationFailed", error.SnapshotCreated, CleanupFailed = true })); return 1; }
         finally { Console.CancelKeyPress -= handler; }
+    }
+
+    private static int ArgumentError(string message)
+    {
+        Console.Error.WriteLine(JsonSerializer.Serialize(new
+        {
+            SchemaVersion = 1,
+            Succeeded = false,
+            Code = "OperationFailed",
+            Message = message
+        }));
+        return 1;
     }
 }

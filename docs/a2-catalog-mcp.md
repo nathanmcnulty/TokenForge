@@ -102,3 +102,13 @@ A1 passed: 2066 verified, 5500 total, 3434 unknown tenancy; exact detail, proven
 ```
 
 `git diff --cached --check` passed.
+
+## Extracted-package smoke
+
+Run the synthetic protocol checks with Python 3 and the executable from an extracted
+package. The two Python test files can be copied together to a scratch directory.
+This mode uses generated fixtures and works outside a Git checkout.
+
+```sh
+python3 /path/to/tests/PublishedCatalogMcp.test.py --synthetic-only /path/to/extracted/tokenforge
+```

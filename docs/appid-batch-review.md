@@ -72,3 +72,39 @@ python3 -B scripts/Review-TokenForgeAppIdBatch.py --state /private/review/issue-
 For unattended delivery, invoke the inbox command from an existing local job runner. A Linux user timer can run a oneshot service with the same command at startup and every few minutes. Send the service's exit status to normal local monitoring and read `--queue` when the service reports new attention. The inbox scan and SQLite transaction allow safe retries after restart. An empty result is a successful run with no new work. This process reads local evidence and never edits the issue or catalog.
 
 The issue #151 bootstrap uses the saved 107-AppId issue snapshot (SHA-256 `a51fae02887aa5a06359a012dfc4c59dfa3cee33fa5fa7280788c3140808d7e6`) and the catalog pin above. It yields 22 Microsoft-owned catalog entries, 85 unresolved cases, and zero initial attention items. The 13 earlier unresolved cases retain their historical association. The managed identity reported in aggregate remains unassigned until an exact receipt arrives.
+
+## Stage a public catalog candidate
+
+Run these commands from the source checkout. Set `parent` to the full catalog
+commit pinned by the job and `app_id` to the exact AppId you reviewed. Set
+`staging_summary` to a new path in your private review directory.
+
+```sh
+python3 -B scripts/Review-TokenForgeAppIdBatch.py \
+  --repo "$data_checkout" --state "$state" --allowed-signers "$allowed_signers" --job "$job"
+
+python3 -B scripts/Stage-TokenForgePublicCatalogUpdate.py \
+  --repo "$data_checkout" --state "$state" --expected-parent "$parent" \
+  --app-id "$app_id" --output-review "$staging_summary"
+
+candidate=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["candidate"])' < "$staging_summary")
+python3 -B scripts/Publish-TokenForgePublicCatalog.py \
+  --repo "$data_checkout" --expected-parent "$parent" --candidate "$candidate" > "$review_file"
+sha256sum "$review_file"
+```
+
+Staging reads the latest accepted run by default. Use `--run RUN` to select
+an older run with the same catalog pin. Repeat `--app-id` to stage several
+cases or use `--all-eligible` to consider every case and record skip reasons
+in the summary. Promotions require active, unconflicted Microsoft ownership
+evidence for the exact AppId. A single agreed declared audience is stored as
+`SignInAudience` in the entry's evidence and can update an existing entry
+in either partition. The evidence includes binding IDs that resolve back to
+the accepted run. Keep the state database and source receipts in private
+custody.
+
+The candidate is an unreferenced commit in the local object store. Keep it
+reachable with a private local ref if it must survive Git garbage collection.
+Compare the independently regenerated review's SHA-256 with `reviewSha256`
+in the staging summary. Follow the [publication review procedure](catalog-candidate-ingestion.md#publish-a-reviewed-catalog-update)
+to inspect the exact diff and record approval before publication.

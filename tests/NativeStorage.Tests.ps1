@@ -16,6 +16,7 @@ BeforeAll {
     return $stdout.Result | ConvertFrom-Json
    }
    $stdout.Result | Should -BeExactly ''
+   $stderr.Result | Should -Not -Match 'synthetic-private-marker'
    return $stderr.Result | ConvertFrom-Json
   } finally {
    $process.Dispose()
@@ -48,7 +49,7 @@ Describe 'Storage snapshot argument diagnostics' -Skip:(-not $hasNative) {
 }
 Describe 'Linux SQLite snapshot CLI boundaries' -Skip:(-not $hasNative) {
  BeforeEach {
-  $root=Join-Path $TestDrive ([guid]::NewGuid().ToString('N'));$null=[IO.Directory]::CreateDirectory($root,[IO.UnixFileMode]448)
+  $root=Join-Path $TestDrive ("synthetic-private-marker-" + [guid]::NewGuid().ToString('N'));$null=[IO.Directory]::CreateDirectory($root,[IO.UnixFileMode]448)
   $database=Join-Path $root scopes.sqlite;$destination=Join-Path $root snapshot.sqlite;$inputPath=Join-Path $root input.json
   [IO.File]::WriteAllText($inputPath,'{"SchemaVersion":1,"Observations":[],"RegistrationAttempts":[]}');[IO.File]::SetUnixFileMode($inputPath,[IO.UnixFileMode]384)
   $null=Invoke-StorageFixture @('evidence','import','--database',$database,'--input',$inputPath)
@@ -59,7 +60,7 @@ Describe 'Linux SQLite snapshot CLI boundaries' -Skip:(-not $hasNative) {
   $result.SchemaVersion|Should -Be 1;$result.Domain|Should -Be scopes;$result.CrossStoreAtomic|Should -BeFalse
   $result.FreshAuthenticationPerformed|Should -BeFalse;$result.Sha256|Should -BeExactly (Get-FileHash $destination -Algorithm SHA256).Hash.ToLowerInvariant()
   ([int][IO.File]::GetUnixFileMode($destination) -band 511)|Should -Be 384
-  (Invoke-StorageFixture $options 1).Code|Should -Be OperationFailed
+  (Invoke-StorageFixture $options 1).Reason|Should -Be DestinationOccupied
   (Get-FileHash $destination -Algorithm SHA256).Hash.ToLowerInvariant()|Should -BeExactly $result.Sha256
  }
  It 'leaves the source and destination untouched when a trailing argument is invalid' {
@@ -73,10 +74,17 @@ Describe 'Linux SQLite snapshot CLI boundaries' -Skip:(-not $hasNative) {
   $options[$options.IndexOf('scopes')]='flows'
   $result=Invoke-StorageFixture $options 1
   $result.Code|Should -Be OperationFailed
-  $result.Message|Should -BeExactly 'Operation failed; details suppressed. Check the command, private paths, and installed runtime.'
+  $result.Reason|Should -Be UnsupportedSourceStore
+  (Get-ChildItem -LiteralPath $root -Filter 'snapshot.sqlite*').Count | Should -Be 0
   $options[$options.IndexOf('flows')]='scopes';[IO.File]::WriteAllText("$destination-journal",'synthetic')
-  (Invoke-StorageFixture $options 1).Code|Should -Be OperationFailed
+  (Invoke-StorageFixture $options 1).Reason|Should -Be DestinationOccupied
+  [IO.File]::ReadAllText("$destination-journal") | Should -BeExactly 'synthetic'
   Test-Path $destination|Should -BeFalse
+ }
+ It 'reports a missing source without creating output' {
+  $options[$options.IndexOf($database)] = Join-Path $root missing.sqlite
+  (Invoke-StorageFixture $options 1).Reason | Should -Be SourceMissing
+  (Get-ChildItem -LiteralPath $root -Filter 'snapshot.sqlite*').Count | Should -Be 0
  }
  It 'refuses non-private or linked source files' {
   [IO.File]::SetUnixFileMode($database,[IO.UnixFileMode]420)

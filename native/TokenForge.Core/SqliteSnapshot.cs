@@ -8,6 +8,7 @@ namespace TokenForge.Core;
 // One-store online backup, not a coordinated checkpoint of several databases/journals.
 public static class SqliteSnapshot
 {
+    private const int LinuxFileExists = 17;
     private const long MaxBytes = 512L * 1024 * 1024;
     public sealed record Result(int SchemaVersion, string Domain, int ApplicationId, int StoreVersion,
         long Bytes, string Sha256, string CreatedAt, bool FreshAuthenticationPerformed = false,
@@ -17,6 +18,11 @@ public static class SqliteSnapshot
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("SQLite snapshots are currently validated for Linux only.");
         if (domain is not ("scopes" or "flows" or "applications")) throw new InvalidOperationException();
+        try { _ = File.GetAttributes(sourcePath); }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new SqliteSnapshotRecoveryException(SqliteSnapshotRecoveryReason.SourceMissing);
+        }
         sourcePath = PrivatePath.ValidateExisting(sourcePath);
         foreach (string suffix in new[] { "-wal", "-shm", "-journal" })
         {
@@ -25,7 +31,8 @@ public static class SqliteSnapshot
             if (File.Exists(companion)) PrivatePath.ValidateExisting(companion);
         }
         outputPath = PrivateFiles.Resolve(outputPath, true);
-        if (sourcePath == outputPath) throw new InvalidOperationException();
+        if (sourcePath == outputPath)
+            throw new SqliteSnapshotRecoveryException(SqliteSnapshotRecoveryReason.DestinationOccupied);
         RefuseDestination(outputPath);
         if (new FileInfo(sourcePath).Length is < 1 or > MaxBytes) throw new InvalidOperationException();
         string temporary = outputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -78,7 +85,12 @@ public static class SqliteSnapshot
             cancellation.ThrowIfCancellationRequested();
             PrivateFiles.Resolve(outputPath, false);
             RefuseDestination(outputPath);
-            if (Link(temporary, outputPath) != 0) throw new IOException("Create-new snapshot publication failed.");
+            if (Link(temporary, outputPath) != 0)
+            {
+                if (Marshal.GetLastPInvokeError() == LinuxFileExists)
+                    throw new SqliteSnapshotRecoveryException(SqliteSnapshotRecoveryReason.DestinationOccupied);
+                throw new IOException("Create-new snapshot publication failed.");
+            }
             published = true;
             return result;
         }
@@ -95,7 +107,8 @@ public static class SqliteSnapshot
         foreach (string suffix in new[] { "", "-wal", "-shm", "-journal" })
         {
             string item = path + suffix;
-            if (File.Exists(item) || Directory.Exists(item) || new FileInfo(item).LinkTarget is not null) throw new InvalidOperationException();
+            if (File.Exists(item) || Directory.Exists(item) || new FileInfo(item).LinkTarget is not null)
+                throw new SqliteSnapshotRecoveryException(SqliteSnapshotRecoveryReason.DestinationOccupied);
         }
     }
     private static SqliteConnection Open(string path, bool readOnly)
@@ -118,7 +131,8 @@ public static class SqliteSnapshot
             "flows" => SqliteStore.Flows,
             _ => SqliteStore.Applications
         };
-        if (!schema.Supports(app, version)) throw new InvalidOperationException();
+        if (!schema.Supports(app, version))
+            throw new SqliteSnapshotRecoveryException(SqliteSnapshotRecoveryReason.UnsupportedSourceStore);
         long pages = Value("PRAGMA page_count;"), pageSize = Value("PRAGMA page_size;");
         if (pages <= 0 || pages * pageSize > MaxBytes) throw new InvalidOperationException();
         command.CommandText = "PRAGMA integrity_check;";
@@ -166,3 +180,11 @@ public static class SqliteSnapshot
 }
 public sealed class SqliteSnapshotCleanupException(bool snapshotCreated) : IOException("SQLite snapshot cleanup failed.")
 { public bool SnapshotCreated { get; } = snapshotCreated; }
+
+public enum SqliteSnapshotRecoveryReason { SourceMissing, DestinationOccupied, UnsupportedSourceStore }
+
+public sealed class SqliteSnapshotRecoveryException(SqliteSnapshotRecoveryReason reason)
+    : InvalidOperationException("SQLite snapshot recovery is required.")
+{
+    public SqliteSnapshotRecoveryReason Reason { get; } = reason;
+}

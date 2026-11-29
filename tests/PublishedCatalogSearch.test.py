@@ -79,7 +79,10 @@ def check_help(snapshot):
         assert f"catalog {operation} --snapshot DIRECTORY --revision REVISION" in usage
 
     private = "synthetic-private-value"
-    options = ("--snapshot", str(snapshot / private), "--revision", PIN)
+    missing_snapshot = ("--snapshot", str(snapshot / private))
+    options = (*missing_snapshot, "--revision", PIN)
+    unrecognized = "Unrecognized option for this catalog command."
+    invalid_revision = "--revision requires a full 40-character hexadecimal catalog revision."
     for args, expected in [
         (("search",), "--snapshot and --revision are required"),
         (("search", "--snapshot", "--help"), "Expected a non-blank option value"),
@@ -87,7 +90,11 @@ def check_help(snapshot):
         (("get", *options, "--id", private), "require a GUID"),
         (("search", *options, "--tenancy-evidence", private), "Invalid --tenancy-evidence"),
         (("search", *options, "--revision", private), "may only be specified once"),
-        (("search", *options, "--" + private, private), "Unrecognized option"),
+        (("search", "--typo"), unrecognized),
+        (("search", *options, "--" + private, private), unrecognized),
+        (("get", *options, "--name"), unrecognized),
+        (("search", *missing_snapshot, "--revision", private), invalid_revision),
+        (("mcp", *missing_snapshot, "--revision", private.ljust(40, "0")), invalid_revision),
         (("mcp", *options, "--authorized-client-id", private), "requires a non-empty GUID"),
         (("mcp", *options, "--" + private), "MCP accepts"),
         (("search", *options), "Operation failed; details suppressed"),
@@ -100,10 +107,11 @@ def check_help(snapshot):
         assert error["Code"] == "OperationFailed" and expected in error["Message"]
 
     fixture(snapshot)
-    options = ("--snapshot", str(snapshot), "--revision", PIN)
+    options = ("--snapshot", str(snapshot), "--revision", PIN.upper())
     result = invoke("catalog", "get", *options, "--id", APP)
     assert result.returncode == 0 and not result.stderr
-    assert json.loads(result.stdout)["Applications"][0]["AppId"] == APP
+    detail = json.loads(result.stdout)
+    assert detail["Applications"][0]["AppId"] == APP and detail["CatalogRevision"] == PIN
     initialize = {
         "jsonrpc": "2.0", "method": "initialize", "id": 1,
         "params": {"protocolVersion": "2025-11-25", "capabilities": {},

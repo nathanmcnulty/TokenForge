@@ -13,6 +13,14 @@ internal static class NativePublishedCatalogCommand
         bool includeNonVerified = false;
         var scopes = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        string ReadValue(ref int index)
+        {
+            if (++index >= args.Length || string.IsNullOrWhiteSpace(args[index]) ||
+                args[index].StartsWith("--", StringComparison.Ordinal) || args[index].Length > 4096)
+                throw new NativeCatalogArgumentException("Expected a non-blank option value of at most 4096 characters.");
+            return args[index];
+        }
+
         for (int i = 2; i < args.Length; i++)
         {
             string option = args[i];
@@ -27,25 +35,21 @@ internal static class NativePublishedCatalogCommand
             }
             if (option == "--json")
                 continue;
-            if (++i >= args.Length || string.IsNullOrWhiteSpace(args[i]) ||
-                args[i].StartsWith("--", StringComparison.Ordinal) || args[i].Length > 4096)
-                throw new NativeCatalogArgumentException("Expected a non-blank option value of at most 4096 characters.");
-            string value = args[i];
             switch (option)
             {
-                case "--snapshot": snapshot = value; break;
-                case "--revision": revision = value; break;
+                case "--snapshot": snapshot = ReadValue(ref i); break;
+                case "--revision": revision = ReadValue(ref i); break;
                 case "--authorized-client-id" when mcp:
-                    if (!Guid.TryParseExact(value, "D", out var client) || client == Guid.Empty)
+                    if (!Guid.TryParseExact(ReadValue(ref i), "D", out var client) || client == Guid.Empty)
                         throw new NativeCatalogArgumentException("--authorized-client-id requires a non-empty GUID.");
                     authorizedClient = client;
                     break;
-                case "--id": id = ParseGuid(value); break;
-                case "--name" when !detail: name = value; break;
-                case "--resource" when !detail: resource = ParseGuid(value); break;
-                case "--scope" when !detail: scopes.Add(value); break;
+                case "--id": id = ParseGuid(ReadValue(ref i)); break;
+                case "--name" when !detail: name = ReadValue(ref i); break;
+                case "--resource" when !detail: resource = ParseGuid(ReadValue(ref i)); break;
+                case "--scope" when !detail: scopes.Add(ReadValue(ref i)); break;
                 case "--tenancy-evidence" when !detail:
-                    tenancy = ReadTenancy(value) ?? throw new NativeCatalogArgumentException("Invalid --tenancy-evidence filter.");
+                    tenancy = ReadTenancy(ReadValue(ref i)) ?? throw new NativeCatalogArgumentException("Invalid --tenancy-evidence filter.");
                     break;
                 default: throw new NativeCatalogArgumentException("Unrecognized option for this catalog command.");
             }
@@ -83,6 +87,9 @@ internal static class NativePublishedCatalogCommand
 
     private static PublishedCatalog Load(string snapshot, string revision)
     {
+        if (!PublishedCatalog.IsValidRevision(revision))
+            throw new NativeCatalogArgumentException("--revision requires a full 40-character hexadecimal catalog revision.");
+
         using var verified = Read(snapshot, "applications.json");
         using var nonVerified = Read(snapshot, "applications.non-verified.json");
         using var evidence = Read(snapshot, "applications.verified-evidence.json");

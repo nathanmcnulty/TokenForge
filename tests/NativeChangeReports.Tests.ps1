@@ -81,6 +81,45 @@ Describe 'Native Goal 2 explicit saved-evidence consumers' -Skip:(-not $nativeAv
   $s.Collections[0].Context.ExecutionPolicyFingerprint|Should -Be ('f'*64)
   (Compare-TokenForgeEvidence $s $s -MaxAgeHours 87600).Entries[0].EventType|Should -Be Unchanged
  }
+ It 'projects only public fields from native SQLite evidence exports' {
+  $sql=Join-Path $root scopes.sqlite
+  $row.PlanFingerprint='2'*64
+  $row.CatalogHash='3'*64
+  $row.ResponseScopes=@('User.Read')
+  $row.ErrorCodes=@('12345')
+  $row.AttemptCount=1
+  $row.ElapsedSeconds=2
+  $before.RegistrationAttempts=@(@{AppId=$client;TenantFingerprint=$row.TenantFingerprint;AttemptedAt=$row.ObservedAt;Outcome='Created';HttpStatus=201})
+  Remove-Item -LiteralPath $beforePath
+  Write-ChangeFile $beforePath $before
+  $null=& $env:TOKENFORGE_TEST_NATIVE evidence import --database $sql --input $beforePath
+  $LASTEXITCODE|Should -Be 0
+
+  $options=@('evidence','export','--database',$sql,'--latest','--flow-plan',$row.PlanFingerprint)
+  $private=& $env:TOKENFORGE_TEST_NATIVE @options | ConvertFrom-Json -AsHashtable
+  $LASTEXITCODE|Should -Be 0
+  $private.Observations.Count|Should -Be 1
+  $privateRow=$private.Observations[0]
+  $privateRow.TenantFingerprint|Should -BeExactly $row.TenantFingerprint
+  $privateRow.PrincipalFingerprint|Should -BeExactly $row.PrincipalFingerprint
+  $privateRow.PlanFingerprint|Should -BeExactly $row.PlanFingerprint
+  $privateRow.ComparisonContext.ExecutionPolicyFingerprint|Should -BeExactly $context.ExecutionPolicyFingerprint
+  $private.RegistrationAttempts.Count|Should -Be 1
+  $private.RegistrationAttempts[0].HttpStatus|Should -Be 201
+
+  $public=& $env:TOKENFORGE_TEST_NATIVE @options --public | ConvertFrom-Json -AsHashtable
+  $LASTEXITCODE|Should -Be 0
+  $public.SchemaVersion|Should -Be 1
+  $public.UpdatedAt|Should -Not -BeNullOrEmpty
+  $public.RegistrationAttempts.Count|Should -Be 0
+  $public.Observations.Count|Should -Be 1
+  $publicRow=$public.Observations[0]
+  $fields='AttemptCount CatalogHash ClaimsReadable ClientId ElapsedSeconds ErrorCodes HasScpClaim NamespaceVerification ObservedAt Outcome Protocol RedirectFingerprint RequestVerification RequestedScopes ResourceId ResponseScopes ScpScopes SignatureValidated Spa'
+  ($publicRow.Keys -join ' ')|Should -BeExactly $fields
+  foreach($field in $fields.Split(' ')){
+   (ConvertTo-Json -InputObject $publicRow[$field] -Compress)|Should -BeExactly (ConvertTo-Json -InputObject $privateRow[$field] -Compress)
+  }
+ }
  It 'persists new bounded descriptors in native SQLite flow and metadata stores' {
   $scopePath=Join-Path $root collector.sqlite;$flowPath=Join-Path $root flows.sqlite;$meta=Join-Path $root metadata.sqlite
   $inventory=[pscustomobject]@{TenantFingerprint=('a'*64);PrincipalFingerprint=('b'*64);DiscoveryCatalogHash=('c'*64);Applications=@([pscustomobject]@{AppId=$client;Registration='Present';Ownership='VerifiedMicrosoftOwner';AccountEnabled=$true;RedirectUris=@('https://login.microsoftonline.com/common/oauth2/nativeclient');PreferredRedirectUri='https://login.microsoftonline.com/common/oauth2/nativeclient';IdentifierUris=@()})}

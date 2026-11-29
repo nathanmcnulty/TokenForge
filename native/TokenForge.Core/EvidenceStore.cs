@@ -9,6 +9,9 @@ public sealed class EvidenceStore : IDisposable
 {
     private readonly SqliteConnection connection;
     private static readonly HashSet<string> Fields = new("ClientId ResourceId Outcome TenantFingerprint PrincipalFingerprint ObservedAt Protocol Spa RedirectFingerprint RequestedScopes ResponseScopes ScpScopes ClaimsReadable HasScpClaim NamespaceVerification RequestVerification SignatureValidated ErrorCodes AttemptCount ElapsedSeconds CatalogHash PlanFingerprint ComparisonContext".Split(' '), StringComparer.Ordinal);
+    private static readonly HashSet<string> PublicObservationFields = new(
+        "ClientId ResourceId Outcome ObservedAt Protocol Spa RedirectFingerprint RequestedScopes ResponseScopes ScpScopes ClaimsReadable HasScpClaim NamespaceVerification RequestVerification SignatureValidated ErrorCodes AttemptCount ElapsedSeconds CatalogHash".Split(' '),
+        StringComparer.Ordinal);
     public EvidenceStore(string path, bool readOnly = false, bool requireExisting = false)
     {
         connection = SqliteStore.Open(path, SqliteStore.Scopes, readOnly, requireExisting, new InvalidOperationException("Unknown evidence database format."));
@@ -120,8 +123,20 @@ public sealed class EvidenceStore : IDisposable
                 using var document = JsonDocument.Parse(payload);
                 var clean = CleanObservation(document.RootElement);
                 if(Hash(JsonSerializer.Serialize(clean))!=reader.GetString(0) || (string?)clean["TenantFingerprint"]!=(reader.IsDBNull(1)?null:reader.GetString(1)) || (string?)clean["PrincipalFingerprint"]!=(reader.IsDBNull(2)?null:reader.GetString(2)) || (string?)clean["ClientId"]!=reader.GetString(3) || (string?)clean["ResourceId"]!=reader.GetString(4) || (string?)clean["ObservedAt"]!=reader.GetString(5)) throw new InvalidOperationException("Invalid stored scope evidence.");
-                if (publicOnly) { clean.Remove("TenantFingerprint"); clean.Remove("PrincipalFingerprint"); }
-                rows.Add(JsonSerializer.SerializeToElement(clean));
+                if (publicOnly)
+                {
+                    var projected = new Dictionary<string, object?>(StringComparer.Ordinal);
+                    foreach (var field in clean)
+                    {
+                        if (PublicObservationFields.Contains(field.Key))
+                            projected.Add(field.Key, field.Value);
+                    }
+                    rows.Add(JsonSerializer.SerializeToElement(projected));
+                }
+                else
+                {
+                    rows.Add(JsonSerializer.SerializeToElement(clean));
+                }
             }
         }
         var attempts = new List<JsonElement>();

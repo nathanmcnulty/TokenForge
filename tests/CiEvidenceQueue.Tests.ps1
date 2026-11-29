@@ -82,6 +82,26 @@ Describe 'Incremental completed-assessment evidence queue' {
  }
 }
 Describe 'Frozen queue integration' {
+ BeforeAll {
+  function Copy-WorkflowArtifact($Job,$Name,$Source,$Destination,$ArtifactRoot){
+   $workflow=Get-Content "$PSScriptRoot/../.github/workflows/discovery.yml" -Raw
+   $jobBlock=[regex]::Match($workflow,"(?ms)^  ${Job}:\r?\n.*?(?=^  \w+:|\z)").Value
+   $paths=[regex]::Match($jobBlock,"(?m)^          name: ${Name}\r?\n(?:          overwrite: true\r?\n)?          path: \|\r?\n((?: {12}\S[^\r\n]*\r?\n)+)").Groups[1].Value.Trim()
+   $paths|Should -Not -BeNullOrEmpty
+   $prefix='${{ runner.temp }}/'+$ArtifactRoot+'/'
+   foreach($path in ($paths -split '\r?\n')){
+    $path.Trim().StartsWith($prefix,[StringComparison]::Ordinal)|Should -BeTrue
+    $pattern=Join-Path $Source $path.Trim().Substring($prefix.Length)
+    $directory=Split-Path $pattern -Parent
+    if(-not (Test-Path -LiteralPath $directory -PathType Container)){continue}
+    foreach($file in @(Get-ChildItem -LiteralPath $directory -Filter (Split-Path $pattern -Leaf) -File)){
+     $target=Join-Path $Destination ([IO.Path]::GetRelativePath($Source,$file.FullName))
+     $null=New-Item -ItemType Directory (Split-Path $target -Parent) -Force
+     Copy-Item -LiteralPath $file.FullName -Destination $target
+    }
+   }
+  }
+ }
  BeforeEach {
   Mock Import-Module {}
   Mock Update-TokenForgeDiscovery {$discovery}
@@ -177,13 +197,24 @@ Describe 'Frozen queue integration' {
   (Get-Content "$data/weekly-deep.json" -Raw)|Should -BeExactly $before
   Test-Path "$data/scopes"|Should -BeFalse
  }
- It 'preserves the selected plan and generation during export and no-work retry' {
+ It 'preserves the selected plan and generation through workflow artifacts, export and retry' {
   $previous=New-QueueState $now.AddHours(-12)
   Save-TfCiAtomicJson $previous (Join-Path $data weekly-deep.json)
   $changed=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson(($discovery|ConvertTo-Json -Depth 100))
   $changed.Applications[-1].RedirectUris+=@('https://login.microsoftonline.com/organizations/oauth2/nativeclient')
   Mock Update-TokenForgeDiscovery {$changed}
   $null=& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Deep -DeepMaxApplications 2
+  $downloadedPlan=Join-Path $TestDrive downloaded-plan
+  $downloadedData=Join-Path $TestDrive downloaded-data
+  Copy-Item -LiteralPath "$bundle/selection-deep.json" -Destination $data
+  Copy-WorkflowArtifact prepare weekly-plan $bundle $downloadedPlan plan
+  Copy-WorkflowArtifact prepare prepared-data $data $downloadedData discovery-data
+  Test-Path "$downloadedPlan/evidence-queue.json"|Should -BeFalse
+  $bundle=$downloadedPlan
+  $data=$downloadedData
+  Test-Path "$data/selection-deep.json"|Should -BeTrue
+  $worker=& "$PSScriptRoot/../scripts/Invoke-TokenForgeCiDiscovery.ps1" -DataPath (Join-Path $TestDrive anonymous) -WeeklyStatePath "$bundle/state.json" -ChunkIndex 0 -PublicOnly
+  $worker.Stage|Should -BeExactly 'PublicDiscovery'
   $state=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson((Get-Content "$bundle/state.json" -Raw))
   $frozen=Read-TfCiEvidenceSelection $state $bundle
   $frozen.Queue.Items.Reason|Should -Be @('ChangedPublicHints','StaleEvidence')
@@ -204,6 +235,14 @@ Describe 'Frozen queue integration' {
   $report.AssessedPairs|Should -Be 4
   $report.SuccessfulPairs|Should -Be 0
   $export=(Get-FileHash -LiteralPath "$data/scopes/chunk-0000.json").Hash
+  $replay=& $runner -Action Publish -DataPath $data -BundlePath $bundle -Mode Deep
+  $replay.AssessedPairs|Should -Be 4
+  $validated=Join-Path $TestDrive validated-publish
+  Copy-WorkflowArtifact publish validated-data $data $validated discovery-data
+  Assert-TfCiPublicData $validated
+  (Get-FileHash -LiteralPath (Get-TfCiEvidenceSelectionPath $validated $state.EvidenceSelectionSha256)).Hash|Should -BeExactly $before
+  git -C $data init --quiet
+  git -C $data -c user.name=Test -c user.email=test@example.invalid commit --allow-empty --quiet -m seed
   Remove-Item -LiteralPath $result -Recurse
   $null=& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Deep
   (Get-Content "$bundle/request.json" -Raw|ConvertFrom-Json).Indices.Count|Should -Be 0
@@ -214,6 +253,10 @@ Describe 'Frozen queue integration' {
   (Get-FileHash -LiteralPath "$bundle/selection-deep.json").Hash|Should -BeExactly $before
   (Get-FileHash -LiteralPath $generation).Hash|Should -BeExactly $before
   (Get-FileHash -LiteralPath "$data/scopes/chunk-0000.json").Hash|Should -BeExactly $export
+  $validated=Join-Path $TestDrive validated-inline
+  Copy-WorkflowArtifact prepare validated-data $data $validated discovery-data
+  Assert-TfCiPublicData $validated
+  (Get-FileHash -LiteralPath (Get-TfCiEvidenceSelectionPath $validated $state.EvidenceSelectionSha256)).Hash|Should -BeExactly $before
  }
  It 'keeps native report compatibility while rejecting invalid selection markers' {
   $null=& $runner -Action Prepare -DataPath $data -BundlePath $bundle -Mode Deep

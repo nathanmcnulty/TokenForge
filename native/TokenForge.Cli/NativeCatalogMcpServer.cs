@@ -89,34 +89,47 @@ internal static class NativeCatalogMcpServer
         {
             JsonElement? id = null;
             int errorCode = -32700;
+            object response;
             try
             {
                 using var document = JsonDocument.Parse(line);
                 var request = document.RootElement;
                 errorCode = -32600;
-                if (request.ValueKind != JsonValueKind.Object ||
+                if (request.ValueKind != JsonValueKind.Object || !HasUniqueProperties(request) ||
                     !request.TryGetProperty("jsonrpc", out var jsonrpc) || jsonrpc.ValueKind != JsonValueKind.String ||
                     jsonrpc.GetString() != "2.0" || !request.TryGetProperty("method", out var method) ||
                     method.ValueKind != JsonValueKind.String)
                     throw new InvalidOperationException("Invalid JSON-RPC request.");
+                string? methodName = method.GetString();
 
-                request.TryGetProperty("params", out var parameters);
-                if (!request.TryGetProperty("id", out var requestId))
+                if (request.TryGetProperty("id", out var requestId))
                 {
-                    if (version != null && method.GetString() == "notifications/initialized")
+                    if (requestId.ValueKind is not (JsonValueKind.String or JsonValueKind.Number))
+                        throw new InvalidOperationException("Expected a string or numeric request ID.");
+                    // JsonDocument defers decoding strings, including malformed Unicode escapes.
+                    if (requestId.ValueKind == JsonValueKind.String)
+                        _ = requestId.GetString();
+                    id = requestId.Clone();
+                }
+
+                errorCode = -32602;
+                request.TryGetProperty("params", out var parameters);
+                bool validParams = parameters.ValueKind == JsonValueKind.Undefined ||
+                    (parameters.ValueKind == JsonValueKind.Object && HasUniqueProperties(parameters));
+                if (id == null)
+                {
+                    if (validParams && version != null && methodName == "notifications/initialized")
                         ready = true;
                     continue;
                 }
-                if (requestId.ValueKind is not (JsonValueKind.String or JsonValueKind.Number))
-                    throw new InvalidOperationException("Expected a string or numeric request ID.");
-                id = requestId.Clone();
+                if (!validParams)
+                    throw new InvalidOperationException("Expected params to be an object with unique properties.");
 
                 object result;
-                errorCode = -32602;
-                switch (method.GetString())
+                switch (methodName)
                 {
                     case "initialize" when version == null:
-                        string? requested = RequiredProperty(parameters, "protocolVersion").GetString();
+                        string requested = RequiredString(parameters, "protocolVersion");
                         version = requested switch
                         {
                             ProtocolVersion or "2025-06-18" or "2025-03-26" => requested,
@@ -142,22 +155,23 @@ internal static class NativeCatalogMcpServer
                         errorCode = -32601;
                         throw new InvalidOperationException("Method unavailable.");
                 }
-                Write(new { jsonrpc = "2.0", id, result });
+                response = new { jsonrpc = "2.0", id, result };
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
             {
                 string message = error is JsonException
                     ? (errorCode == -32700 ? "Invalid JSON." : "Invalid tool argument types or properties.")
                     : error.Message;
-                Write(new { jsonrpc = "2.0", id, error = new { code = errorCode, message } });
+                response = new { jsonrpc = "2.0", id, error = new { code = errorCode, message } };
             }
+            Write(response);
         }
         return 0;
     }
 
     private static object Call(PublishedCatalog catalog, Guid? authorizedClient, JsonElement parameters, bool structured)
     {
-        var tool = RequiredProperty(parameters, "name").GetString();
+        var tool = RequiredString(parameters, "name");
         var arguments = parameters.TryGetProperty("arguments", out var provided)
             ? provided : JsonSerializer.SerializeToElement(new { });
         if (arguments.ValueKind != JsonValueKind.Object ||
@@ -239,9 +253,29 @@ internal static class NativeCatalogMcpServer
     private static bool ValidFilter(string? value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= 4096;
 
-    private static JsonElement RequiredProperty(JsonElement element, string name) =>
-        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value)
-            ? value : throw new InvalidOperationException($"Missing {name}.");
+    private static string RequiredString(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String
+            ? value.GetString()! : throw new InvalidOperationException($"Expected {name} to be a string.");
+
+    private static bool HasUniqueProperties(JsonElement element)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if (!names.Add(property.Name))
+                    return false;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // A property name can contain an invalid Unicode escape.
+            return false;
+        }
+        return true;
+    }
 
     private static void Write(object message)
     {

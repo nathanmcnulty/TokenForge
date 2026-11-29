@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -126,11 +127,118 @@ def check(command, client, fixture):
     print("18 invalid calls rejected; default and past-end pagination passed")
 
 
+def check_protocol(snapshot, revision):
+    a1 = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
+    a1["fixture"](snapshot, [(a1["RESOURCE"], ["Sample.Read"])])
+    client_id = "22222222-2222-2222-2222-222222222222"
+
+    def command(operation):
+        return [*sys.argv[1:], "catalog", operation, "--snapshot", str(snapshot), "--revision", revision]
+
+    def exchange(messages):
+        server = command("mcp") + ["--authorized-client-id", client_id]
+        stdin = "\n".join(message if isinstance(message, str) else json.dumps(message)
+                          for message in messages) + "\n"
+        process = subprocess.run(server, input=stdin, capture_output=True, text=True,
+                                 encoding="utf-8", timeout=10, check=True)
+        assert not process.stderr, process.stderr
+        responses = [json.loads(line) for line in process.stdout.splitlines()]
+        assert all(response["jsonrpc"] == "2.0" for response in responses)
+        return responses
+
+    def request(method, request_id, **fields):
+        return dict(jsonrpc="2.0", method=method, id=request_id, **fields)
+
+    initialized = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    lookup = {"name": "get_application", "arguments": {"appId": a1["APP"]}}
+    bad_envelopes = [
+        "null", "[]", "{}", '{"jsonrpc":"1.0","method":"ping","id":2}',
+        '{"jsonrpc":"2.0","method":7,"id":2}',
+        r'{"jsonrpc":"2.0","method":"\ud800","id":2}',
+        r'{"jsonrpc":"2.0","method":"ping","m\u0065thod":"tools/list","id":2}',
+        '{"jsonrpc":"2.0","jsonrpc":"2.0","method":"ping","id":2}',
+        r'{"jsonrpc":"2.0","method":"ping","id":2,"\u0069d":3}',
+        '{"jsonrpc":"2.0","method":"ping","params":{},"params":{},"id":2}',
+        *(request("ping", bad_id) for bad_id in (None, False, [], {}, "\ud800", "\udc00")),
+    ]
+    errors = [
+        ("", None, -32700),
+        ('{"jsonrpc":', None, -32700),
+        *((message, None, -32600) for message in bad_envelopes),
+        (request("initialize", "null-version", params={"protocolVersion": None}), "null-version", -32602),
+        (request("initialize", "array", params=[]), "array", -32602),
+        (r'{"jsonrpc":"2.0","method":"initialize","id":42,"params":'
+         r'{"protocolVersion":"2025-03-26","protocol\u0056ersion":"2025-11-25"}}', 42, -32602),
+        (request("initialize", 43, params={"protocolVersion": 42}), 43, -32602),
+        (request("tools/list", 44), 44, -32601),
+    ]
+    responses = exchange([
+        *(message for message, _, _ in errors),
+        initialized,
+        request("initialize", 45, params={"protocolVersion": "2025-11-25"}),
+        dict(initialized, params=[]),
+        r'{"jsonrpc":"2.0","method":"notifications/initialized","params":{"\ud800":0}}',
+        request("tools/list", 46),
+        initialized,
+        {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": False}},
+        request("ping", "ready \U0001f680"),
+        request("ping", 9007199254740993, params={}),
+        request("ping", 0, params=None),
+        request("unknown", 1),
+        request("tools/list", 2, params=True),
+        request("tools/call", 3, params={"name": False}),
+        request("tools/call", 4, params=dict(lookup, arguments=[])),
+        '{"jsonrpc":"2.0","method":"tools/call","id":5,'
+        '"params":{"name":"get_application","arguments":{},"arguments":{}}}',
+        request("tools/list", 6, params={"_meta": {"progressToken": "example"}}),
+        request("tools/call", 7, params=lookup),
+        request("tools/call", 8, params={"name": "plan_token_request", "arguments": {
+            "resourceId": a1["RESOURCE"], "scopes": ["Sample.Read"],
+        }}),
+    ])
+    expected = [(request_id, code) for _, request_id, code in errors] + [
+        (45, None), (46, -32601), ("ready \U0001f680", None), (9007199254740993, None),
+        (0, -32602), (1, -32601), (2, -32602), (3, -32602), (4, -32602),
+        (5, -32602), (6, None), (7, None), (8, None),
+    ]
+    assert [(response["id"], response.get("error", {}).get("code"))
+            for response in responses] == expected, responses
+    for response in responses:
+        assert set(response) == {"jsonrpc", "id", "error" if "error" in response else "result"}, response
+    assert responses[len(errors)]["result"]["protocolVersion"] == "2025-11-25"
+    tools, detail, plan = (response["result"] for response in responses[-3:])
+    assert {tool["name"] for tool in tools["tools"]} == {
+        "search_applications", "get_application", "plan_token_request",
+    }
+    expected_detail = cli(command, "get", lookup["arguments"])
+    assert expected_detail["Count"] == 1
+    assert detail["structuredContent"] == expected_detail
+    assert plan["structuredContent"] == {
+        "SchemaVersion": 1, "CatalogRevision": revision, "Script": "./scripts/Invoke-TokenForge.ps1",
+        "Parameters": {"Action": "Token", "ClientId": client_id, "ResourceId": a1["RESOURCE"],
+                       "Scope": ["Sample.Read"]},
+        "RequiredLocalParameters": ["StatePath"],
+    }
+    for result in (detail, plan):
+        assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+
+    legacy = exchange([
+        request("initialize", 1, params={"protocolVersion": "2025-03-26"}),
+        initialized,
+        request("tools/call", 2, params=lookup),
+    ])
+    assert legacy[0]["result"]["protocolVersion"] == "2025-03-26"
+    assert legacy[1]["result"] == {"content": detail["content"]}
+    print("Synthetic MCP: error codes, ID correlation, notification silence, recovery, and legacy payloads passed")
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit("Usage: python3 tests/PublishedCatalogMcp.test.py <tokenforge command...>")
     fixture = json.loads(FIXTURE.read_bytes())
     revision = fixture["revision"]
+    with tempfile.TemporaryDirectory() as directory:
+        check_protocol(Path(directory), revision)
     git_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     with tempfile.TemporaryDirectory() as directory:
         for filename in FILES:

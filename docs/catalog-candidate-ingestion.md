@@ -9,6 +9,9 @@ to `applications.json`, `applications.non-verified.json` and
 `applications.verified-evidence.json`. Scope exports, downloads and other
 artifacts have their own workflows.
 
+For a candidate based on signed exact-AppId evidence, use the
+[review and staging command sequence](appid-batch-review.md#stage-a-public-catalog-candidate).
+
 From the source checkout, point the helper at the Git repository containing
 the local candidate commit. Use full commit IDs and keep the review file in a
 private local directory until the diff has been reviewed.

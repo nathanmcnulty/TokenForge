@@ -38,6 +38,28 @@ internal static class NativeStorageCommand
         ConsoleCancelEventHandler handler = (_, e) => { e.Cancel = true; stop.Cancel(); }; Console.CancelKeyPress += handler;
         try { Console.WriteLine(JsonSerializer.Serialize(SqliteSnapshot.Save(options["--database"], options["--output-path"], domain, stop.Token))); return 0; }
         catch (SqliteSnapshotCleanupException error) { Console.Error.WriteLine(JsonSerializer.Serialize(new { Code = "OperationFailed", error.SnapshotCreated, CleanupFailed = true })); return 1; }
+        catch (SqliteSnapshotRecoveryException error)
+        {
+            var (reason, message) = error.Reason switch
+            {
+                SqliteSnapshotRecoveryReason.SourceMissing =>
+                    ("SourceMissing", "Provide an existing private database for --database."),
+                SqliteSnapshotRecoveryReason.DestinationOccupied =>
+                    ("DestinationOccupied", "Choose a new --output-path with no SQLite sidecar files."),
+                SqliteSnapshotRecoveryReason.UnsupportedSourceStore =>
+                    ("UnsupportedSourceStore", "Use a supported database for the selected --domain."),
+                _ => throw new InvalidOperationException()
+            };
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                SchemaVersion = 1,
+                Succeeded = false,
+                Code = "OperationFailed",
+                Reason = reason,
+                Message = message
+            }));
+            return 1;
+        }
         finally { Console.CancelKeyPress -= handler; }
     }
 

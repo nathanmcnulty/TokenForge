@@ -59,15 +59,49 @@ internal static class NativePublishedCatalogCommand
         if (detail && !id.HasValue)
             throw new NativeCatalogArgumentException("catalog get requires --id.");
 
-        var catalog = Load(snapshot, revision);
         if (mcp)
-            return NativeCatalogMcpServer.Run(catalog, authorizedClient);
+            return StartMcp(snapshot, revision, authorizedClient);
+
+        var catalog = Load(snapshot, revision);
 
         var result = detail
             ? catalog.GetApplication(id!.Value, includeNonVerified)
             : catalog.Search(new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified));
         Console.WriteLine(JsonSerializer.Serialize(result));
         return 0;
+    }
+
+    private static int StartMcp(string snapshot, string revision, Guid? authorizedClient)
+    {
+        PublishedCatalog catalog;
+        try
+        {
+            catalog = Load(snapshot, revision);
+        }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return StartupError("MissingCatalogInput", "Provide all three published catalog files in --snapshot.");
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException or FormatException
+            or KeyNotFoundException or InvalidOperationException or ArgumentException)
+        {
+            return StartupError("InvalidCatalogInput", "Replace the files in --snapshot with a valid published catalog.");
+        }
+
+        return NativeCatalogMcpServer.Run(catalog, authorizedClient);
+    }
+
+    private static int StartupError(string reason, string message)
+    {
+        Console.Error.WriteLine(JsonSerializer.Serialize(new
+        {
+            SchemaVersion = 1,
+            Succeeded = false,
+            Code = "OperationFailed",
+            Reason = reason,
+            Message = message
+        }));
+        return 1;
     }
 
     private static Guid ParseGuid(string value) =>

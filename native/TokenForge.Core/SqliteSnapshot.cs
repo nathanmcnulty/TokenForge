@@ -30,10 +30,9 @@ public static class SqliteSnapshot
             if (new FileInfo(companion).LinkTarget is not null || Directory.Exists(companion)) throw new InvalidOperationException();
             if (File.Exists(companion)) PrivatePath.ValidateExisting(companion);
         }
-        outputPath = PrivateFiles.Resolve(outputPath, true);
+        outputPath = PrivateFiles.Resolve(outputPath, true, RefuseDestination);
         if (sourcePath == outputPath)
             throw new SqliteSnapshotRecoveryException(SqliteSnapshotRecoveryReason.DestinationOccupied);
-        RefuseDestination(outputPath);
         if (new FileInfo(sourcePath).Length is < 1 or > MaxBytes) throw new InvalidOperationException();
         string temporary = outputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool published = false, cleanupFailed = false;
@@ -83,8 +82,7 @@ public static class SqliteSnapshot
             string hash; using (var input = File.OpenRead(temporary)) hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
             var result = new Result(1, domain, app, version, new FileInfo(temporary).Length, hash, DateTimeOffset.UtcNow.ToString("o"));
             cancellation.ThrowIfCancellationRequested();
-            PrivateFiles.Resolve(outputPath, false);
-            RefuseDestination(outputPath);
+            PrivateFiles.Resolve(outputPath, false, RefuseDestination);
             if (Link(temporary, outputPath) != 0)
             {
                 if (Marshal.GetLastPInvokeError() == LinuxFileExists)

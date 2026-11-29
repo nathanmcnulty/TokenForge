@@ -81,6 +81,13 @@ Describe 'Linux SQLite snapshot CLI boundaries' -Skip:(-not $hasNative) {
   [IO.File]::ReadAllText("$destination-journal") | Should -BeExactly 'synthetic'
   Test-Path $destination|Should -BeFalse
  }
+ It 'reports an occupied destination before validating its file permissions' {
+  [IO.File]::WriteAllText($destination,'synthetic-private-marker-contents')
+  [IO.File]::SetUnixFileMode($destination,[IO.UnixFileMode]420)
+  (Invoke-StorageFixture $options 1).Reason | Should -Be DestinationOccupied
+  [IO.File]::ReadAllText($destination) | Should -BeExactly 'synthetic-private-marker-contents'
+  ([int][IO.File]::GetUnixFileMode($destination) -band 511) | Should -Be 420
+ }
  It 'reports a missing source without creating output' {
   $options[$options.IndexOf($database)] = Join-Path $root missing.sqlite
   (Invoke-StorageFixture $options 1).Reason | Should -Be SourceMissing

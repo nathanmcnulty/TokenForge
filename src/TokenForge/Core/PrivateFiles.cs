@@ -11,13 +11,17 @@ namespace TokenForge.Core.V0220
     // Shared profile/vault policy. Unlike the SQLite path policy, trusted SYSTEM/Admin ACL entries are allowed.
     public static class PrivateFiles
     {
-        public static string Resolve(string path, bool createDirectory)
+        public static string Resolve(string path, bool createDirectory) =>
+            Resolve(path, createDirectory, validateDestination: null);
+
+        // Create-new callers can refuse an occupied target after validating its parent.
+        public static string Resolve(string path, bool createDirectory, Action<string>? validateDestination)
         {
             if (path.StartsWith(@"\\", StringComparison.Ordinal)) throw new InvalidOperationException("Vaults require a local filesystem path.");
             string full = Path.GetFullPath(path);
             if (full.StartsWith(@"\\", StringComparison.Ordinal)) throw new InvalidOperationException("Vaults require a local filesystem path.");
             string parent = Path.GetDirectoryName(full) ?? throw new InvalidOperationException("A local file path is required.");
-            for (string? part = full; !string.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
+            for (string? part = parent; !string.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
             {
                 FileAttributes? attributes = Attributes(part);
                 if (attributes.HasValue && (attributes.Value & FileAttributes.ReparsePoint) != 0)
@@ -29,10 +33,17 @@ namespace TokenForge.Core.V0220
                 if (OperatingSystem.IsWindows()) CreatePrivateDirectory(parent);
                 else Directory.CreateDirectory(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
-            foreach (string part in new[] { parent, full })
+            CheckPermissions(parent);
+            validateDestination?.Invoke(full);
+            CheckPermissions(full);
+            return full;
+
+            void CheckPermissions(string part)
             {
                 FileAttributes? attributes = Attributes(part);
-                if (!attributes.HasValue) continue;
+                if (!attributes.HasValue) return;
+                if ((attributes.Value & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("Vault paths must not contain links or reparse points.");
                 if (part == full && (attributes.Value & FileAttributes.Directory) != 0) throw new InvalidOperationException("Vault path must be a regular file.");
                 if (!OperatingSystem.IsWindows())
                 {
@@ -40,7 +51,6 @@ namespace TokenForge.Core.V0220
                 }
                 else CheckWindows(part, (attributes.Value & FileAttributes.Directory) != 0);
             }
-            return full;
         }
         public static FileStream Open(string path, bool create)
         {

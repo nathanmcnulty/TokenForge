@@ -112,3 +112,13 @@ This mode uses generated fixtures and works outside a Git checkout.
 ```sh
 python3 /path/to/tests/PublishedCatalogMcp.test.py --synthetic-only /path/to/extracted/tokenforge
 ```
+
+From the source checkout, the Linux local validation runner covers both the synthetic
+protocol checks and the redacted startup diagnostics against a trusted extracted package.
+Install prerequisites separately. This preset requires PowerShell 7.6, Pester 6.2.0
+and `python3` on PATH, and uses generated fixtures without reading pinned catalog history.
+
+```sh
+pwsh -NoProfile -File scripts/Invoke-TokenForgeLocalValidation.ps1 \
+  -Preset OfflineCatalog -NativeExecutable /path/to/extracted/tokenforge
+```

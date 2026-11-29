@@ -6,7 +6,7 @@ internal static class NativeCliHelp
           tokenforge --version          Version and runtime information
 
         Other commands
-          storage snapshot
+          tokenforge storage snapshot --help   Create a private SQLite snapshot
           refresh plan/validate/capture/status/project
           admin explain/check/acquire/evidence/packet
           passkey recover
@@ -61,6 +61,14 @@ internal static class NativeCliHelp
         the configured-client handoff planning tool.
         """;
 
+    private const string StorageSnapshot = """
+        tokenforge storage snapshot --database SOURCE --output-path DESTINATION
+          --domain scopes|flows|applications [--json]
+
+        Creates a private snapshot of one SQLite store on Linux. Use a new destination
+        path. Returns JSON with the snapshot size and SHA-256 digest.
+        """;
+
     public static bool TryWrite(string[] args)
     {
         // Match whole invocations so help cannot consume a value from an operation.
@@ -70,6 +78,8 @@ internal static class NativeCliHelp
             ["catalog", "search", "--help"] or ["help", "catalog", "search"] => Search,
             ["catalog", "get", "--help"] or ["help", "catalog", "get"] => Get,
             ["catalog", "mcp", "--help"] or ["help", "catalog", "mcp"] => Mcp,
+            ["storage", "--help"] or ["help", "storage"] or
+                ["storage", "snapshot", "--help"] or ["help", "storage", "snapshot"] => StorageSnapshot,
             [] or ["help" or "--help", ..] => Overview,
             _ => null
         };

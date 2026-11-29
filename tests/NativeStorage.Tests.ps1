@@ -1,6 +1,6 @@
 BeforeDiscovery {$hasNative=[bool]($env:TOKENFORGE_TEST_NATIVE -and (Test-Path -LiteralPath $env:TOKENFORGE_TEST_NATIVE))}
 BeforeAll {
- function Invoke-StorageFixture([string[]]$Arguments,[int]$Expected=0){
+ function Invoke-StorageFixture([string[]]$Arguments,[int]$Expected=0,[switch]$TextOutput){
   $start = [Diagnostics.ProcessStartInfo]::new($env:TOKENFORGE_TEST_NATIVE)
   $start.RedirectStandardOutput = $true
   $start.RedirectStandardError = $true
@@ -13,6 +13,7 @@ BeforeAll {
    $process.ExitCode | Should -Be $Expected
    if ($Expected -eq 0) {
     $stderr.Result | Should -BeExactly ''
+    if ($TextOutput) { return $stdout.Result }
     return $stdout.Result | ConvertFrom-Json
    }
    $stdout.Result | Should -BeExactly ''
@@ -20,6 +21,16 @@ BeforeAll {
   } finally {
    $process.Dispose()
   }
+ }
+}
+Describe 'Storage snapshot help' -Skip:(-not $hasNative) {
+ It 'prints snapshot usage for both help forms' {
+  $usage = Invoke-StorageFixture @('storage','snapshot','--help') -TextOutput
+  $usage | Should -Match 'tokenforge storage snapshot --database SOURCE --output-path DESTINATION'
+  $usage | Should -Match '--domain scopes\|flows\|applications'
+  (Invoke-StorageFixture @('help','storage','snapshot') -TextOutput) | Should -BeExactly $usage
+  (Invoke-StorageFixture @('storage','--help') -TextOutput) | Should -BeExactly $usage
+  (Invoke-StorageFixture @('help','storage') -TextOutput) | Should -BeExactly $usage
  }
 }
 Describe 'Storage snapshot argument diagnostics' -Skip:(-not $hasNative) {

@@ -55,6 +55,75 @@ def fixture(snapshot, *claim_grants, owner_outside=True):
         }), encoding="utf-8")
 
 
+def check_help(snapshot):
+    def invoke(*args, input=None):
+        return subprocess.run(
+            [*sys.argv[1:], *args], input=input or "", text=True,
+            capture_output=True, timeout=15,
+        )
+
+    def help_text(*args):
+        result = invoke(*args)
+        assert result.returncode == 0 and not result.stderr
+        return result.stdout
+
+    assert help_text() == help_text("help") == help_text("--help")
+    assert "tokenforge catalog --help" in help_text("--help")
+    catalog_help = help_text("catalog", "--help")
+    assert catalog_help == help_text("help", "catalog")
+    assert all(file in catalog_help for file in FILES)
+    for operation in ("search", "get", "mcp"):
+        assert f"catalog {operation} --help" in catalog_help
+        usage = help_text("catalog", operation, "--help")
+        assert usage == help_text("help", "catalog", operation)
+        assert f"catalog {operation} --snapshot DIRECTORY --revision REVISION" in usage
+
+    private = "synthetic-private-value"
+    missing_snapshot = ("--snapshot", str(snapshot / private))
+    options = (*missing_snapshot, "--revision", PIN)
+    unrecognized = "Unrecognized option for this catalog command."
+    invalid_revision = "--revision requires a full 40-character hexadecimal catalog revision."
+    for args, expected in [
+        (("search",), "--snapshot and --revision are required"),
+        (("search", "--snapshot", "--help"), "Expected a non-blank option value"),
+        (("get", *options), "catalog get requires --id"),
+        (("get", *options, "--id", private), "require a GUID"),
+        (("search", *options, "--tenancy-evidence", private), "Invalid --tenancy-evidence"),
+        (("search", *options, "--revision", private), "may only be specified once"),
+        (("search", "--typo"), unrecognized),
+        (("search", *options, "--" + private, private), unrecognized),
+        (("get", *options, "--name"), unrecognized),
+        (("search", *missing_snapshot, "--revision", private), invalid_revision),
+        (("mcp", *missing_snapshot, "--revision", private.ljust(40, "0")), invalid_revision),
+        (("mcp", *options, "--authorized-client-id", private), "requires a non-empty GUID"),
+        (("mcp", *options, "--" + private), "MCP accepts"),
+        (("search", *options), "Operation failed; details suppressed"),
+    ]:
+        result = invoke("catalog", *args)
+        assert result.returncode == 1 and not result.stdout
+        assert private not in result.stderr
+        error = json.loads(result.stderr)
+        assert error["SchemaVersion"] == 1 and error["Succeeded"] is False
+        assert error["Code"] == "OperationFailed" and expected in error["Message"]
+
+    fixture(snapshot)
+    options = ("--snapshot", str(snapshot), "--revision", PIN.upper())
+    result = invoke("catalog", "get", *options, "--id", APP)
+    assert result.returncode == 0 and not result.stderr
+    detail = json.loads(result.stdout)
+    assert detail["Applications"][0]["AppId"] == APP and detail["CatalogRevision"] == PIN
+    initialize = {
+        "jsonrpc": "2.0", "method": "initialize", "id": 1,
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "test", "version": "1"}},
+    }
+    result = invoke("catalog", "mcp", *options, input=json.dumps(initialize) + "\n")
+    assert result.returncode == 0 and not result.stderr
+    response = json.loads(result.stdout)
+    assert response["id"] == 1 and response["result"]["protocolVersion"] == "2025-11-25"
+    print("CLI help, redacted JSON argument errors, synthetic lookup and MCP startup passed.")
+
+
 def check():
     git_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     with tempfile.TemporaryDirectory() as directory:
@@ -147,4 +216,6 @@ def check():
 
 
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        check_help(Path(directory))
     check()

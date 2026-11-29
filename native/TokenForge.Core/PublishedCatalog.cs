@@ -29,11 +29,14 @@ public sealed class PublishedCatalog
     private sealed record Entry(Guid Id, bool Verified, JsonElement Records,
         JsonElement? Evidence, string? Disposition, string? Reason);
 
+    public static bool IsValidRevision(string? revision) =>
+        revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
+
     // Revision is the identity of the caller-supplied snapshot.
     public PublishedCatalog(string revision, JsonElement verified, JsonElement nonVerified,
         JsonElement verifiedEvidence)
     {
-        if (revision.Length != 40 || !revision.All(Uri.IsHexDigit))
+        if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
         Revision = revision.ToLowerInvariant();
 

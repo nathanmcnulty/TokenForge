@@ -1,0 +1,80 @@
+internal static class NativeCliHelp
+{
+    private const string Overview = """
+        TokenForge
+          tokenforge catalog --help     Offline published catalog search, exact lookup, and MCP
+          tokenforge --version          Version and runtime information
+
+        Other commands
+          storage snapshot
+          refresh plan/validate/capture/status/project
+          admin explain/check/acquire/evidence/packet
+          passkey recover
+          profile create/show/forget-key/inspect-vault
+          login, status, doctor, logout
+          scopes explain, token get/acquire, graph permissions
+          research changes/snapshot/report/weekly/export-flows/backup/inspect-backup/restore-backup
+          evidence import/update/export/plan/cohort/cohort-export/pending/checkpoint
+          flows import/export/plan/attempt
+          catalog import/update/export
+
+        See the package README.md for examples. Implicit authentication adapters require
+        PowerShell 7.6+. Browser and software-passkey profile login, persisted profile token
+        get/cache/renewal/storage, and explicit token acquire also have native paths.
+        """;
+
+    private const string Catalog = """
+        Offline published catalog
+          tokenforge catalog search --help   Search and filter application evidence
+          tokenforge catalog get --help      Look up an exact application ID
+          tokenforge catalog mcp --help      Serve the local snapshot over MCP stdio
+
+        Supply the directory containing applications.json, applications.non-verified.json,
+        and applications.verified-evidence.json as --snapshot. Pass the source revision
+        as --revision (40 hexadecimal characters) to label the results.
+        """;
+
+    private const string Search = """
+        tokenforge catalog search --snapshot DIRECTORY --revision REVISION
+          [--id GUID] [--name TEXT] [--resource GUID] [--scope SCOPE]...
+          [--tenancy-evidence VALUE] [--include-non-verified] [--json]
+
+        Returns JSON. Searches verified entries by default. Use --include-non-verified
+        to search both partitions. Repeated --scope values must match the same grant row.
+        Tenancy evidence values are owner-outside-target-tenant,
+        owner-not-outside-target-tenant, and unknown.
+        """;
+
+    private const string Get = """
+        tokenforge catalog get --snapshot DIRECTORY --revision REVISION --id GUID
+          [--include-non-verified] [--json]
+
+        Returns JSON. Looks up the exact application ID in verified entries by default.
+        Use --include-non-verified to include the other partition.
+        """;
+
+    private const string Mcp = """
+        tokenforge catalog mcp --snapshot DIRECTORY --revision REVISION
+          [--authorized-client-id GUID]
+
+        Serves the snapshot offline over MCP stdio. An authorized client ID enables
+        the configured-client handoff planning tool.
+        """;
+
+    public static bool TryWrite(string[] args)
+    {
+        // Match whole invocations so help cannot consume a value from an operation.
+        string? usage = args switch
+        {
+            ["catalog", "--help"] or ["help", "catalog"] => Catalog,
+            ["catalog", "search", "--help"] or ["help", "catalog", "search"] => Search,
+            ["catalog", "get", "--help"] or ["help", "catalog", "get"] => Get,
+            ["catalog", "mcp", "--help"] or ["help", "catalog", "mcp"] => Mcp,
+            [] or ["help" or "--help", ..] => Overview,
+            _ => null
+        };
+        if (usage is null) return false;
+        Console.WriteLine(usage);
+        return true;
+    }
+}

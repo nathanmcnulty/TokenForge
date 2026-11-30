@@ -176,3 +176,46 @@ TOKENFORGE_TEST_NATIVE=/path/to/reviewed/package/tokenforge python3 -B tests/Cat
 ## Entra portal CSV handoff
 
 Use the [offline Entra sign-in CSV adapter](entra-signin-csv-export.md) for a standard CSV from the Entra admin center. Its per-category reports preserve portal export semantics and record tenant coverage as unknown.
+
+## Prepare a private sign-in gap intake batch
+
+Use the retained JSON reports from the Entra portal CSV and Sentinel aggregate
+importers. Point intake at the same full catalog commit used by every report,
+with both catalog partitions present locally. The UTC interval bounds all
+supplied report windows. Store reports and output in private intake. Run this command from the source checkout.
+
+```bash
+(
+  umask 077
+  set -o noclobber
+  python3 -B scripts/Import-TokenForgeSignInGapReports.py \
+    --catalog-repo "$data_checkout" --catalog-commit "$catalog_commit" \
+    --since "$since" --until "$until" \
+    "$private_intake/entra.report.json" "$private_intake/sentinel.report.json" \
+    > "$private_intake/pending-batch.json"
+)
+```
+
+Pass up to 128 retained reports, with a limit of 32 MiB per report and 64 MiB
+combined, including duplicate copies. For unavailable or incomplete
+Entra exports without a file, optionally pass `--entra-no-file-receipts` with the
+[CSV assembly receipt format](entra-signin-csv-export.md). The input ledger
+records Entra row caps and incomplete reasons. Sentinel table states distinguish
+`SuppliedEmpty`, `Unavailable`, `NotProvided`, and `Supplied`. An Entra report
+with a header-only CSV is `SuppliedEmpty`.
+
+Each pending case represents one client AppId absent from both catalog
+partitions. Each observation links to the SHA-256 of the exact report bytes and
+keeps its original field, table (for Sentinel), and count. Look up the digest
+in `Inputs` for the interval, source and count unit. Resource observations stay
+in `ObservedResources`, including when the same GUID appears as a client in
+another observation. Only byte-identical reports are deduplicated within a
+batch. Distinct reports may cover overlapping data, so the batch preserves
+individual counts and provides no combined total.
+
+Exit code 0 means the supplied batch validated. It includes capped and
+unavailable receipts when supplied. Treat the counts as evidence from the
+retained inputs with unknown tenant coverage. Invalid reports and mismatched
+pins exit 1 before writing JSON. Shell redirection can still create an empty
+file on failure. Accept the batch only after a successful exit. The command
+reads local files and writes the proposed cases to stdout for private review.

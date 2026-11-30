@@ -5,10 +5,10 @@ function Invoke-TokenForgeNativeEvidence {
     $full=Resolve-TokenForgeVaultPath $Path -CreateDirectory
     if(-not $NativeExecutablePath){$NativeExecutablePath=Join-Path $script:ModuleRoot $(if($IsWindows){'../../tokenforge.exe'}else{'../../tokenforge'})}
     if(-not(Test-Path -LiteralPath $NativeExecutablePath -PathType Leaf)){throw 'SQLite metadata requires the native TokenForge executable. Supply NativeExecutablePath or use a native package.'}
-    $temporary=$null;$process=$null
+    $temporary=$null
     try{
         $start=[Diagnostics.ProcessStartInfo]::new();$start.FileName=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($NativeExecutablePath)
-        $start.UseShellExecute=$false;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+
         foreach($arg in @($Domain,$Operation,'--database',$full)){$start.ArgumentList.Add($arg)}
         if($Operation -in @('import','update','plan','attempt','cohort')){
             $temporary=Join-Path (Split-Path $full -Parent) ([guid]::NewGuid().ToString()+'.flow-input.json')
@@ -29,11 +29,56 @@ function Invoke-TokenForgeNativeEvidence {
         if($ResourceId -ne [guid]::Empty){$start.ArgumentList.Add('--resource');$start.ArgumentList.Add($ResourceId.ToString())}
         if($CurrentOnly){$start.ArgumentList.Add('--current')}
         if($Latest){$start.ArgumentList.Add('--latest')}
-        $process=[Diagnostics.Process]::Start($start)
-        $stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
-        if(-not $process.WaitForExit(60000)){$process.Kill($true);throw 'Native metadata operation timed out; check its checkpoint before retrying.'}
-        $json=$stdout.GetAwaiter().GetResult();$null=$stderr.GetAwaiter().GetResult()
-        if($process.ExitCode -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($json) -gt 134217728){throw 'Native metadata operation failed; details suppressed.'}
+        $json=Invoke-TokenForgeNativeJsonProcess $start -Operation 'metadata' -TimeoutHint '; check its checkpoint before retrying'
         if($Domain -eq 'catalog' -and $Operation -eq 'export'){[TokenForge.Core.DiscoverySourceClaims]::ReadCatalog($json)}else{$json|ConvertFrom-Json -AsHashtable -Depth 32 -ErrorAction Stop}
-    }finally{if($process){$process.Dispose()};if($temporary -and (Test-Path -LiteralPath $temporary)){Remove-Item -LiteralPath $temporary -Force}}
+    }finally{if($temporary -and (Test-Path -LiteralPath $temporary)){Remove-Item -LiteralPath $temporary -Force}}
+}
+
+function Invoke-TokenForgeNativeJsonProcess {
+    param([Diagnostics.ProcessStartInfo]$StartInfo, [string]$Operation, [string]$TimeoutHint)
+
+    $StartInfo.UseShellExecute = $false
+    $StartInfo.RedirectStandardOutput = $true
+    $StartInfo.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($StartInfo)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(60000)) {
+            $process.Kill($true)
+            throw "Native ${Operation} operation timed out${TimeoutHint}."
+        }
+        $json = $stdout.GetAwaiter().GetResult()
+        $null = $stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($json) -gt 134217728) {
+            throw "Native $Operation operation failed; details suppressed."
+        }
+        $json
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Invoke-TokenForgePublishedCatalog {
+    param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision)
+
+    $file = Get-Item -LiteralPath $NativeExecutablePath -ErrorAction SilentlyContinue
+    if ($file -isnot [IO.FileInfo]) {
+        throw 'Published catalog queries require an existing native TokenForge executable. Supply NativeExecutablePath.'
+    }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $file.FullName
+    foreach ($argument in $ArgumentList) { $start.ArgumentList.Add($argument) }
+    try {
+        $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog'
+        $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth 32 -DateKind String -NoEnumerate -ErrorAction Stop
+        if ($result -isnot [Collections.IDictionary] -or $result['SchemaVersion'] -ne 1 -or
+            $result['CatalogRevision'] -cne $CatalogRevision.ToLowerInvariant() -or $result['Applications'] -isnot [array] -or
+            $result['Count'] -isnot [long] -or $result['Count'] -ne $result['Applications'].Length) {
+            throw 'Invalid catalog result.'
+        }
+        $result
+    } catch {
+        throw 'Native published catalog query failed. Check the executable, snapshot files, revision and query options. Details suppressed.'
+    }
 }

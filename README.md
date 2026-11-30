@@ -35,6 +35,8 @@ Find-TokenForgeApplicationEvidence -Path ./applications.json `
 
 This read-only lookup reports published metadata with provenance, observation date, freshness, and evidence type. Add `-ObservationPath ./public-scopes.json` (or multiple paths) to search downloaded anonymous [scope exports](https://github.com/nathanmcnulty/TokenForge/tree/discovery-data/scopes) alongside published hints. It needs no profile, private history, or login. Filter by `-AppId`, `-Name`, `-ResourceId`, and/or `-Scope`; all scopes must match one evidence row. No match means unknown, not unsupported. See [lookup details](docs/application-metadata.md#public-evidence-lookup).
 
+Use `Find-TokenForgeApplicationEvidence` with `-SnapshotPath`, `-CatalogRevision`, and `-NativeExecutablePath` to query a local published snapshot. Add `-Lookup -AppId <guid>` for exact lookup. Both modes return the native catalog result with its revision, count, and applications. See the [PowerShell examples](docs/a1-catalog-search.md#powershell-module).
+
 The older `Update-TokenForgeCatalog` / `Find-TokenForgeApplication` commands remain available for ROADtools published grants only.
 
 To collect and test application metadata, follow the [discovery guide](docs/discovery.md). Runs use private SQLite databases for checkpoints and can resume after interruption. They run on your machine without Codex or GitHub Actions.

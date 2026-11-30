@@ -124,18 +124,7 @@ internal static class NativePublishedCatalogCommand
         if (!PublishedCatalog.IsValidRevision(revision))
             throw new NativeCatalogArgumentException("--revision requires a full 40-character hexadecimal catalog revision.");
 
-        using var verified = Read(snapshot, "applications.json");
-        using var nonVerified = Read(snapshot, "applications.non-verified.json");
-        using var evidence = Read(snapshot, "applications.verified-evidence.json");
-        return new PublishedCatalog(revision, verified.RootElement, nonVerified.RootElement, evidence.RootElement);
-    }
-
-    private static JsonDocument Read(string directory, string file)
-    {
-        using var stream = File.OpenRead(Path.Combine(directory, file));
-        if (stream.Length > 128 * 1024 * 1024)
-            throw new InvalidDataException("Published catalog file exceeds the size limit.");
-        return JsonDocument.Parse(stream);
+        return PublishedCatalog.Load(snapshot, revision);
     }
 }
 

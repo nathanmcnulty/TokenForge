@@ -51,3 +51,26 @@ unset GIT_INDEX_FILE
   qualification and independent review remain pending. Configured sign-in
   audience and the total Microsoft-owned multitenant population remain
   unknown in the pinned input.
+
+## .NET catalog API
+
+Add the `TokenForge.Catalog` package from your local candidate feed to a
+`net10.0` project. The library reads the same three local snapshot files as
+`tokenforge catalog search` and the MCP server.
+
+```csharp
+using TokenForge.Core;
+
+var catalog = PublishedCatalog.Load(snapshotDirectory, revision);
+var matches = catalog.Search(new PublishedCatalogQuery(Name: "Example"));
+var application = catalog.GetApplication(appId, includeNonVerified: true);
+```
+
+Pass the full 40-character hexadecimal revision associated with your snapshot.
+The loader reports missing files or directories through standard I/O exceptions.
+Each file is limited to 128 MiB. Malformed JSON and unsupported catalog data
+fail during parsing or validation.
+
+Run `python3 tests/PublishedCatalogPackage.test.py` with the pinned SDK on
+`PATH` to pack a candidate and check the shared synthetic fixture from a
+clean local-feed consumer.

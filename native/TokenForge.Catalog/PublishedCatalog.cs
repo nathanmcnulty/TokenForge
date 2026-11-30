@@ -32,6 +32,30 @@ public sealed class PublishedCatalog
     public static bool IsValidRevision(string? revision) =>
         revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
 
+    /// <summary>Loads the three published catalog files from a local snapshot directory.</summary>
+    /// <exception cref="FileNotFoundException">A required snapshot file is missing.</exception>
+    /// <exception cref="DirectoryNotFoundException">The snapshot directory is missing.</exception>
+    /// <exception cref="InvalidDataException">A file exceeds 128 MiB or the catalog fails validation.</exception>
+    /// <exception cref="JsonException">A snapshot file contains malformed JSON.</exception>
+    public static PublishedCatalog Load(string snapshotDirectory, string revision)
+    {
+        if (!IsValidRevision(revision))
+            throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
+
+        using var verified = ReadSnapshotFile(snapshotDirectory, "applications.json");
+        using var nonVerified = ReadSnapshotFile(snapshotDirectory, "applications.non-verified.json");
+        using var evidence = ReadSnapshotFile(snapshotDirectory, "applications.verified-evidence.json");
+        return new PublishedCatalog(revision, verified.RootElement, nonVerified.RootElement, evidence.RootElement);
+    }
+
+    private static JsonDocument ReadSnapshotFile(string directory, string file)
+    {
+        using var stream = File.OpenRead(Path.Combine(directory, file));
+        if (stream.Length > 128 * 1024 * 1024)
+            throw new InvalidDataException("Published catalog file exceeds the size limit.");
+        return JsonDocument.Parse(stream);
+    }
+
     // Revision is the identity of the caller-supplied snapshot.
     public PublishedCatalog(string revision, JsonElement verified, JsonElement nonVerified,
         JsonElement verifiedEvidence)

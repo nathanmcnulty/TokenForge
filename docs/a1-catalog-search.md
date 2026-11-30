@@ -74,3 +74,29 @@ fail during parsing or validation.
 Run `python3 tests/PublishedCatalogPackage.test.py` with the pinned SDK on
 `PATH` to pack a candidate and check the shared synthetic fixture from a
 clean local-feed consumer.
+
+## PowerShell module
+
+Import the module from the extracted module ZIP in PowerShell 7.6 or later.
+Supply the path to a separately obtained, trusted native TokenForge executable,
+the directory containing all three snapshot files, and its full catalog revision.
+
+```powershell
+Import-Module './TokenForge package/src/TokenForge/TokenForge.psd1'
+$catalog = @{
+    SnapshotPath = './Published snapshot'
+    CatalogRevision = $revision
+    NativeExecutablePath = './Native package/tokenforge'
+}
+Find-TokenForgeApplicationEvidence @catalog -Lookup -AppId $appId
+Find-TokenForgeApplicationEvidence @catalog -Name 'Example' -ResourceId $resourceId -Scope 'Read','Write'
+```
+
+Published snapshot queries return one structured result with `SchemaVersion`,
+`CatalogRevision`, `Count`, and `Applications`. An empty result has a count of
+zero and an empty applications array. Use `-IncludeNonVerified` to include
+the non-verified partition and `-TenancyEvidence` to filter searches by the
+recorded owner tenancy evidence. Query failures are terminating errors.
+
+Use `-Path` for the application ledger, where `-MaxAgeHours` controls
+freshness and `-ObservationPath` accepts anonymous scope exports.

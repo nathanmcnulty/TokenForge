@@ -6,18 +6,52 @@ function Find-TokenForgeApplicationEvidence {
     Returns separate ledger and observation records without combining their scopes. All requested scopes
     must occur in one row for one resource (case-sensitive). Freshness describes the source date,
     not current token availability. Anonymous observations cannot establish consent for your account.
+    With SnapshotPath, query a local published snapshot via a separately supplied trusted
+    native TokenForge executable. Use Lookup with AppId for exact lookup. This mode returns
+    one catalog result envelope with Count and Applications, including for empty results.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Ledger')]
     param(
-        [Parameter(Mandatory)][string]$Path,
-        [string[]]$ObservationPath=@(),
-        [string]$Name,
-        [guid]$AppId=[guid]::Empty,
-        [guid]$ResourceId=[guid]::Empty,
+        [Parameter(Mandatory, Position=0, ParameterSetName='Ledger')][string]$Path,
+        [Parameter(Position=1, ParameterSetName='Ledger')][string[]]$ObservationPath=@(),
+        [Parameter(Position=2, ParameterSetName='Ledger')]
+        [Parameter(ParameterSetName='PublishedSearch')][string]$Name,
+        [Parameter(Position=3, ParameterSetName='Ledger')]
+        [Parameter(ParameterSetName='PublishedSearch')]
+        [Parameter(Mandatory, ParameterSetName='PublishedLookup')][guid]$AppId=[guid]::Empty,
+        [Parameter(Position=4, ParameterSetName='Ledger')]
+        [Parameter(ParameterSetName='PublishedSearch')][guid]$ResourceId=[guid]::Empty,
+        [Parameter(Position=5, ParameterSetName='Ledger')]
+        [Parameter(ParameterSetName='PublishedSearch')]
         [ValidateCount(1,64)][ValidatePattern('^[A-Za-z0-9_.-]{1,256}$')][string[]]$Scope,
-        [ValidateRange(1,8760)][int]$MaxAgeHours=168,
-        [string]$NativeExecutablePath
+        [Parameter(Position=6, ParameterSetName='Ledger')][ValidateRange(1,8760)][int]$MaxAgeHours=168,
+        [Parameter(Position=7, ParameterSetName='Ledger')]
+        [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
+        [Parameter(Mandatory, ParameterSetName='PublishedLookup')][string]$NativeExecutablePath,
+        [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
+        [Parameter(Mandatory, ParameterSetName='PublishedLookup')][string]$SnapshotPath,
+        [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
+        [Parameter(Mandatory, ParameterSetName='PublishedLookup')]
+        [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$CatalogRevision,
+        [Parameter(Mandatory, ParameterSetName='PublishedLookup')][switch]$Lookup,
+        [Parameter(ParameterSetName='PublishedSearch')]
+        [ValidateSet('owner-outside-target-tenant','owner-not-outside-target-tenant','unknown')][string]$TenancyEvidence,
+        [Parameter(ParameterSetName='PublishedSearch')]
+        [Parameter(ParameterSetName='PublishedLookup')][switch]$IncludeNonVerified
     )
+
+    if ($PSCmdlet.ParameterSetName -ne 'Ledger') {
+        $operation = if ($Lookup) { 'get' } else { 'search' }
+        $snapshot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SnapshotPath)
+        $arguments = @('catalog', $operation, '--snapshot', $snapshot, '--revision', $CatalogRevision, '--json')
+        if ($PSBoundParameters.ContainsKey('AppId')) { $arguments += @('--id', $AppId.ToString()) }
+        if ($PSBoundParameters.ContainsKey('ResourceId')) { $arguments += @('--resource', $ResourceId.ToString()) }
+        if ($PSBoundParameters.ContainsKey('Name')) { $arguments += @('--name', $Name) }
+        if ($TenancyEvidence) { $arguments += @('--tenancy-evidence', $TenancyEvidence.ToLowerInvariant()) }
+        foreach ($item in $Scope) { $arguments += @('--scope', $item) }
+        if ($IncludeNonVerified) { $arguments += '--include-non-verified' }
+        return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments -CatalogRevision $CatalogRevision
+    }
     # Validate the complete public ledger, including history, before selecting any rows.
     $catalog=Get-TokenForgeApplicationMetadata -Path $Path -PublicOnly -NativeExecutablePath $NativeExecutablePath
     # The legacy public reader permits absent/null scalar values. This lookup

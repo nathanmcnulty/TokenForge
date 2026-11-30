@@ -1,0 +1,90 @@
+"""Exercise the extracted module and a separately supplied Linux executable."""
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+
+CONTRACT = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
+
+SMOKE = r"""
+param($Manifest, $Executable)
+Import-Module -Name $Manifest -ErrorAction Stop
+$contract = Get-Content -LiteralPath './contract.json' -Raw | ConvertFrom-Json -AsHashtable
+$catalog = @{
+    SnapshotPath = './Published snapshot'
+    CatalogRevision = $contract.revision.ToUpperInvariant()
+    NativeExecutablePath = $Executable
+}
+
+foreach ($kind in 'searches', 'details') {
+    foreach ($case in $contract[$kind]) {
+        $query = @{}
+        foreach ($entry in $case.arguments.GetEnumerator()) {
+            $parameter = switch ($entry.Key) {
+                'scopes' { 'Scope' }
+                default { $entry.Key }
+            }
+            $query[$parameter] = $entry.Value
+        }
+        if ($kind -eq 'details') { $query.Lookup = $true }
+        $result = @(Find-TokenForgeApplicationEvidence @catalog @query)
+        if ($result.Count -ne 1) { throw 'Expected one result envelope.' }
+        ConvertTo-Json -InputObject $result[0] -Depth 32 -Compress
+    }
+}
+
+function Assert-TerminatingError($Arguments) {
+    $rows = [Collections.Generic.List[object]]::new()
+    try {
+        Find-TokenForgeApplicationEvidence @Arguments -ErrorAction Continue |
+            ForEach-Object { $rows.Add($_) }
+    } catch {
+        if ($rows.Count -eq 0) { return }
+    }
+    throw 'Expected a terminating error with no result.'
+}
+
+$validLookup = $catalog + @{Lookup=$true; AppId=$contract.details[0].arguments.appId}
+foreach ($entry in @{
+    SnapshotPath='./Missing snapshot'
+    NativeExecutablePath='./Missing executable'
+    CatalogRevision='invalid'
+}.GetEnumerator()) {
+    $bad = $validLookup.Clone()
+    $bad[$entry.Key] = $entry.Value
+    Assert-TerminatingError $bad
+}
+$badSearch = $catalog.Clone()
+$badSearch.SnapshotPath = './Missing snapshot'
+Assert-TerminatingError $badSearch
+"""
+
+
+def check(manifest, executable):
+    with tempfile.TemporaryDirectory(prefix="tokenforge powershell ") as directory:
+        root = Path(directory)
+        snapshot = root / "Published snapshot"
+        snapshot.mkdir()
+        data = CONTRACT["contract_fixture"](snapshot)
+        for case in data["searches"]:
+            if "scopes" in case["arguments"]:
+                case["arguments"]["scopes"].append("Read")
+        (root / "contract.json").write_text(json.dumps(data), encoding="utf-8")
+        script = root / "Check catalog.ps1"
+        script.write_text(SMOKE, encoding="utf-8")
+        process = subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-File", script, manifest, executable],
+            cwd=root, capture_output=True, text=True, timeout=120, check=False,
+        )
+        assert process.returncode == 0, process.stderr
+        assert not process.stderr, process.stderr
+        for line, case in zip(process.stdout.splitlines(), data["searches"] + data["details"], strict=True):
+            CONTRACT["check_contract_result"](json.loads(line), case, data["revision"])
+    print("Extracted PowerShell module passed synthetic lookup, search, and terminating error checks.")
+
+
+if __name__ == "__main__":
+    manifest, executable = (Path(argument).resolve(strict=True) for argument in sys.argv[1:])
+    check(manifest, executable)

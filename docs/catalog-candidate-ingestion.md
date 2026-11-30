@@ -219,3 +219,28 @@ retained inputs with unknown tenant coverage. Invalid reports and mismatched
 pins exit 1 before writing JSON. Shell redirection can still create an empty
 file on failure. Accept the batch only after a successful exit. The command
 reads local files and writes the proposed cases to stdout for private review.
+
+## Generate the private analyst backlog
+
+Run the offline public replay with `--backlog-evidence` and save its JSON
+receipt in private intake. Use the same full Git commit for the replay's
+`--baseline-commit` and intake's `--catalog-commit`. Add
+`--public-delta "$private_intake/public-delta.json"` to the intake command
+above and direct stdout to a new private backlog file. Intake requires a
+complete replay and accepts a receipt up to 256 MiB. Past review decisions do
+not suppress claim transitions in this receipt.
+
+The backlog orders cases by the first applicable reason below and breaks
+ties by AppId. It keeps every applicable reason.
+
+1. Conflicting explicit `IsResourceCandidate` values.
+2. Distinct `OwnerTenantId` hints.
+3. Other public claim changes, including additions, removals and provenance changes.
+4. Sign-in observations of a client AppId absent from the pinned catalog.
+
+The conflict checks use added, removed and competing values for the changed
+field. Source claims and capture provenance show which hints to investigate.
+Sign-in counts and receipt digests are retained for review and have no effect
+on priority. Comparable resource IDs can provide context for an existing case.
+Service principal object IDs stay in the separate resource evidence.
+Keep the backlog and retained reports in private intake.

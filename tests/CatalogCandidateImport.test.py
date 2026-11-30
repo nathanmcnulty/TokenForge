@@ -261,6 +261,12 @@ class CatalogCandidateTests(unittest.TestCase):
         review = json.loads(unchanged)['review']
         self.assertEqual(review['reviewItemCount'], 0)
         self.assertEqual(review['coverageGaps'], {})
+        backlog_command = command + ['--backlog-evidence']
+        self.assertEqual(json.loads(subprocess.check_output(backlog_command))['claimChanges'], [])
+        stamps.write_text('{}')
+        incomplete = subprocess.run(backlog_command, capture_output=True)
+        self.assertEqual(incomplete.returncode, 2)
+        self.assertIsNone(json.loads(incomplete.stdout)['claimChanges'])
 
     def test_both_importers_reject_tree_as_commit(self):
         tree = self.git('rev-parse', 'HEAD^{tree}').stdout.strip()

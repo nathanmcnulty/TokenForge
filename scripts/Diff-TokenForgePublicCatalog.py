@@ -273,6 +273,12 @@ def interrupt_replay(_signum, _frame):
     raise KeyboardInterrupt
 
 
+def backlog_claim_changes(receipt, observed):
+    if not receipt['complete']:
+        return None
+    return [{'appId': app_id, **row} for app_id, rows in sorted(observed.items()) for row in rows]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-repo', type=Path, required=True)
@@ -282,6 +288,8 @@ def main():
     parser.add_argument('--native', type=Path)
     parser.add_argument('--review', action='store_true', help='Emit an offline ownership-review handoff')
     parser.add_argument('--review-state', type=Path, help='Prior nextState JSON or operator-maintained review state')
+    parser.add_argument('--backlog-evidence', action='store_true',
+                        help='Include full claim transitions for private analyst intake')
     args = parser.parse_args()
     catalog = OfflineCatalog(args.baseline_repo, args.baseline_commit)
     nonverified = catalog.partition(False)
@@ -311,8 +319,8 @@ def main():
         raise ValueError('Observation document exceeds 16 KiB')
     observations = decode(raw)
     review = args.review or args.review_state is not None
-    if review:
-        state = load_review_state(args.review_state, catalog.commit)
+    state = load_review_state(args.review_state, catalog.commit) if review else None
+    if review or args.backlog_evidence:
         evidence = {}
         previous_handler = signal.signal(signal.SIGTERM, interrupt_replay)
         try:
@@ -326,7 +334,10 @@ def main():
                                    for row in nonverified['Upstream']}}
         finally:
             signal.signal(signal.SIGTERM, previous_handler)
-        receipt['review'] = review_handoff(receipt, state, evidence)
+        if review:
+            receipt['review'] = review_handoff(receipt, state, evidence)
+        if args.backlog_evidence:
+            receipt['claimChanges'] = backlog_claim_changes(receipt, evidence)
     else:
         receipt = compare(nonverified, observations, load_ledger, project)
     print(json.dumps({'format': 'TokenForgePublicCatalogDelta', 'schemaVersion': 1,

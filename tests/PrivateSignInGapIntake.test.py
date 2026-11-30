@@ -45,6 +45,78 @@ class PrivateIntakeTests(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         return self.write(name, result.stdout)
 
+    def public_delta(self):
+        f = entra.fixtures
+        owner = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
+        stamps = {name: {'revision': f.OLD, 'checkedAt': f.TIME} for name in f.NAMES}
+        for name in ('roadtools', 'resources'):
+            stamps[name].update(revision=f.NEW_REVISION, sha256=f.NEW_HASH)
+        old = dict(f.claim('roadtools', 'Old app'), IsResourceCandidate=False, OwnerTenantId=f.VERIFIED)
+        ledger = {f.VERIFIED: [old], f.NONVERIFIED: [f.claim('roadtools', 'Old name')]}
+        captures = {
+            'roadtools': {f.VERIFIED: [old, f.claim('roadtools', 'Alternate name')],
+                          f.NONVERIFIED: [dict(f.claim('roadtools', 'New name'), OwnerTenantId=owner)],
+                          APP: [dict(f.claim('roadtools', 'Client hint'), OwnerTenantId=f.VERIFIED)]},
+            'resources': {f.VERIFIED: [dict(f.claim('resources', 'Resource hint'),
+                                          IsResourceCandidate=True, OwnerTenantId=owner)],
+                          APP: [dict(f.claim('resources', 'Alternate owner'), OwnerTenantId=owner)]},
+        }
+        baseline = {'Upstream': [{'source': name, 'url': f.URLS[name], 'revision': f.OLD, 'sha256': f.OLD_HASH}
+                                 for name in f.NAMES]}
+        evidence = {}
+        receipt = f.delta.compare(baseline, stamps, lambda: ledger, lambda name, _: captures[name], evidence)
+        return {'format': 'TokenForgePublicCatalogDelta', 'schemaVersion': 1, 'baselineCommit': self.commit,
+                **receipt, 'claimChanges': f.delta.backlog_claim_changes(receipt, evidence)}
+
+    def test_backlog_ranks_public_evidence_and_joins_matching_observations(self):
+        observed = '11111111-1111-1111-1111-111111111111'
+        more_observed = '22222222-2222-2222-2222-222222222222'
+        csv = self.entra([(START, more_observed, APP)] * 100 + [(START, observed, APP), (START, APP, APP)])
+        aggregate = {'Tables': [{'Table': 'SigninLogs', 'State': 'Supplied', 'Rows': [
+            {'Field': 'ResourceServicePrincipalId', 'Identifier': APP, 'Count': 10},
+        ]}]}
+        aggregate = {**json.loads(SAMPLE.read_bytes()), **aggregate}
+        sentinel = self.sentinel(self.write('object-id.json', aggregate))
+        receipt = self.public_delta()
+        delta = self.write('public-delta.json', receipt)
+        result = self.intake(csv, sentinel, '--public-delta', delta)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        backlog = json.loads(result.stdout)
+        self.assertEqual(backlog['Format'], 'TokenForgePrivateAnalystBacklog')
+        entity, ownership, other, observation, larger_observation = backlog['Cases']
+        self.assertEqual([(row['AppId'], row['Priority']) for row in backlog['Cases']],
+                         [(entra.fixtures.VERIFIED, 1), (APP, 2), (entra.fixtures.NONVERIFIED, 3),
+                          (observed, 4), (more_observed, 4)])
+        self.assertEqual(entity['Reasons'], ['EntityTypeConflict', 'ContradictoryOwnershipHints', 'PublicClaimChange'])
+        self.assertEqual(ownership['Reasons'], ['ContradictoryOwnershipHints', 'PublicClaimChange', 'SignInObservation'])
+        self.assertEqual(other['Reasons'], ['PublicClaimChange'])
+        self.assertEqual(observation['Reasons'], ['SignInObservation'])
+        self.assertEqual(observation['Observations'][0]['Count'], 1)
+        self.assertEqual(larger_observation['Observations'][0]['Count'], 100)
+        self.assertEqual(len(ownership['PublicClaimChanges']), 2)
+        conflict = next(row for row in entity['PublicFieldChanges'] if row['field'] == 'IsResourceCandidate')
+        self.assertEqual(conflict['competingClaims']['current'][0]['values'], [False])
+        self.assertEqual([row['SourceField'] for row in ownership['ComparableResourceObservations']], ['Resource ID'])
+        self.assertIn('ResourceServicePrincipalId', [row['SourceField']
+                      for resource in backlog['ObservedResources'] for row in resource['Observations']])
+
+        for row in receipt['claimChanges']:
+            row['previousClaims'].reverse()
+            row['currentClaims'].reverse()
+        receipt['claimChanges'].reverse()
+        receipt['fieldChanges'].reverse()
+        self.write(delta.name, receipt)
+        self.assertEqual(result.stdout, self.intake(sentinel, csv, '--public-delta', delta).stdout)
+        self.unchanged()
+
+    def test_backlog_refuses_wrong_pin_incomplete_delta_and_missing_claim_evidence(self):
+        for overrides in ({'baselineCommit': '1' * 40}, {'complete': False}, {'claimChanges': None}):
+            with self.subTest(overrides=overrides):
+                delta = self.write('invalid-delta.json', {**self.public_delta(), **overrides})
+                result = self.intake('--public-delta', delta)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+
     def test_combines_clients_but_preserves_provenance_counts_and_resource_fields(self):
         csv = self.entra([(START, APP.upper(), RESOURCE), (START, APP, RESOURCE),
                           (START, entra.fixtures.VERIFIED, APP), (START, entra.fixtures.NONVERIFIED, APP)])

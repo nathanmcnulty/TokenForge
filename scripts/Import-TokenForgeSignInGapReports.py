@@ -26,6 +26,7 @@ sentinel = import_module('Import-TokenForgeSentinelSignInAggregate')
 # name. The 8 MiB aggregate ceiling thus bounds the lists to 24 MiB.
 # 32 MiB covers either producer's lists and fixed report metadata.
 MAX_REPORT_BYTES = 32 * 1024 * 1024
+MAX_DELTA_BYTES = 256 * 1024 * 1024
 
 SENTINEL_FORMAT = 'TokenForgeSentinelSignInGapReport'
 SENTINEL_PROVENANCE = {
@@ -162,6 +163,91 @@ def intake(paths, commit, verified, nonverified, since, until, no_file):
     }
 
 
+PRIORITY_REASONS = ('EntityTypeConflict', 'ContradictoryOwnershipHints',
+                    'PublicClaimChange', 'SignInObservation')
+
+
+def ordered_json(rows):
+    require(isinstance(rows, list), 'Expected evidence list')
+    return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
+
+
+def conflict_reason(change):
+    field = change['field']
+    values = change['addedValues'] + change['removedValues']
+    for side in ('previous', 'current'):
+        for claim in change['competingClaims'][side]:
+            values.extend(claim['values'])
+    if field == 'IsResourceCandidate' and {value for value in values if type(value) is bool} == {True, False}:
+        return 'EntityTypeConflict'
+    if field == 'OwnerTenantId' and len({value for value in values if app_id_is_canonical(value)}) > 1:
+        return 'ContradictoryOwnershipHints'
+    return None
+
+
+def backlog(batch, delta):
+    require(delta['format'] == 'TokenForgePublicCatalogDelta' and type(delta['schemaVersion']) is int
+            and delta['schemaVersion'] == 1 and delta['baselineCommit'] == batch['CatalogCommit']
+            and delta['complete'] is True and delta['coverageGaps'] == {}
+            and all(isinstance(delta[key], list) for key in ('claimChanges', 'fieldChanges')),
+            'Public replay must include complete backlog evidence at the private intake catalog pin')
+    cases = {}
+
+    def case(app_id):
+        require(app_id_is_canonical(app_id), 'Invalid public AppId')
+        return cases.setdefault(app_id, {
+            'AppId': app_id, 'Disposition': 'Pending', 'Reasons': [], 'PublicClaimChanges': [],
+            'PublicFieldChanges': [], 'Observations': [], 'ComparableResourceObservations': [],
+        })
+
+    for row in batch['Cases']:
+        item = case(row['AppId'])
+        item['Observations'] = row['Observations']
+        item['Reasons'].append('SignInObservation')
+
+    for row in delta['claimChanges']:
+        fields(row, {'appId', 'source', 'url', 'previousRevision', 'previousCaptureSha256',
+                     'revision', 'captureSha256', 'checkedAt', 'reason', 'previousClaims', 'currentClaims'})
+        item = case(row['appId'])
+        item['PublicClaimChanges'].append({
+            **row, 'previousClaims': ordered_json(row['previousClaims']),
+            'currentClaims': ordered_json(row['currentClaims']),
+        })
+        item['Reasons'].append('PublicClaimChange')
+
+    for row in delta['fieldChanges']:
+        fields(row, {'appId', 'field', 'source', 'url', 'revision', 'captureSha256',
+                     'previousRevision', 'previousCaptureSha256', 'addedValues', 'removedValues', 'competingClaims'})
+        item = cases[row['appId']]
+        require(item['PublicClaimChanges'], 'Field change is missing public claim evidence')
+        change = {**row, 'addedValues': ordered_json(row['addedValues']),
+                  'removedValues': ordered_json(row['removedValues']), 'competingClaims': {}}
+        for side in ('previous', 'current'):
+            change['competingClaims'][side] = ordered_json([
+                {**claim, 'values': ordered_json(claim['values'])} for claim in row['competingClaims'][side]
+            ])
+        item['PublicFieldChanges'].append(change)
+        reason = conflict_reason(change)
+        if reason:
+            item['Reasons'].append(reason)
+
+    for row in batch['ObservedResources']:
+        item = cases.get(row['Identifier'])
+        if item is not None:
+            item['ComparableResourceObservations'] = [
+                observation for observation in row['Observations']
+                if observation['ExactCatalogAppIdMatch'] != 'NotComparable'
+            ]
+
+    for item in cases.values():
+        item['PublicClaimChanges'] = ordered_json(item['PublicClaimChanges'])
+        item['PublicFieldChanges'] = ordered_json(item['PublicFieldChanges'])
+        item['Reasons'] = [reason for reason in PRIORITY_REASONS if reason in item['Reasons']]
+        item['Priority'] = PRIORITY_REASONS.index(item['Reasons'][0]) + 1
+    return {**batch, 'Format': 'TokenForgePrivateAnalystBacklog',
+            'Cases': sorted(cases.values(), key=lambda item: (item['Priority'], item['AppId']))}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog-repo', type=Path, required=True)
@@ -169,6 +255,7 @@ def main():
     parser.add_argument('--since', required=True)
     parser.add_argument('--until', required=True)
     parser.add_argument('--entra-no-file-receipts', type=Path)
+    parser.add_argument('--public-delta', type=Path, help='Complete offline replay with --backlog-evidence')
     parser.add_argument('reports', type=Path, nargs='*')
     args = parser.parse_args()
     since, until = [instant(value, require_zone=True) for value in (args.since, args.until)]
@@ -178,6 +265,9 @@ def main():
     catalog.app_ids(verified, nonverified)
     no_file = entra.no_file_receipts(args.entra_no_file_receipts, since, until)
     result = intake(args.reports, args.catalog_commit, verified, nonverified, since, until, no_file)
+    if args.public_delta is not None:
+        _, delta = entra.read_local(args.public_delta, MAX_DELTA_BYTES)
+        result = backlog(result, delta)
     print(json.dumps(result, sort_keys=True, indent=2))
 
 
@@ -185,4 +275,4 @@ if __name__ == '__main__':
     try:
         main()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError):
-        sys.exit('Private intake refused: invalid or unavailable report or pinned catalog.')
+        sys.exit('Private intake refused: invalid or unavailable report, replay, or pinned catalog.')

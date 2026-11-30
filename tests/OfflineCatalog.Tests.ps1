@@ -35,6 +35,15 @@ print(fixture["revision"])
         $LASTEXITCODE | Should -Be 0
         Test-Json -Json ($result -join "`n") -SchemaFile (Join-Path $schemas 'catalog-result.schema.json') |
             Should -BeTrue
+
+        $resource = '12345678-0000-0000-0000-000000000002'
+        $result = & $native catalog search --snapshot $snapshot --revision $revision --resource $resource --scope Read --scope Write
+        $LASTEXITCODE | Should -Be 0
+        $resultJson = $result -join "`n"
+        $grant = ($resultJson | ConvertFrom-Json).Applications[0].MatchingEvidence[0].Claims[0].MatchingGrants[0]
+        $grant.ResourceId | Should -BeExactly " `t${resource}`r`n"
+        Test-Json -Json $resultJson -SchemaFile (Join-Path $schemas 'catalog-result.schema.json') |
+            Should -BeTrue
     }
 
     It 'serves the generated catalog over MCP stdio' {

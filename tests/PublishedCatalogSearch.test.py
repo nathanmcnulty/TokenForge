@@ -79,7 +79,7 @@ def contract_fixture(snapshot):
         f"abcdef00-0000-0000-0000-{index:012d}" for index in (1, 2, 3, 5)
     ]
     non_verified = SYNTHETIC_NON_VERIFIED
-    same_row = {"ResourceId": RESOURCE, "Scopes": ["Read", "Write"]}
+    same_row = {"ResourceId": f" \t{RESOURCE}\r\n", "Scopes": ["Read", "Write"]}
     read = {"ResourceId": RESOURCE, "Scopes": ["Read"]}
     write = {"ResourceId": RESOURCE, "Scopes": ["Write"]}
     conflicts = [{"Field": "Name", "Values": ["Synthetic App", "Alternate Name"]}]

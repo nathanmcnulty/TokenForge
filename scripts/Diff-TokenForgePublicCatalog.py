@@ -12,7 +12,7 @@ import signal
 import subprocess
 import sys
 
-from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, decode
+from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, claim_ledger, decode
 
 
 def canonical(value):
@@ -39,6 +39,10 @@ def utc(value):
 
 def claims_for(claims, url):
     return sorted({canonical(claim) for claim in claims if claim['Location'] == url})
+
+
+def claims_digest(claims):
+    return digest([claim.decode() for claim in claims]) if claims else None
 
 
 def field_values(claims):
@@ -114,6 +118,7 @@ def field_changes(prior, sources, ledger, projected, changed_apps, conflict_evid
     return sorted(rows, key=lambda row: (row['appId'], row['field'], row['source']))
 
 
+SOURCE_NAMES = {'roadtools', 'microsoftApps', 'resources'}
 COMPLETE_STATUSES = {'Unchanged', 'RevisionChangedSameContent', 'Compared'}
 ISSUE_RECEIPT = Path(__file__).resolve().parents[1] / 'docs/discovery-coverage-issue-151.json'
 REVIEW_FORMAT = 'TokenForgePublicCatalogReviewState'
@@ -124,10 +129,18 @@ def coverage_gaps(sources):
             if row['status'] not in COMPLETE_STATUSES}
 
 
-def compare(baseline, observations, load_ledger, project, review_evidence=None, conflict_evidence=None):
+def pinned_sources(baseline):
     prior = {row['source']: row for row in baseline['Upstream']}
-    if len(prior) != len(baseline['Upstream']) or set(prior) != {'roadtools', 'microsoftApps', 'resources'}:
+    if len(prior) != len(baseline['Upstream']) or set(prior) != SOURCE_NAMES:
         raise ValueError('Baseline source stamps are incomplete or duplicated')
+    for old in prior.values():
+        if not hex_id(old.get('revision'), 40) or not hex_id(old.get('sha256'), 64):
+            raise ValueError('Invalid published source stamp')
+    return prior
+
+
+def compare(baseline, observations, load_ledger, project, review_evidence=None, conflict_evidence=None):
+    prior = pinned_sources(baseline)
     if not isinstance(observations, dict) or set(observations) - set(prior):
         raise ValueError('Unknown source observation')
     ledger = None
@@ -136,8 +149,6 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
     projections = {}
     changed_apps = set()
     for name, old in sorted(prior.items()):
-        if not hex_id(old.get('revision'), 40) or not hex_id(old.get('sha256'), 64):
-            raise ValueError('Invalid published source stamp')
         item = {'previousRevision': old['revision'], 'url': old['url']}
         sources[name] = item
         stamp = observations.get(name)
@@ -195,8 +206,8 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
                 additions.setdefault(app_id, []).append(name)
             elif before != after:
                 changes.append({'appId': app_id,
-                                'previousClaimsSha256': digest([c.decode() for c in before]) if before else None,
-                                'currentClaimsSha256': digest([c.decode() for c in after]) if after else None})
+                                'previousClaimsSha256': claims_digest(before),
+                                'currentClaimsSha256': claims_digest(after)})
             if before == after:
                 continue
             changed_apps.add(app_id)
@@ -215,11 +226,17 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
                 review_evidence.setdefault(app_id, []).append(evidence)
         item.update(status='Compared', verifiedCaptureSha256=capture_hash, provenanceChanges=changes)
     gaps = coverage_gaps(sources)
+    new_apps = [{'appId': key, 'sources': names, 'disposition': 'Pending'}
+                for key, names in sorted(additions.items())]
+    if conflict_evidence is not None and not gaps:
+        for row in new_apps:
+            row['currentClaimsSha256'] = {
+                name: claims_digest(projections[name][row['appId']]) for name in row['sources']
+            }
     return {'complete': not gaps, 'sources': sources, 'coverageGaps': gaps,
             'fieldChanges': None if gaps else field_changes(
                 prior, sources, ledger, projections, changed_apps, conflict_evidence),
-            'newApplications': [{'appId': key, 'sources': names, 'disposition': 'Pending'}
-                                for key, names in sorted(additions.items())]}
+            'newApplications': new_apps}
 
 
 def load_review_state(path, baseline_commit):
@@ -305,12 +322,7 @@ def main():
     nonverified = catalog.partition(False)
 
     def load_ledger():
-        verified = catalog.partition(True)['Applications']
-        excluded = nonverified['Applications']
-        catalog.app_ids(verified, excluded)
-        records = {key: row['CatalogRecord'] for key, row in excluded.items()}
-        records.update(verified)
-        return {key: row['Records']['Discovery///']['Attributes'].get('SourceClaims', []) for key, row in records.items()}
+        return claim_ledger(catalog.partition(True)['Applications'], nonverified['Applications'])
 
     def project(name, sha256):
         if args.captures is None or not (capture := args.captures / (name + '.json')).is_file():

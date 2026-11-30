@@ -241,8 +241,19 @@ ties by AppId. It keeps every applicable reason.
 For each changed AppId, the conflict checks use both fields across all
 source claims before and after replay. Persistent conflicts count when only
 the name changes. The backlog includes the supporting values and capture
-provenance. Intake requires every field change to match its claim transition
-by AppId, source, and both capture stamps.
+provenance. Intake checks source headers against the pinned Upstream stamps,
+checks the unique AppId and source pairs against the receipt inventory, and
+verifies prior claims from both pinned catalog partitions. It checks current
+claim digests against the replay inventory, including projected digests for
+new applications. It then reconstructs field changes and conflicts using
+unchanged contributors and claim removals, and rejects receipts with differing
+evidence before emitting a backlog.
+
+Regenerate older backlog receipts with the updated replay command so new
+applications carry projected claim digests. These checks establish consistency
+with the pinned catalog and within the receipt. Intake does not independently
+verify the capture bytes, revision labels, or completeness of the declared
+current claims.
 Sign-in counts and receipt digests are retained for review and have no effect
 on priority. Comparable resource IDs can provide context for an existing case.
 Service principal object IDs stay in the separate resource evidence.

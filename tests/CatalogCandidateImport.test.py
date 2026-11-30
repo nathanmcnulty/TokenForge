@@ -389,6 +389,17 @@ if ($env:GIT_ALLOW_PROTOCOL -cne 'probe' -or $env:GIT_NO_LAZY_FETCH -cne '0') { 
         self.assertEqual(first['reviewItems'][0]['evidence'][0]['captureSha256'], stamps['resources']['sha256'])
         state.write_text(json.dumps(first['nextState']))
         self.assertEqual(json.loads(subprocess.check_output(retry))['review']['reviewItemCount'], 0)
+        backlog_receipt = self.repo / 'backlog-replay.json'
+        backlog_receipt.write_bytes(subprocess.check_output(command + ['--backlog-evidence']))
+        intake = subprocess.check_output(
+            ['python3', '-B', str(ROOT / 'scripts/Import-TokenForgeSignInGapReports.py'),
+             '--catalog-repo', str(self.repo), '--catalog-commit', self.git('rev-parse', 'HEAD').stdout.strip(),
+             '--since', '2026-01-05T00:00:00Z', '--until', TIME, '--public-delta', str(backlog_receipt)],
+            timeout=10,
+        )
+        case, = json.loads(intake)['Cases']
+        self.assertEqual((case['AppId'], case['Reasons']), (NEW, ['PublicClaimChange']))
+        self.assertEqual(case['PublicClaimChanges'][0]['currentClaims'][0]['Name'], 'Synthetic resource')
         before = [p.read_bytes() for p in self.catalog_files]
         source.write_text('[]')
         rejected = subprocess.run(retry, capture_output=True)

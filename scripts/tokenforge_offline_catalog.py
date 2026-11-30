@@ -73,3 +73,12 @@ class OfflineCatalog:
         if not all(app_id_is_canonical(key) for key in ids):
             raise ValueError('Noncanonical ID in published catalog partitions')
         return ids
+
+
+def claim_ledger(verified, excluded):
+    """Extract source claims from the two pinned catalog partitions."""
+    OfflineCatalog.app_ids(verified, excluded)
+    records = {key: row['CatalogRecord'] for key, row in excluded.items()}
+    records.update(verified)
+    return {key: row['Records']['Discovery///']['Attributes'].get('SourceClaims', [])
+            for key, row in records.items()}

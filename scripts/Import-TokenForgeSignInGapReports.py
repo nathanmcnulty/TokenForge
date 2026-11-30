@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from tokenforge_entra_csv import PORTAL_ROW_CAP, instant, resource_match
-from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical
+from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, claim_ledger
 
 
 # The existing command modules also expose the offline report and aggregate rules.
@@ -173,14 +173,6 @@ def ordered_json(rows):
     return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
 
 
-TRANSITION_KEYS = ('appId', 'source', 'url', 'previousRevision', 'previousCaptureSha256',
-                   'revision', 'captureSha256')
-
-
-def transition_key(row):
-    return tuple(row[key] for key in TRANSITION_KEYS)
-
-
 def claim_sides(row):
     fields(row, {'previous', 'current'})
     sides = {}
@@ -203,7 +195,123 @@ def conflict_reason(field, evidence):
     return None
 
 
-def backlog(batch, delta):
+def transition_inventory(delta, prior, ledger):
+    sources = delta['sources']
+    fields(sources, set(prior))
+    inventory = {}
+    for name, old in prior.items():
+        stamp = sources[name]
+        status = stamp['status']
+        require(status in public_delta.COMPLETE_STATUSES, 'Incomplete source replay')
+        keys = {'status', 'url', 'previousRevision', 'revision', 'checkedAt', 'committedAt'}
+        if status != 'Unchanged':
+            keys.add('verifiedCaptureSha256')
+        if status == 'Compared':
+            keys.add('provenanceChanges')
+        fields(stamp, keys)
+        capture = stamp.get('verifiedCaptureSha256', old['sha256'])
+        require(stamp['url'] == old['url'] and stamp['previousRevision'] == old['revision']
+                and public_delta.hex_id(stamp['revision'], 40) and public_delta.hex_id(capture, 64)
+                and (stamp['revision'] == old['revision']) == (status == 'Unchanged')
+                and (capture == old['sha256']) == (status != 'Compared')
+                and public_delta.utc(stamp['checkedAt'])
+                and (stamp['committedAt'] is None or public_delta.utc(stamp['committedAt'])),
+                'Source replay does not match pinned provenance')
+        changes = stamp.get('provenanceChanges', [])
+        require(isinstance(changes, list), 'Invalid existing-app inventory')
+        for row in changes:
+            fields(row, {'appId', 'previousClaimsSha256', 'currentClaimsSha256'})
+            app_id = row['appId']
+            pair = (app_id, name)
+            require(app_id in ledger and pair not in inventory, 'Invalid existing-app inventory pair')
+            inventory[pair] = (row['previousClaimsSha256'], row['currentClaimsSha256'])
+
+    new_apps = set()
+    require(isinstance(delta['newApplications'], list), 'Invalid new-app inventory')
+    for row in delta['newApplications']:
+        fields(row, {'appId', 'sources', 'disposition', 'currentClaimsSha256'})
+        app_id = row['appId']
+        require(app_id_is_canonical(app_id) and app_id not in ledger and app_id not in new_apps
+                and row['disposition'] == 'Pending', 'Invalid new-app inventory entry')
+        new_apps.add(app_id)
+        names = row['sources']
+        require(isinstance(names, list) and names and len(set(names)) == len(names)
+                and all(name in sources and sources[name]['status'] == 'Compared' for name in names),
+                'Invalid new-app inventory sources')
+        fields(row['currentClaimsSha256'], set(names))
+        for name in names:
+            sha256 = row['currentClaimsSha256'][name]
+            require(public_delta.hex_id(sha256, 64), 'Invalid projected new-app digest')
+            inventory[app_id, name] = (None, sha256)
+    return inventory
+
+
+def transition_claims(claims, url):
+    require(isinstance(claims, list), 'Expected transition claims')
+    canonical = public_delta.claims_for(claims, url)
+    require(len(canonical) == len(claims), 'Duplicate or foreign-source transition claim')
+    return canonical
+
+
+def field_row(row):
+    return {**row, 'addedValues': ordered_json(row['addedValues']),
+            'removedValues': ordered_json(row['removedValues']),
+            'competingClaims': claim_sides(row['competingClaims'])}
+
+
+def reconstruct(delta, prior, ledger):
+    inventory = transition_inventory(delta, prior, ledger)
+    sources = delta['sources']
+    changed_apps = {app_id for app_id, _ in inventory}
+    # Start from pinned claims, including apps with no transition for a compared source.
+    projected = {name: {} for _, name in inventory}
+    transitions = []
+    for row in delta['claimChanges']:
+        fields(row, {'appId', 'source', 'url', 'previousRevision', 'previousCaptureSha256',
+                     'revision', 'captureSha256', 'checkedAt', 'reason', 'previousClaims', 'currentClaims'})
+        app_id, name = row['appId'], row['source']
+        pair = (app_id, name)
+        require(pair in inventory, 'Unexpected or duplicate public claim transition')
+        old, stamp = prior[name], sources[name]
+        before = public_delta.claims_for(ledger.get(app_id, ()), old['url'])
+        after = transition_claims(row['currentClaims'], old['url'])
+        require(before == transition_claims(row['previousClaims'], old['url']) and before != after
+                and inventory.pop(pair) == (public_delta.claims_digest(before), public_delta.claims_digest(after)),
+                'Public transition claims disagree with pinned claims or receipt inventory')
+        reason = ('NewAppId' if app_id not in ledger else 'SourceClaimAdded' if not before else
+                  'SourceClaimRemoved' if not after else 'SourceClaimChanged')
+        header = {'url': old['url'], 'previousRevision': old['revision'], 'previousCaptureSha256': old['sha256'],
+                  'revision': stamp['revision'], 'captureSha256': stamp['verifiedCaptureSha256'],
+                  'checkedAt': stamp['checkedAt'], 'reason': reason}
+        require(all(row[key] == value for key, value in header.items()),
+                'Public transition disagrees with source provenance')
+        projected[name][app_id] = after
+        transitions.append({**row, 'previousClaims': ordered_json(row['previousClaims']),
+                            'currentClaims': ordered_json(row['currentClaims'])})
+    require(not inventory, 'Missing public claim transitions')
+
+    for name, apps in projected.items():
+        for app_id in changed_apps - apps.keys():
+            apps[app_id] = public_delta.claims_for(ledger.get(app_id, ()), prior[name]['url'])
+
+    conflicts = {}
+    changes = public_delta.field_changes(prior, sources, ledger, projected, changed_apps, conflicts)
+    changes = [field_row(row) for row in changes]
+    require(sorted(map(public_delta.canonical, changes)) ==
+            sorted(public_delta.canonical(field_row(row)) for row in delta['fieldChanges']),
+            'Public field changes disagree with reconstructed claims')
+    fields(delta['conflictEvidence'], changed_apps)
+    for app_id, expected in conflicts.items():
+        observed = delta['conflictEvidence'][app_id]
+        fields(observed, set(expected))
+        for field, sides in expected.items():
+            require(public_delta.canonical(claim_sides(observed[field])) ==
+                    public_delta.canonical(claim_sides(sides)),
+                    'Public conflict evidence disagrees with reconstructed claims')
+    return transitions, changes, conflicts
+
+
+def backlog(batch, delta, baseline, ledger):
     require(delta['format'] == 'TokenForgePublicCatalogDelta' and type(delta['schemaVersion']) is int
             and delta['schemaVersion'] == 1 and delta['baselineCommit'] == batch['CatalogCommit']
             and delta['complete'] is True and delta['coverageGaps'] == {}
@@ -223,59 +331,14 @@ def backlog(batch, delta):
         item['Observations'] = row['Observations']
         item['Reasons'].append('SignInObservation')
 
-    pending_transitions = {
-        (row['appId'], source)
-        for source, stamp in delta['sources'].items()
-        for row in stamp.get('provenanceChanges', [])
-    }
-    pending_transitions.update((row['appId'], source)
-                               for row in delta['newApplications'] for source in row['sources'])
-    expected_changes = {}
-    changed_apps = set()
-    for row in delta['claimChanges']:
-        fields(row, {'appId', 'source', 'url', 'previousRevision', 'previousCaptureSha256',
-                     'revision', 'captureSha256', 'checkedAt', 'reason', 'previousClaims', 'currentClaims'})
-        pair = (row['appId'], row['source'])
-        require(pair in pending_transitions, 'Unexpected or duplicate public claim transition')
-        pending_transitions.remove(pair)
+    transitions, changes, conflicts = reconstruct(delta, public_delta.pinned_sources(baseline), ledger)
+    for row in transitions:
         item = case(row['appId'])
-        item['PublicClaimChanges'].append({
-            **row, 'previousClaims': ordered_json(row['previousClaims']),
-            'currentClaims': ordered_json(row['currentClaims']),
-        })
+        item['PublicClaimChanges'].append(row)
         item['Reasons'].append('PublicClaimChange')
-        changed_apps.add(row['appId'])
-        previous = public_delta.field_values(row['previousClaims'])
-        current = public_delta.field_values(row['currentClaims'])
-        for field in previous.keys() | current.keys():
-            old, new = previous[field], current[field]
-            if old != new:
-                key = (transition_key(row), field)
-                require(key not in expected_changes, 'Duplicate public field transition')
-                expected_changes[key] = (new - old, old - new)
-
-    require(not pending_transitions, 'Missing public claim transitions')
-
-    for row in delta['fieldChanges']:
-        fields(row, {'appId', 'field', 'source', 'url', 'revision', 'captureSha256',
-                     'previousRevision', 'previousCaptureSha256', 'addedValues', 'removedValues', 'competingClaims'})
-        key = (transition_key(row), row['field'])
-        added = ordered_json(row['addedValues'])
-        removed = ordered_json(row['removedValues'])
-        require(expected_changes.pop(key, None) == (
-            {public_delta.canonical(value) for value in added},
-            {public_delta.canonical(value) for value in removed},
-        ), 'Field change does not match its public claim transition')
-        cases[row['appId']]['PublicFieldChanges'].append({
-            **row, 'addedValues': added, 'removedValues': removed,
-            'competingClaims': claim_sides(row['competingClaims']),
-        })
-    require(not expected_changes, 'Missing public field changes')
-
-    conflicts = delta['conflictEvidence']
-    fields(conflicts, changed_apps)
+    for row in changes:
+        cases[row['appId']]['PublicFieldChanges'].append(row)
     for app_id, evidence in conflicts.items():
-        fields(evidence, set(public_delta.CONFLICT_FIELDS))
         item = cases[app_id]
         item['PublicConflictEvidence'] = {}
         for field, row in evidence.items():
@@ -315,13 +378,14 @@ def main():
     since, until = [instant(value, require_zone=True) for value in (args.since, args.until)]
     require(since < until and len(args.reports) <= entra.MAX_REPORTS, 'Invalid bounds or too many reports')
     catalog = OfflineCatalog(args.catalog_repo, args.catalog_commit)
-    verified, nonverified = [catalog.partition(part)['Applications'] for part in (True, False)]
+    baseline = catalog.partition(False)
+    verified, nonverified = catalog.partition(True)['Applications'], baseline['Applications']
     catalog.app_ids(verified, nonverified)
     no_file = entra.no_file_receipts(args.entra_no_file_receipts, since, until)
     result = intake(args.reports, args.catalog_commit, verified, nonverified, since, until, no_file)
     if args.public_delta is not None:
         _, delta = entra.read_local(args.public_delta, MAX_DELTA_BYTES)
-        result = backlog(result, delta)
+        result = backlog(result, delta, baseline, claim_ledger(verified, nonverified))
     print(json.dumps(result, sort_keys=True, indent=2))
 
 

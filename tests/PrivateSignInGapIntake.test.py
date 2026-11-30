@@ -16,11 +16,32 @@ SAMPLE = ROOT / 'tests/fixtures/sentinel-signin/aggregate.json'
 
 
 class PrivateIntakeTests(unittest.TestCase):
-    setUp = entra.EntraCsvTests.setUp
     git = entra.EntraCsvTests.git
     unchanged = entra.EntraCsvTests.unchanged
     export = entra.EntraCsvTests.export
     run_adapter = entra.EntraCsvTests.run_adapter
+
+    def setUp(self):
+        entra.EntraCsvTests.setUp(self)
+        self.pin_claims()
+
+    def pin_claims(self, persistent=False):
+        f = entra.fixtures
+        owner = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
+        claims = [dict(f.claim('roadtools', 'Old app'), IsResourceCandidate=False, OwnerTenantId=f.VERIFIED)]
+        if persistent:
+            claims.extend(dict(f.claim(name, 'Persistent resource'), IsResourceCandidate=True, OwnerTenantId=owner)
+                          for name in ('resources', 'microsoftApps'))
+        self.verified['Applications'][f.VERIFIED] = f.record(claims)
+        self.nonverified['Applications'][f.NONVERIFIED]['CatalogRecord'] = f.record([
+            f.claim('roadtools', 'Old name')])
+        for path, document in zip(self.catalog_files, (self.verified, self.nonverified)):
+            path.write_text(json.dumps(document))
+        self.before = [path.read_bytes() for path in self.catalog_files]
+        self.git('add', '--', *(path.name for path in self.catalog_files))
+        self.git('-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid',
+                 '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Pin backlog source claims')
+        self.commit = self.git('rev-parse', 'HEAD').stdout.strip()
 
     def run_script(self, name, *args):
         return subprocess.run(
@@ -45,14 +66,14 @@ class PrivateIntakeTests(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         return self.write(name, result.stdout)
 
-    def public_delta(self, name_only=False):
+    def public_delta(self, name_only=False, remove_resource=False):
         f = entra.fixtures
         owner = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
         stamps = {name: {'revision': f.OLD, 'checkedAt': f.TIME} for name in f.NAMES}
         for name in ('roadtools', 'resources'):
             stamps[name].update(revision=f.NEW_REVISION, sha256=f.NEW_HASH)
-        old = dict(f.claim('roadtools', 'Old app'), IsResourceCandidate=False, OwnerTenantId=f.VERIFIED)
-        ledger = {f.VERIFIED: [old], f.NONVERIFIED: [f.claim('roadtools', 'Old name')]}
+        ledger = f.delta.claim_ledger(self.verified['Applications'], self.nonverified['Applications'])
+        old = ledger[f.VERIFIED][0]
         captures = {
             'roadtools': {f.VERIFIED: [old, f.claim('roadtools', 'Alternate name')],
                           f.NONVERIFIED: [dict(f.claim('roadtools', 'New name'), OwnerTenantId=owner)],
@@ -62,15 +83,12 @@ class PrivateIntakeTests(unittest.TestCase):
                           APP: [dict(f.claim('resources', 'Alternate owner'), OwnerTenantId=owner)]},
         }
         if name_only:
-            for name in ('resources', 'microsoftApps'):
-                ledger[f.VERIFIED].append(dict(f.claim(name, 'Persistent resource'),
-                                               IsResourceCandidate=True, OwnerTenantId=owner))
             captures['resources'][f.VERIFIED] = [ledger[f.VERIFIED][1]]
-        baseline = {'Upstream': [{'source': name, 'url': f.URLS[name], 'revision': f.OLD, 'sha256': f.OLD_HASH}
-                                 for name in f.NAMES]}
+        if remove_resource:
+            del captures['resources'][f.VERIFIED]
         evidence = {}
         conflicts = {}
-        receipt = f.delta.compare(baseline, stamps, lambda: ledger, lambda name, _: captures[name],
+        receipt = f.delta.compare(self.nonverified, stamps, lambda: ledger, lambda name, _: captures[name],
                                   evidence, conflicts)
         return {'format': 'TokenForgePublicCatalogDelta', 'schemaVersion': 1, 'baselineCommit': self.commit,
                 **receipt, 'claimChanges': f.delta.backlog_claim_changes(receipt, evidence),
@@ -127,6 +145,7 @@ class PrivateIntakeTests(unittest.TestCase):
 
     def test_backlog_ranks_persistent_conflicts_when_only_the_name_changes(self):
         f = entra.fixtures
+        self.pin_claims(persistent=True)
         receipt = self.public_delta(name_only=True)
         result = self.intake('--public-delta', self.write('names.json', receipt))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -172,6 +191,77 @@ class PrivateIntakeTests(unittest.TestCase):
                 result = self.intake('--public-delta', self.write('mismatched.json', receipt))
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, '')
+
+    def test_backlog_reconstructs_removed_source_claims(self):
+        f = entra.fixtures
+        self.pin_claims(persistent=True)
+        receipt = self.public_delta(name_only=True, remove_resource=True)
+        result = self.intake('--public-delta', self.write('removed.json', receipt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        case = json.loads(result.stdout)['Cases'][0]
+        self.assertEqual((case['AppId'], case['Priority']), (f.VERIFIED, 1))
+        sides = case['PublicConflictEvidence']['IsResourceCandidate']
+        self.assertEqual({claim['source'] for claim in sides['previous']}, set(f.NAMES))
+        self.assertEqual({claim['source'] for claim in sides['current']}, {'microsoftApps', 'roadtools'})
+        self.assertIn('SourceClaimRemoved', {row['reason'] for row in case['PublicClaimChanges']})
+
+    def test_backlog_refuses_conflict_contributors_removed_from_both_views(self):
+        f = entra.fixtures
+        self.pin_claims(persistent=True)
+        receipt = self.public_delta(name_only=True)
+        sides = receipt['conflictEvidence'][f.VERIFIED]['IsResourceCandidate']
+        for claims in sides.values():
+            claims[:] = [claim for claim in claims if claim['source'] == 'roadtools']
+        self.assert_refused(receipt)
+
+    def test_backlog_refuses_forged_transition_inventory_and_provenance(self):
+        f = entra.fixtures
+        for defect in ('coordinated-stamps', 'prior-digest', 'current-digest', 'new-app-digest',
+                       'prior-claims-and-digest', 'missing-inventory-pair', 'duplicate-inventory-pair',
+                       'duplicate-transition', 'duplicate-new-source', 'duplicate-field-value',
+                       'missing-source', 'wrong-status', 'wrong-time'):
+            with self.subTest(defect=defect):
+                receipt = self.public_delta()
+                source = receipt['sources']['roadtools']
+                inventory = source['provenanceChanges']
+                row = next(row for row in receipt['claimChanges']
+                           if (row['appId'], row['source']) == (f.VERIFIED, 'roadtools'))
+                if defect == 'coordinated-stamps':
+                    for change in [row, *receipt['fieldChanges']]:
+                        if (change['appId'], change['source']) == (f.VERIFIED, 'roadtools'):
+                            change['captureSha256'] = 'f' * 64
+                elif defect in ('prior-digest', 'current-digest'):
+                    key = 'previousClaimsSha256' if defect == 'prior-digest' else 'currentClaimsSha256'
+                    inventory[0][key] = 'f' * 64
+                elif defect == 'new-app-digest':
+                    receipt['newApplications'][0]['currentClaimsSha256']['roadtools'] = 'f' * 64
+                elif defect == 'prior-claims-and-digest':
+                    row['previousClaims'][0]['Evidence'] = 'Different evidence'
+                    inventory[0]['previousClaimsSha256'] = f.delta.claims_digest(
+                        f.delta.claims_for(row['previousClaims'], f.URLS['roadtools']))
+                elif defect == 'missing-inventory-pair':
+                    del inventory[0]
+                elif defect == 'duplicate-inventory-pair':
+                    inventory.append(inventory[0])
+                elif defect == 'duplicate-transition':
+                    receipt['claimChanges'].append(row)
+                elif defect == 'duplicate-new-source':
+                    receipt['newApplications'][0]['sources'].append('roadtools')
+                elif defect == 'duplicate-field-value':
+                    change = next(row for row in receipt['fieldChanges'] if row['addedValues'])
+                    change['addedValues'].append(change['addedValues'][0])
+                elif defect == 'missing-source':
+                    del receipt['sources']['microsoftApps']
+                elif defect == 'wrong-status':
+                    source['status'] = 'RevisionChangedSameContent'
+                else:
+                    source['committedAt'] = '2026-01-06'
+                self.assert_refused(receipt)
+
+    def assert_refused(self, receipt):
+        result = self.intake('--public-delta', self.write('invalid-evidence.json', receipt))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, '')
 
     def test_combines_clients_but_preserves_provenance_counts_and_resource_fields(self):
         csv = self.entra([(START, APP.upper(), RESOURCE), (START, APP, RESOURCE),

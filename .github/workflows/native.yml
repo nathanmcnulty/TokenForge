@@ -13,13 +13,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
-          dotnet-version: 10.0.401
+          global-json-file: global.json
       - name: Restore locked dependencies and test the shared core
         shell: pwsh
         run: |
           if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+          $expectedSdk = (Get-Content -LiteralPath global.json -Raw | ConvertFrom-Json).sdk.version
           $sdk = & dotnet --version
-          if ($LASTEXITCODE -or $sdk -cne '10.0.401') { throw 'The pinned .NET SDK 10.0.401 is required.' }
+          if ($LASTEXITCODE -or $sdk -cne $expectedSdk) { throw "The pinned .NET SDK $expectedSdk is required." }
           Write-Host "Selected runtime: PowerShell $($PSVersionTable.PSVersion); $([Runtime.InteropServices.RuntimeInformation]::FrameworkDescription); .NET SDK $sdk"
           dotnet restore native/TokenForge.Core.Tests --locked-mode
           if ($LASTEXITCODE) { throw 'Restore failed.' }

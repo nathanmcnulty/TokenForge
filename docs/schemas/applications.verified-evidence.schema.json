@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Published verification observations",
+  "type": "object",
+  "required": ["Format", "SchemaVersion", "Applications"],
+  "properties": {
+    "Format": {"const": "TokenForgeVerifiedApplicationEvidence"},
+    "SchemaVersion": {"const": 1},
+    "Applications": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["EvidenceSource", "ObservedAtUtc"],
+        "properties": {
+          "EvidenceSource": {"type": "string", "pattern": "\\S"},
+          "ObservedAtUtc": {"type": "string", "pattern": "\\S"},
+          "OwnerOutsideTargetTenant": {"type": ["boolean", "null"]},
+          "Result": {"type": ["string", "null"]},
+          "GraphErrorCode": {"type": ["string", "null"]},
+          "ServicePrincipalType": {"type": ["string", "null"]}
+        }
+      }
+    }
+  }
+}

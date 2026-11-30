@@ -219,3 +219,42 @@ retained inputs with unknown tenant coverage. Invalid reports and mismatched
 pins exit 1 before writing JSON. Shell redirection can still create an empty
 file on failure. Accept the batch only after a successful exit. The command
 reads local files and writes the proposed cases to stdout for private review.
+
+## Generate the private analyst backlog
+
+Run the offline public replay with `--backlog-evidence` and save its JSON
+receipt in private intake. Use the same full Git commit for the replay's
+`--baseline-commit` and intake's `--catalog-commit`. Add
+`--public-delta "$private_intake/public-delta.json"` to the intake command
+above and direct stdout to a new private backlog file. Intake requires a
+complete replay and accepts a receipt up to 256 MiB. Past review decisions do
+not suppress claim transitions in this receipt.
+
+The backlog orders cases by the first applicable reason below and breaks
+ties by AppId. It keeps every applicable reason.
+
+1. Conflicting explicit `IsResourceCandidate` values.
+2. Distinct `OwnerTenantId` hints.
+3. Other public claim changes, including additions, removals and provenance changes.
+4. Sign-in observations of a client AppId absent from the pinned catalog.
+
+For each changed AppId, the conflict checks use both fields across all
+source claims before and after replay. Persistent conflicts count when only
+the name changes. The backlog includes the supporting values and capture
+provenance. Intake checks source headers against the pinned Upstream stamps,
+checks the unique AppId and source pairs against the receipt inventory, and
+verifies prior claims from both pinned catalog partitions. It checks current
+claim digests against the replay inventory, including projected digests for
+new applications. It then reconstructs field changes and conflicts using
+unchanged contributors and claim removals, and rejects receipts with differing
+evidence before emitting a backlog.
+
+Regenerate older backlog receipts with the updated replay command so new
+applications carry projected claim digests. These checks establish consistency
+with the pinned catalog and within the receipt. Intake does not independently
+verify the capture bytes, revision labels, or completeness of the declared
+current claims.
+Sign-in counts and receipt digests are retained for review and have no effect
+on priority. Comparable resource IDs can provide context for an existing case.
+Service principal object IDs stay in the separate resource evidence.
+Keep the backlog and retained reports in private intake.

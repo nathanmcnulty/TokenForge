@@ -21,6 +21,7 @@ Published permissions and observed token scopes are evidence, not a guarantee of
 ## Get started
 
 For native search and exact lookup of a saved public catalog, use the [CLI guide](docs/a1-catalog-search.md) or connect a [local stdio MCP client](docs/a2-catalog-mcp.md). The walkthroughs run offline with a local catalog snapshot.
+The [Python catalog bindings](python/README.md) query the same saved catalog from an offline wheel install.
 
 ```powershell
 Import-Module ./src/TokenForge/TokenForge.psd1

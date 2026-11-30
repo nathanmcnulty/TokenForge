@@ -47,11 +47,15 @@
           "SQLitePCLRaw.core": "2.1.12"
         }
       },
+      "tokenforge.catalog": {
+        "type": "Project"
+      },
       "tokenforge.core": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.Sqlite": "[10.0.12, )",
-          "TokenForge.Credentials": "[0.27.0, )"
+          "TokenForge.Catalog": "[0.48.0, )",
+          "TokenForge.Credentials": "[0.48.0, )"
         }
       },
       "tokenforge.credentials": {

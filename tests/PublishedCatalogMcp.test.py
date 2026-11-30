@@ -237,9 +237,9 @@ def check_protocol(executable, snapshot, revision):
     print("Synthetic MCP: error codes, ID correlation, notification silence, recovery, and legacy payloads passed")
 
 
-def check_snapshot(executable, directory, fixture, *, published):
+def check_snapshot(executable, directory, fixture, *, published, trust_options=()):
     def command(operation):
-        return [*executable, "catalog", operation, "--snapshot", directory, "--revision", fixture["revision"]]
+        return [*executable, "catalog", operation, "--snapshot", directory, "--revision", fixture["revision"], *trust_options]
 
     with subprocess.Popen(command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as process:

@@ -79,6 +79,6 @@ function Invoke-TokenForgePublishedCatalog {
         }
         $result
     } catch {
-        throw 'Native published catalog query failed. Check the executable, snapshot files, revision and query options. Details suppressed.'
+        throw 'Native published catalog query failed. Check the executable, snapshot files, revision, trusted manifest and query options. Details suppressed.'
     }
 }

@@ -11,14 +11,17 @@ class CatalogResultError(ValueError):
 
 
 class PublishedCatalog:
-    """Query a local snapshot at its exact revision using a trusted executable."""
+    """Query a local snapshot using a trusted executable and optional independently trusted manifest."""
 
-    def __init__(self, snapshot, revision, *, executable):
+    def __init__(self, snapshot, revision, *, executable, trusted_manifest=None):
         if not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
             raise ValueError("Use the full 40-character catalog revision")
         self._revision = revision.lower()
         self._snapshot = os.path.abspath(snapshot)
         self._executable = os.path.abspath(executable)
+        self._trusted_manifest = (
+            os.path.abspath(trusted_manifest) if trusted_manifest is not None else None
+        )
 
     def search(self, *, app_id=None, name=None, resource_id=None, scopes=(),
                tenancy_evidence=None, include_non_verified=False):
@@ -47,6 +50,8 @@ class PublishedCatalog:
             self._executable, "catalog", operation, "--snapshot", self._snapshot,
             "--revision", self._revision, *options,
         ]
+        if self._trusted_manifest is not None:
+            command.extend(("--trusted-manifest", self._trusted_manifest))
         if include_non_verified:
             command.append("--include-non-verified")
         output = subprocess.run(command, capture_output=True, check=True, timeout=30).stdout

@@ -7,7 +7,7 @@ internal static class NativePublishedCatalogCommand
     {
         bool detail = args[1] == "get";
         bool mcp = args[1] == "mcp";
-        string? snapshot = null, revision = null, name = null;
+        string? snapshot = null, revision = null, trustedManifest = null, name = null;
         Guid? id = null, resource = null, authorizedClient = null;
         CatalogTenancyEvidence? tenancy = null;
         bool includeNonVerified = false;
@@ -24,8 +24,8 @@ internal static class NativePublishedCatalogCommand
         for (int i = 2; i < args.Length; i++)
         {
             string option = args[i];
-            if (mcp && option is not ("--snapshot" or "--revision" or "--authorized-client-id"))
-                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --authorized-client-id.");
+            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id"))
+                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest and --authorized-client-id.");
             if (!seen.Add(option) && option != "--scope")
                 throw new NativeCatalogArgumentException("An option may only be specified once, except --scope.");
             if (option == "--include-non-verified")
@@ -39,6 +39,7 @@ internal static class NativePublishedCatalogCommand
             {
                 case "--snapshot": snapshot = ReadValue(ref i); break;
                 case "--revision": revision = ReadValue(ref i); break;
+                case "--trusted-manifest": trustedManifest = ReadValue(ref i); break;
                 case "--authorized-client-id" when mcp:
                     if (!Guid.TryParseExact(ReadValue(ref i), "D", out var client) || client == Guid.Empty)
                         throw new NativeCatalogArgumentException("--authorized-client-id requires a non-empty GUID.");
@@ -60,9 +61,9 @@ internal static class NativePublishedCatalogCommand
             throw new NativeCatalogArgumentException("catalog get requires --id.");
 
         if (mcp)
-            return StartMcp(snapshot, revision, authorizedClient);
+            return StartMcp(snapshot, revision, trustedManifest, authorizedClient);
 
-        var catalog = Load(snapshot, revision);
+        var catalog = Load(snapshot, revision, trustedManifest);
 
         var result = detail
             ? catalog.GetApplication(id!.Value, includeNonVerified)
@@ -71,21 +72,21 @@ internal static class NativePublishedCatalogCommand
         return 0;
     }
 
-    private static int StartMcp(string snapshot, string revision, Guid? authorizedClient)
+    private static int StartMcp(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient)
     {
         PublishedCatalog catalog;
         try
         {
-            catalog = Load(snapshot, revision);
+            catalog = Load(snapshot, revision, trustedManifest);
         }
         catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return StartupError("MissingCatalogInput", "Provide all three published catalog files in --snapshot.");
+            return StartupError("MissingCatalogInput", "Provide all three published catalog files in --snapshot and any explicitly supplied manifest.");
         }
         catch (Exception error) when (error is JsonException or InvalidDataException or FormatException
-            or KeyNotFoundException or InvalidOperationException or ArgumentException)
+            or KeyNotFoundException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
         {
-            return StartupError("InvalidCatalogInput", "Replace the files in --snapshot with a valid published catalog.");
+            return StartupError("InvalidCatalogInput", "Check the published catalog files, revision and any explicitly supplied manifest.");
         }
 
         return NativeCatalogMcpServer.Run(catalog, authorizedClient);
@@ -119,12 +120,14 @@ internal static class NativePublishedCatalogCommand
         _ => null
     };
 
-    private static PublishedCatalog Load(string snapshot, string revision)
+    private static PublishedCatalog Load(string snapshot, string revision, string? trustedManifest)
     {
         if (!PublishedCatalog.IsValidRevision(revision))
             throw new NativeCatalogArgumentException("--revision requires a full 40-character hexadecimal catalog revision.");
 
-        return PublishedCatalog.Load(snapshot, revision);
+        return trustedManifest == null
+            ? PublishedCatalog.Load(snapshot, revision)
+            : PublishedCatalog.LoadVerified(snapshot, revision, trustedManifest);
     }
 }
 

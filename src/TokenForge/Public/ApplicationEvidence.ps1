@@ -9,6 +9,8 @@ function Find-TokenForgeApplicationEvidence {
     With SnapshotPath, query a local published snapshot via a separately supplied trusted
     native TokenForge executable. Use Lookup with AppId for exact lookup. This mode returns
     one catalog result envelope with Count and Applications, including for empty results.
+    Supply TrustedManifestPath from an independently trusted source to verify the revision
+    and all three files before querying.
     #>
     [CmdletBinding(DefaultParameterSetName='Ledger')]
     param(
@@ -33,6 +35,9 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')]
         [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$CatalogRevision,
+        [Parameter(ParameterSetName='PublishedSearch')]
+        [Parameter(ParameterSetName='PublishedLookup')]
+        [ValidateNotNullOrEmpty()][string]$TrustedManifestPath,
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][switch]$Lookup,
         [Parameter(ParameterSetName='PublishedSearch')]
         [ValidateSet('owner-outside-target-tenant','owner-not-outside-target-tenant','unknown')][string]$TenancyEvidence,
@@ -44,6 +49,10 @@ function Find-TokenForgeApplicationEvidence {
         $operation = if ($Lookup) { 'get' } else { 'search' }
         $snapshot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SnapshotPath)
         $arguments = @('catalog', $operation, '--snapshot', $snapshot, '--revision', $CatalogRevision, '--json')
+        if ($PSBoundParameters.ContainsKey('TrustedManifestPath')) {
+            $manifest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TrustedManifestPath)
+            $arguments += @('--trusted-manifest', $manifest)
+        }
         if ($PSBoundParameters.ContainsKey('AppId')) { $arguments += @('--id', $AppId.ToString()) }
         if ($PSBoundParameters.ContainsKey('ResourceId')) { $arguments += @('--resource', $ResourceId.ToString()) }
         if ($PSBoundParameters.ContainsKey('Name')) { $arguments += @('--name', $Name) }

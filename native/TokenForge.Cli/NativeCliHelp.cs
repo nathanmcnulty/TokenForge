@@ -31,13 +31,15 @@ internal static class NativeCliHelp
 
         Supply the directory containing applications.json, applications.non-verified.json,
         and applications.verified-evidence.json as --snapshot. Pass the source revision
-        as --revision (40 hexadecimal characters) to label the results.
+        as --revision (40 hexadecimal characters). Supply --trusted-manifest PATH from
+        an independently trusted source to verify the revision and all three files.
+        Without a manifest, the revision is a caller-supplied label.
         """;
 
     private const string Search = """
         tokenforge catalog search --snapshot DIRECTORY --revision REVISION
           [--id GUID] [--name TEXT] [--resource GUID] [--scope SCOPE]...
-          [--tenancy-evidence VALUE] [--include-non-verified] [--json]
+          [--trusted-manifest PATH] [--tenancy-evidence VALUE] [--include-non-verified] [--json]
 
         Returns JSON. Searches verified entries by default. Use --include-non-verified
         to search both partitions. Repeated --scope values must match the same grant row.
@@ -47,7 +49,7 @@ internal static class NativeCliHelp
 
     private const string Get = """
         tokenforge catalog get --snapshot DIRECTORY --revision REVISION --id GUID
-          [--include-non-verified] [--json]
+          [--trusted-manifest PATH] [--include-non-verified] [--json]
 
         Returns JSON. Looks up the exact application ID in verified entries by default.
         Use --include-non-verified to include the other partition.
@@ -55,7 +57,7 @@ internal static class NativeCliHelp
 
     private const string Mcp = """
         tokenforge catalog mcp --snapshot DIRECTORY --revision REVISION
-          [--authorized-client-id GUID]
+          [--trusted-manifest PATH] [--authorized-client-id GUID]
 
         Serves the snapshot offline over MCP stdio. An authorized client ID enables
         the configured-client handoff planning tool.

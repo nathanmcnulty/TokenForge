@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace TokenForge.Core;
@@ -23,6 +24,12 @@ public sealed record PublishedCatalogClaim(string? Source, IReadOnlyDictionary<s
 
 public sealed class PublishedCatalog
 {
+    private const int MaxSnapshotBytes = 128 * 1024 * 1024;
+    private const int MaxManifestBytes = 16 * 1024;
+    private const string VerifiedFile = "applications.json";
+    private const string NonVerifiedFile = "applications.non-verified.json";
+    private const string EvidenceFile = "applications.verified-evidence.json";
+
     public string Revision { get; }
     private readonly SortedDictionary<string, Entry> entries = new(StringComparer.Ordinal);
 
@@ -32,28 +39,97 @@ public sealed class PublishedCatalog
     public static bool IsValidRevision(string? revision) =>
         revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
 
-    /// <summary>Loads the three published catalog files from a local snapshot directory.</summary>
+    /// <summary>Loads the three catalog files using a caller-supplied revision label.</summary>
     /// <exception cref="FileNotFoundException">A required snapshot file is missing.</exception>
     /// <exception cref="DirectoryNotFoundException">The snapshot directory is missing.</exception>
     /// <exception cref="InvalidDataException">A file exceeds 128 MiB or the catalog fails validation.</exception>
     /// <exception cref="JsonException">A snapshot file contains malformed JSON.</exception>
     public static PublishedCatalog Load(string snapshotDirectory, string revision)
+        => LoadSnapshot(snapshotDirectory, revision, null);
+
+    /// <summary>Checks the expected revision and all three file digests against an independently
+    /// trusted local manifest before constructing the catalog.</summary>
+    /// <remarks>The caller supplies the manifest through a trusted channel and protects it from
+    /// modification. The loader checks integrity against its contents.</remarks>
+    public static PublishedCatalog LoadVerified(string snapshotDirectory, string revision, string trustedManifestPath)
     {
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
 
-        using var verified = ReadSnapshotFile(snapshotDirectory, "applications.json");
-        using var nonVerified = ReadSnapshotFile(snapshotDirectory, "applications.non-verified.json");
-        using var evidence = ReadSnapshotFile(snapshotDirectory, "applications.verified-evidence.json");
+        using var manifest = ParseBytes(ReadBoundedBytes(trustedManifestPath, MaxManifestBytes),
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
+        var root = manifest.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 3 ||
+            !root.TryGetProperty("SchemaVersion", out var version) ||
+            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int schema) || schema != 1 ||
+            !root.TryGetProperty("CatalogRevision", out var manifestRevision) ||
+            manifestRevision.ValueKind != JsonValueKind.String ||
+            !string.Equals(manifestRevision.GetString(), revision, StringComparison.OrdinalIgnoreCase) ||
+            !root.TryGetProperty("Files", out var files) || files.ValueKind != JsonValueKind.Object ||
+            files.EnumerateObject().Count() != 3)
+            throw new InvalidDataException("Invalid catalog manifest or revision mismatch.");
+
+        var hashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (string file in new[] { VerifiedFile, NonVerifiedFile, EvidenceFile })
+        {
+            if (!files.TryGetProperty(file, out var digest) || digest.ValueKind != JsonValueKind.String ||
+                digest.GetString() is not { Length: 64 } hex || !hex.All(Uri.IsHexDigit))
+                throw new InvalidDataException("Invalid catalog manifest file digest.");
+            hashes.Add(file, Convert.FromHexString(hex));
+        }
+
+        return LoadSnapshot(snapshotDirectory, revision, hashes);
+    }
+
+    private static PublishedCatalog LoadSnapshot(string snapshotDirectory, string revision,
+        Dictionary<string, byte[]>? hashes)
+    {
+        if (!IsValidRevision(revision))
+            throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
+
+        using var verified = ReadSnapshotFile(snapshotDirectory, VerifiedFile, hashes);
+        using var nonVerified = ReadSnapshotFile(snapshotDirectory, NonVerifiedFile, hashes);
+        using var evidence = ReadSnapshotFile(snapshotDirectory, EvidenceFile, hashes);
         return new PublishedCatalog(revision, verified.RootElement, nonVerified.RootElement, evidence.RootElement);
     }
 
-    private static JsonDocument ReadSnapshotFile(string directory, string file)
+    private static JsonDocument ReadSnapshotFile(string directory, string file, Dictionary<string, byte[]>? hashes)
     {
-        using var stream = File.OpenRead(Path.Combine(directory, file));
-        if (stream.Length > 128 * 1024 * 1024)
+        string path = Path.Combine(directory, file);
+        if (hashes != null)
+        {
+            var bytes = ReadBoundedBytes(path, MaxSnapshotBytes);
+            if (!SHA256.HashData(bytes).AsSpan().SequenceEqual(hashes[file]))
+                throw new InvalidDataException("Published catalog file digest does not match the trusted manifest.");
+            return ParseBytes(bytes);
+        }
+
+        using var stream = File.OpenRead(path);
+        if (stream.Length > MaxSnapshotBytes)
             throw new InvalidDataException("Published catalog file exceeds the size limit.");
         return JsonDocument.Parse(stream);
+    }
+
+    private static byte[] ReadBoundedBytes(string path, int maxBytes)
+    {
+        using var stream = File.OpenRead(path);
+        long length = stream.Length;
+        if (length > maxBytes)
+            throw new InvalidDataException("Published catalog input exceeds the size limit.");
+
+        var bytes = new byte[(int)length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1)
+            throw new InvalidDataException("Published catalog input grew during reading.");
+        return bytes;
+    }
+
+    private static JsonDocument ParseBytes(ReadOnlyMemory<byte> bytes, JsonDocumentOptions options = default)
+    {
+        // Keep stream-parser BOM compatibility. Hash the complete file before taking this slice.
+        if (bytes.Span.StartsWith("\uFEFF"u8))
+            bytes = bytes[3..];
+        return JsonDocument.Parse(bytes, options);
     }
 
     // Revision is the identity of the caller-supplied snapshot.

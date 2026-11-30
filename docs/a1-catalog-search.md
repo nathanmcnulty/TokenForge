@@ -7,6 +7,35 @@ and acceptance fixture. The source baseline is
 evidence file. The validation host is Linux x64. MCP, discovery, authentication,
 token requests, hosted compute, and additional platforms are outside A1.
 
+## Search and look up applications offline
+
+Run `tokenforge catalog --help` for snapshot inputs, then
+`tokenforge catalog search --help` or `tokenforge catalog get --help` for command
+options. Search filters evidence by name and other fields. Use `get --id` for an
+exact application ID.
+
+This example uses the fictional catalog fixture from
+`tests/PublishedCatalogSearch.test.py`. For your own snapshot, supply its
+directory, full 40-character source revision, and the path to an
+[independently trusted manifest](#verify-an-offline-snapshot) for that revision.
+
+```sh
+tokenforge catalog search --snapshot ./snapshot --revision "$revision" \
+  --trusted-manifest "$manifest" --name 'Synthetic App'
+tokenforge catalog get --snapshot ./snapshot --revision "$revision" \
+  --trusted-manifest "$manifest" --id abcdef00-0000-0000-0000-000000000004
+tokenforge catalog get --snapshot ./snapshot --revision "$revision" \
+  --trusted-manifest "$manifest" --id abcdef00-0000-0000-0000-000000000004 \
+  --include-non-verified
+```
+
+Both commands return JSON by default and query only the verified partition
+unless you pass `--include-non-verified`. The search finds two verified
+fixture entries. The first lookup exits 0 with `"Count": 0` and
+`"Applications": []` because the fictional ID is in the non-verified partition.
+A search with no matches returns the same empty result. The second lookup
+includes both partitions and returns the one exact match.
+
 ## Plan
 
 1. Read the three local snapshot files, aligning verification evidence by exact AppId.
@@ -47,8 +76,9 @@ unset GIT_INDEX_FILE
   explicit false observations.
 - The diff whitespace check passed. `paseo usage --json` returned
   `DAEMON_NOT_RUNNING`, so usage was unavailable.
-- The framework-dependent CLI was exercised directly. Release-package
-  qualification and independent review remain pending. Configured sign-in
+- The framework-dependent CLI was exercised directly. See the
+  [installed Linux x64 receipt](linux-installed-catalog-qualification.md)
+  for the later package qualification. Configured sign-in
   audience and the total Microsoft-owned multitenant population remain
   unknown in the pinned input.
 

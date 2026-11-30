@@ -238,8 +238,11 @@ ties by AppId. It keeps every applicable reason.
 3. Other public claim changes, including additions, removals and provenance changes.
 4. Sign-in observations of a client AppId absent from the pinned catalog.
 
-The conflict checks use added, removed and competing values for the changed
-field. Source claims and capture provenance show which hints to investigate.
+For each changed AppId, the conflict checks use both fields across all
+source claims before and after replay. Persistent conflicts count when only
+the name changes. The backlog includes the supporting values and capture
+provenance. Intake requires every field change to match its claim transition
+by AppId, source, and both capture stamps.
 Sign-in counts and receipt digests are retained for review and have no effect
 on priority. Comparable resource IDs can provide context for an existing case.
 Service principal object IDs stay in the separate resource evidence.

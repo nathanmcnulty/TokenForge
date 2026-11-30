@@ -63,7 +63,10 @@ def ordered_values(values):
     return [decode(value) for value in sorted(values)]
 
 
-def field_changes(prior, sources, ledger, projected, changed_apps):
+CONFLICT_FIELDS = ('IsResourceCandidate', 'OwnerTenantId')
+
+
+def field_changes(prior, sources, ledger, projected, changed_apps, conflict_evidence=None):
     def provenance(name, current):
         old, observed = prior[name], sources[name]
         return {'source': name, 'url': old['url'],
@@ -88,6 +91,12 @@ def field_changes(prior, sources, ledger, projected, changed_apps):
                   for name in sorted(prior)}
         after = {name: field_values(map(decode, projected[name].get(app_id, ())))
                  if name in projected else fields for name, fields in before.items()}
+        if conflict_evidence is not None:
+            conflict_evidence[app_id] = {
+                field: {'previous': competing(before, None, field, set(), False),
+                        'current': competing(after, None, field, set(), True)}
+                for field in CONFLICT_FIELDS
+            }
         for name in sorted(projected):
             for field in before[name].keys() | after[name].keys():
                 old = before[name].get(field, set())
@@ -115,7 +124,7 @@ def coverage_gaps(sources):
             if row['status'] not in COMPLETE_STATUSES}
 
 
-def compare(baseline, observations, load_ledger, project, review_evidence=None):
+def compare(baseline, observations, load_ledger, project, review_evidence=None, conflict_evidence=None):
     prior = {row['source']: row for row in baseline['Upstream']}
     if len(prior) != len(baseline['Upstream']) or set(prior) != {'roadtools', 'microsoftApps', 'resources'}:
         raise ValueError('Baseline source stamps are incomplete or duplicated')
@@ -207,7 +216,8 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None):
         item.update(status='Compared', verifiedCaptureSha256=capture_hash, provenanceChanges=changes)
     gaps = coverage_gaps(sources)
     return {'complete': not gaps, 'sources': sources, 'coverageGaps': gaps,
-            'fieldChanges': None if gaps else field_changes(prior, sources, ledger, projections, changed_apps),
+            'fieldChanges': None if gaps else field_changes(
+                prior, sources, ledger, projections, changed_apps, conflict_evidence),
             'newApplications': [{'appId': key, 'sources': names, 'disposition': 'Pending'}
                                 for key, names in sorted(additions.items())]}
 
@@ -322,9 +332,10 @@ def main():
     state = load_review_state(args.review_state, catalog.commit) if review else None
     if review or args.backlog_evidence:
         evidence = {}
+        conflicts = {} if args.backlog_evidence else None
         previous_handler = signal.signal(signal.SIGTERM, interrupt_replay)
         try:
-            receipt = compare(nonverified, observations, load_ledger, project, evidence)
+            receipt = compare(nonverified, observations, load_ledger, project, evidence, conflicts)
         except KeyboardInterrupt:
             receipt = {'complete': False, 'newApplications': [],
                        'fieldChanges': None,
@@ -338,6 +349,7 @@ def main():
             receipt['review'] = review_handoff(receipt, state, evidence)
         if args.backlog_evidence:
             receipt['claimChanges'] = backlog_claim_changes(receipt, evidence)
+            receipt['conflictEvidence'] = conflicts if receipt['complete'] else None
     else:
         receipt = compare(nonverified, observations, load_ledger, project)
     print(json.dumps({'format': 'TokenForgePublicCatalogDelta', 'schemaVersion': 1,

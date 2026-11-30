@@ -17,6 +17,7 @@ from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical
 # The existing command modules also expose the offline report and aggregate rules.
 entra = import_module('Merge-TokenForgeEntraSignInCsvReports')
 sentinel = import_module('Import-TokenForgeSentinelSignInAggregate')
+public_delta = import_module('Diff-TokenForgePublicCatalog')
 
 # At 100,000 rows, Entra emits at most one candidate and one resource per
 # row. The indented JSON entries cost at most 114 and 170 bytes respectively
@@ -172,12 +173,29 @@ def ordered_json(rows):
     return sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
 
 
-def conflict_reason(change):
-    field = change['field']
-    values = change['addedValues'] + change['removedValues']
+TRANSITION_KEYS = ('appId', 'source', 'url', 'previousRevision', 'previousCaptureSha256',
+                   'revision', 'captureSha256')
+
+
+def transition_key(row):
+    return tuple(row[key] for key in TRANSITION_KEYS)
+
+
+def claim_sides(row):
+    fields(row, {'previous', 'current'})
+    sides = {}
     for side in ('previous', 'current'):
-        for claim in change['competingClaims'][side]:
-            values.extend(claim['values'])
+        require(isinstance(row[side], list), 'Expected source claims')
+        claims = []
+        for claim in row[side]:
+            fields(claim, {'source', 'url', 'revision', 'captureSha256', 'values'})
+            claims.append({**claim, 'values': ordered_json(claim['values'])})
+        sides[side] = ordered_json(claims)
+    return sides
+
+
+def conflict_reason(field, evidence):
+    values = [value for claims in evidence.values() for claim in claims for value in claim['values']]
     if field == 'IsResourceCandidate' and {value for value in values if type(value) is bool} == {True, False}:
         return 'EntityTypeConflict'
     if field == 'OwnerTenantId' and len({value for value in values if app_id_is_canonical(value)}) > 1:
@@ -205,31 +223,67 @@ def backlog(batch, delta):
         item['Observations'] = row['Observations']
         item['Reasons'].append('SignInObservation')
 
+    pending_transitions = {
+        (row['appId'], source)
+        for source, stamp in delta['sources'].items()
+        for row in stamp.get('provenanceChanges', [])
+    }
+    pending_transitions.update((row['appId'], source)
+                               for row in delta['newApplications'] for source in row['sources'])
+    expected_changes = {}
+    changed_apps = set()
     for row in delta['claimChanges']:
         fields(row, {'appId', 'source', 'url', 'previousRevision', 'previousCaptureSha256',
                      'revision', 'captureSha256', 'checkedAt', 'reason', 'previousClaims', 'currentClaims'})
+        pair = (row['appId'], row['source'])
+        require(pair in pending_transitions, 'Unexpected or duplicate public claim transition')
+        pending_transitions.remove(pair)
         item = case(row['appId'])
         item['PublicClaimChanges'].append({
             **row, 'previousClaims': ordered_json(row['previousClaims']),
             'currentClaims': ordered_json(row['currentClaims']),
         })
         item['Reasons'].append('PublicClaimChange')
+        changed_apps.add(row['appId'])
+        previous = public_delta.field_values(row['previousClaims'])
+        current = public_delta.field_values(row['currentClaims'])
+        for field in previous.keys() | current.keys():
+            old, new = previous[field], current[field]
+            if old != new:
+                key = (transition_key(row), field)
+                require(key not in expected_changes, 'Duplicate public field transition')
+                expected_changes[key] = (new - old, old - new)
+
+    require(not pending_transitions, 'Missing public claim transitions')
 
     for row in delta['fieldChanges']:
         fields(row, {'appId', 'field', 'source', 'url', 'revision', 'captureSha256',
                      'previousRevision', 'previousCaptureSha256', 'addedValues', 'removedValues', 'competingClaims'})
-        item = cases[row['appId']]
-        require(item['PublicClaimChanges'], 'Field change is missing public claim evidence')
-        change = {**row, 'addedValues': ordered_json(row['addedValues']),
-                  'removedValues': ordered_json(row['removedValues']), 'competingClaims': {}}
-        for side in ('previous', 'current'):
-            change['competingClaims'][side] = ordered_json([
-                {**claim, 'values': ordered_json(claim['values'])} for claim in row['competingClaims'][side]
-            ])
-        item['PublicFieldChanges'].append(change)
-        reason = conflict_reason(change)
-        if reason:
-            item['Reasons'].append(reason)
+        key = (transition_key(row), row['field'])
+        added = ordered_json(row['addedValues'])
+        removed = ordered_json(row['removedValues'])
+        require(expected_changes.pop(key, None) == (
+            {public_delta.canonical(value) for value in added},
+            {public_delta.canonical(value) for value in removed},
+        ), 'Field change does not match its public claim transition')
+        cases[row['appId']]['PublicFieldChanges'].append({
+            **row, 'addedValues': added, 'removedValues': removed,
+            'competingClaims': claim_sides(row['competingClaims']),
+        })
+    require(not expected_changes, 'Missing public field changes')
+
+    conflicts = delta['conflictEvidence']
+    fields(conflicts, changed_apps)
+    for app_id, evidence in conflicts.items():
+        fields(evidence, set(public_delta.CONFLICT_FIELDS))
+        item = cases[app_id]
+        item['PublicConflictEvidence'] = {}
+        for field, row in evidence.items():
+            sides = claim_sides(row)
+            reason = conflict_reason(field, sides)
+            if reason:
+                item['Reasons'].append(reason)
+                item['PublicConflictEvidence'][field] = sides
 
     for row in batch['ObservedResources']:
         item = cases.get(row['Identifier'])

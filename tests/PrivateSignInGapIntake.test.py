@@ -45,7 +45,7 @@ class PrivateIntakeTests(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         return self.write(name, result.stdout)
 
-    def public_delta(self):
+    def public_delta(self, name_only=False):
         f = entra.fixtures
         owner = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
         stamps = {name: {'revision': f.OLD, 'checkedAt': f.TIME} for name in f.NAMES}
@@ -61,12 +61,20 @@ class PrivateIntakeTests(unittest.TestCase):
                                           IsResourceCandidate=True, OwnerTenantId=owner)],
                           APP: [dict(f.claim('resources', 'Alternate owner'), OwnerTenantId=owner)]},
         }
+        if name_only:
+            for name in ('resources', 'microsoftApps'):
+                ledger[f.VERIFIED].append(dict(f.claim(name, 'Persistent resource'),
+                                               IsResourceCandidate=True, OwnerTenantId=owner))
+            captures['resources'][f.VERIFIED] = [ledger[f.VERIFIED][1]]
         baseline = {'Upstream': [{'source': name, 'url': f.URLS[name], 'revision': f.OLD, 'sha256': f.OLD_HASH}
                                  for name in f.NAMES]}
         evidence = {}
-        receipt = f.delta.compare(baseline, stamps, lambda: ledger, lambda name, _: captures[name], evidence)
+        conflicts = {}
+        receipt = f.delta.compare(baseline, stamps, lambda: ledger, lambda name, _: captures[name],
+                                  evidence, conflicts)
         return {'format': 'TokenForgePublicCatalogDelta', 'schemaVersion': 1, 'baselineCommit': self.commit,
-                **receipt, 'claimChanges': f.delta.backlog_claim_changes(receipt, evidence)}
+                **receipt, 'claimChanges': f.delta.backlog_claim_changes(receipt, evidence),
+                'conflictEvidence': conflicts}
 
     def test_backlog_ranks_public_evidence_and_joins_matching_observations(self):
         observed = '11111111-1111-1111-1111-111111111111'
@@ -114,6 +122,54 @@ class PrivateIntakeTests(unittest.TestCase):
             with self.subTest(overrides=overrides):
                 delta = self.write('invalid-delta.json', {**self.public_delta(), **overrides})
                 result = self.intake('--public-delta', delta)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, '')
+
+    def test_backlog_ranks_persistent_conflicts_when_only_the_name_changes(self):
+        f = entra.fixtures
+        receipt = self.public_delta(name_only=True)
+        result = self.intake('--public-delta', self.write('names.json', receipt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entity = json.loads(result.stdout)['Cases'][0]
+        self.assertEqual((entity['AppId'], entity['Priority']), (f.VERIFIED, 1))
+        self.assertEqual(entity['Reasons'], ['EntityTypeConflict', 'ContradictoryOwnershipHints', 'PublicClaimChange'])
+        self.assertEqual([row['field'] for row in entity['PublicFieldChanges']], ['Name'])
+        self.assertEqual([row['source'] for row in entity['PublicClaimChanges']], ['roadtools'])
+        for field, sides in entity['PublicConflictEvidence'].items():
+            with self.subTest(field=field):
+                for side, claims in sides.items():
+                    self.assertEqual({row['source'] for row in claims}, set(f.NAMES))
+                    by_source = {row['source']: row for row in claims}
+                    self.assertEqual(by_source['microsoftApps']['captureSha256'], f.OLD_HASH)
+                    self.assertEqual(by_source['resources']['captureSha256'],
+                                     f.OLD_HASH if side == 'previous' else f.NEW_HASH)
+
+    def test_backlog_refuses_partial_and_mismatched_field_transitions(self):
+        f = entra.fixtures
+        for defect in ('missingSource', 'wrongCapture', 'wrongPreviousCapture', 'wrongRevision',
+                       'wrongPreviousRevision', 'wrongUrl', 'wrongValues', 'missingField', 'missingConflict'):
+            with self.subTest(defect=defect):
+                receipt = self.public_delta()
+                row = next(row for row in receipt['fieldChanges']
+                           if row['appId'] == f.VERIFIED and row['source'] == 'resources')
+                if defect == 'missingSource':
+                    receipt['claimChanges'] = [change for change in receipt['claimChanges']
+                                               if (change['appId'], change['source']) != (f.VERIFIED, 'resources')]
+                elif defect == 'missingField':
+                    receipt['fieldChanges'].remove(row)
+                elif defect == 'missingConflict':
+                    del receipt['conflictEvidence'][f.VERIFIED]['OwnerTenantId']
+                else:
+                    key, value = {
+                        'wrongCapture': ('captureSha256', 'a' * 64),
+                        'wrongPreviousCapture': ('previousCaptureSha256', '9' * 64),
+                        'wrongRevision': ('revision', 'a' * 40),
+                        'wrongPreviousRevision': ('previousRevision', 'a' * 40),
+                        'wrongUrl': ('url', f.URLS['roadtools']),
+                        'wrongValues': ('addedValues', ['unrelated']),
+                    }[defect]
+                    row[key] = value
+                result = self.intake('--public-delta', self.write('mismatched.json', receipt))
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, '')
 

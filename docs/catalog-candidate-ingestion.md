@@ -192,7 +192,8 @@ supplied report windows. Store reports and output in private intake. Run this co
 )
 ```
 
-Pass any number of retained reports up to 128. For unavailable or incomplete
+Pass up to 128 retained reports, with a limit of 32 MiB per report and 64 MiB
+combined, including duplicate copies. For unavailable or incomplete
 Entra exports without a file, optionally pass `--entra-no-file-receipts` with the
 [CSV assembly receipt format](entra-signin-csv-export.md). The input ledger
 records Entra row caps and incomplete reasons. Sentinel table states distinguish

@@ -18,6 +18,15 @@ from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical
 entra = import_module('Merge-TokenForgeEntraSignInCsvReports')
 sentinel = import_module('Import-TokenForgeSentinelSignInAggregate')
 
+# At 100,000 rows, Entra emits at most one candidate and one resource per
+# row. The indented JSON entries cost at most 114 and 170 bytes respectively
+# including separators, putting the lists below 29 MB.
+# For Sentinel, each aggregate row expands to less than three times its
+# compact JSON size, even for a separate candidate with the longest table
+# name. The 8 MiB aggregate ceiling thus bounds the lists to 24 MiB.
+# 32 MiB covers either producer's lists and fixed report metadata.
+MAX_REPORT_BYTES = 32 * 1024 * 1024
+
 SENTINEL_FORMAT = 'TokenForgeSentinelSignInGapReport'
 SENTINEL_PROVENANCE = {
     'Format': SENTINEL_FORMAT, 'SchemaVersion': 1, 'TimeColumn': 'TimeGenerated',
@@ -116,7 +125,7 @@ def intake(paths, commit, verified, nonverified, since, until, no_file):
     inputs, cases, resources = {}, defaultdict(list), defaultdict(list)
     remaining = entra.MAX_BATCH_BYTES
     for path in paths:
-        raw, report = entra.read_local(path, min(entra.MAX_FILE_BYTES, remaining))
+        raw, report = entra.read_local(path, min(MAX_REPORT_BYTES, remaining))
         remaining -= len(raw)
         digest = hashlib.sha256(raw).hexdigest()
         if digest in inputs:

@@ -93,6 +93,59 @@ class PrivateIntakeTests(unittest.TestCase):
         })
         self.assertEqual(batch['EntraNoFileReceipts'][0]['InputState'], 'Unavailable')
 
+    def test_accepts_high_cardinality_entra_producer_output(self):
+        count = 35_000
+        report = self.entra(
+            (START, f'90000000-0000-0000-0000-{index:012x}', f'91000000-0000-0000-0000-{index:012x}')
+            for index in range(count)
+        )
+        self.assertGreater(report.stat().st_size, 8 * 1024 * 1024)
+        result = self.intake(report)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        batch = json.loads(result.stdout)
+        self.assertFalse(batch['Inputs'][0]['RowCapReached'])
+        self.assertEqual(batch['Inputs'][0]['Counts']['CsvRows'], count)
+        self.assertEqual(len(batch['Cases']), count)
+        self.assertEqual(len(batch['ObservedResources']), count)
+        self.unchanged()
+
+    def test_accepts_high_cardinality_sentinel_producer_output(self):
+        count = 50_000
+        aggregate = json.loads(SAMPLE.read_bytes())
+        aggregate['Tables'] = [{
+            'Table': 'AADNonInteractiveUserSignInLogs', 'State': 'Supplied',
+            'Rows': [{'Field': 'ResourceIdentity', 'Identifier': f'91000000-0000-0000-0000-{index:012x}', 'Count': 1}
+                     for index in range(count)],
+        }]
+        report = self.sentinel(self.write('large-aggregate.json', aggregate))
+        self.assertGreater(report.stat().st_size, 8 * 1024 * 1024)
+        result = self.intake(report)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        batch = json.loads(result.stdout)
+        self.assertEqual(len(batch['ObservedResources']), count)
+        self.assertEqual(batch['Cases'], [])
+        self.unchanged()
+
+    def test_enforces_report_and_batch_byte_limits_without_partial_output(self):
+        report = self.entra([(START, APP, RESOURCE)])
+        oversized = self.repo / 'oversized.json'
+        # Trailing JSON whitespace keeps the document valid at either size.
+        raw = report.read_bytes()
+        limit = 32 * 1024 * 1024
+        oversized.write_bytes(raw.ljust(limit, b' '))
+        result = self.intake(oversized, oversized)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['Inputs'][0]['DuplicateCopiesIgnored'], 1)
+        result = self.intake(oversized, oversized, report)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, '')
+        with oversized.open('ab') as output:
+            output.write(b' ')
+        result = self.intake(report, oversized)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, '')
+        self.unchanged()
+
     def test_rejects_entire_batch_on_invalid_schema_counts_or_catalog_pins(self):
         csv = self.entra([(START, APP, RESOURCE)])
         sentinel = self.sentinel()

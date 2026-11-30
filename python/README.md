@@ -13,10 +13,15 @@ catalog = PublishedCatalog(
     "./Published snapshot",
     revision,
     executable="./Native package/tokenforge",
+    trusted_manifest="/trusted/catalog.json",
 )
 matches = catalog.search(name="Example", scopes=["Read", "Write"])
 application = catalog.get_application(app_id, include_non_verified=True)
 ```
+
+Use an [independently trusted manifest](../docs/a1-catalog-search.md#verify-an-offline-snapshot)
+to verify the requested revision and all three files on every query. Omit
+`trusted_manifest` to use caller-labelled mode.
 
 Both methods return the CLI's v1 result as a dictionary. Empty results
 have `Count` set to zero and `Applications` set to an empty list.

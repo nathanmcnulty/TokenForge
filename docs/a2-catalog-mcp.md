@@ -21,7 +21,10 @@ paths to the executable and snapshot directory.
 ```
 
 The server loads the snapshot once at startup. Restart it to switch snapshots.
-The revision identifies the supplied files and is echoed in every result.
+In the configuration above, the caller supplies the revision label echoed in
+every result. To verify snapshot integrity before serving any requests, append
+`"--trusted-manifest", "/trusted/catalog.json"` to `args` and supply an
+[independently trusted manifest](a1-catalog-search.md#verify-an-offline-snapshot).
 For a framework-dependent build, use the absolute path to `dotnet` as the
 command and prepend the absolute path to `tokenforge.dll` to the arguments.
 

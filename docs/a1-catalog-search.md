@@ -52,6 +52,41 @@ unset GIT_INDEX_FILE
   audience and the total Microsoft-owned multitenant population remain
   unknown in the pinned input.
 
+## Verify an offline snapshot
+
+Obtain the manifest through an independently trusted channel, such as a
+protected copy prepared from an authenticated source revision. Keep it
+outside the snapshot's write boundary. A manifest supplied alongside untrusted
+payloads by the same source offers no independent assurance.
+
+Supply the expected 40-character hexadecimal revision and a UTF-8 JSON manifest.
+Use schema version 1 and exactly the three filenames shown below. Replace each
+digest placeholder with the 64 hexadecimal characters of the SHA-256 of that
+file's exact bytes, including line endings and any UTF-8 BOM.
+
+```json
+{
+  "SchemaVersion": 1,
+  "CatalogRevision": "ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62",
+  "Files": {
+    "applications.json": "<SHA-256>",
+    "applications.non-verified.json": "<SHA-256>",
+    "applications.verified-evidence.json": "<SHA-256>"
+  }
+}
+```
+
+```sh
+tokenforge catalog search --snapshot ./snapshot --revision "$revision" --trusted-manifest /trusted/catalog.json
+```
+
+The same option works with `catalog get` and `catalog mcp`. The shared loader
+checks the revision and every digest before returning a catalog. MCP performs
+the checks at startup before serving requests. Each snapshot file is limited
+to 128 MiB and the manifest to 16 KiB. Omitting the manifest selects the
+existing caller-labelled mode. Both modes use the same result schema, and the
+application partition labelled `Verified` describes application observations.
+
 ## .NET catalog API
 
 Add the `TokenForge.Catalog` package from your local candidate feed to a
@@ -61,12 +96,12 @@ Add the `TokenForge.Catalog` package from your local candidate feed to a
 ```csharp
 using TokenForge.Core;
 
-var catalog = PublishedCatalog.Load(snapshotDirectory, revision);
+var catalog = PublishedCatalog.LoadVerified(snapshotDirectory, revision, trustedManifestPath);
 var matches = catalog.Search(new PublishedCatalogQuery(Name: "Example"));
 var application = catalog.GetApplication(appId, includeNonVerified: true);
 ```
 
-Pass the full 40-character hexadecimal revision associated with your snapshot.
+Use `PublishedCatalog.Load(snapshotDirectory, revision)` for caller-labelled mode.
 The loader reports missing files or directories through standard I/O exceptions.
 Each file is limited to 128 MiB. Malformed JSON and unsupported catalog data
 fail during parsing or validation.
@@ -86,13 +121,14 @@ Import-Module './TokenForge package/src/TokenForge/TokenForge.psd1'
 $catalog = @{
     SnapshotPath = './Published snapshot'
     CatalogRevision = $revision
+    TrustedManifestPath = '/trusted/catalog.json'
     NativeExecutablePath = './Native package/tokenforge'
 }
 Find-TokenForgeApplicationEvidence @catalog -Lookup -AppId $appId
 Find-TokenForgeApplicationEvidence @catalog -Name 'Example' -ResourceId $resourceId -Scope 'Read','Write'
 ```
 
-Published snapshot queries return one structured result with `SchemaVersion`,
+Omit `TrustedManifestPath` to use caller-labelled mode. Published snapshot queries return one structured result with `SchemaVersion`,
 `CatalogRevision`, `Count`, and `Applications`. An empty result has a count of
 zero and an empty applications array. Use `-IncludeNonVerified` to include
 the non-verified partition and `-TenancyEvidence` to filter searches by the

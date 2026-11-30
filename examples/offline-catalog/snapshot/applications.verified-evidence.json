@@ -1,0 +1,10 @@
+{
+  "Format": "TokenForgeVerifiedApplicationEvidence",
+  "SchemaVersion": 1,
+  "Applications": {
+    "00000000-0000-4000-8000-000000000001": {
+      "EvidenceSource": "fictional-example",
+      "ObservedAtUtc": "2026-01-01"
+    }
+  }
+}

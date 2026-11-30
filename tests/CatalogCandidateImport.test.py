@@ -91,6 +91,74 @@ class CatalogCandidateTests(unittest.TestCase):
         self.assertEqual(result['sources']['resources']['provenanceChanges'], [])
         self.unchanged()
 
+    def test_field_changes_preserve_alternate_names_and_owner_hint_provenance(self):
+        stamps = self.observations()
+        stamps['microsoftApps'].update(revision=NEW_REVISION, sha256=NEW_HASH)
+        primary = claim('microsoftApps', 'Primary')
+        competitor = dict(claim('resources', 'Resource name'), OwnerTenantId=TARGET)
+        old = dict(claim('microsoftApps', 'Old alternate'), OwnerTenantId=NEW)
+        current = claim('microsoftApps', 'New alternate')
+        ledger = {NONVERIFIED: [competitor, primary, old]}
+        projected = {NONVERIFIED: [current, primary]}
+        result = delta.compare(self.nonverified, stamps, lambda: ledger, lambda *_: projected)
+        self.assertEqual(result['coverageGaps'], {})
+        name, owner = result['fieldChanges']
+        for row in (name, owner):
+            self.assertEqual((row['appId'], row['source'], row['url']),
+                             (NONVERIFIED, 'microsoftApps', URLS['microsoftApps']))
+            self.assertEqual((row['previousRevision'], row['previousCaptureSha256']), (OLD, OLD_HASH))
+            self.assertEqual((row['revision'], row['captureSha256']), (NEW_REVISION, NEW_HASH))
+        self.assertEqual((name['field'], name['addedValues'], name['removedValues']),
+                         ('Name', ['New alternate'], ['Old alternate']))
+        self.assertEqual((owner['field'], owner['addedValues'], owner['removedValues']),
+                         ('OwnerTenantId', [], [NEW]))
+        for side, revision, capture_hash in (('previous', OLD, OLD_HASH), ('current', NEW_REVISION, NEW_HASH)):
+            self.assertEqual(name['competingClaims'][side], [
+                {'source': 'microsoftApps', 'url': URLS['microsoftApps'], 'revision': revision,
+                 'captureSha256': capture_hash, 'values': ['Primary']},
+                {'source': 'resources', 'url': URLS['resources'], 'revision': OLD,
+                 'captureSha256': OLD_HASH, 'values': ['Resource name']},
+            ])
+            self.assertEqual(owner['competingClaims'][side], [
+                {'source': 'resources', 'url': URLS['resources'], 'revision': OLD,
+                 'captureSha256': OLD_HASH, 'values': [TARGET]},
+            ])
+
+    def test_field_changes_treat_scopes_as_resource_scoped_sets(self):
+        stamps = self.observations()
+        stamps['roadtools'].update(revision=NEW_REVISION, sha256=NEW_HASH)
+        old = dict(claim('roadtools', 'App'), Grants=[{'ResourceId': TARGET, 'Scopes': ['A', 'B']}])
+        current = dict(old, Grants=[{'ResourceId': TARGET, 'Scopes': ['B', 'A']}])
+        ledger = {NONVERIFIED: [old]}
+        projected = {NONVERIFIED: [current]}
+
+        def replay():
+            return delta.compare(self.nonverified, stamps, lambda: ledger, lambda *_: projected)['fieldChanges']
+
+        self.assertEqual(replay(), [])
+        current['Grants'][0]['Scopes'] = ['B', 'C']
+        change, = replay()
+        self.assertEqual(change['field'], 'Grants')
+        self.assertEqual(change['removedValues'], [{'ResourceId': TARGET, 'Scope': 'A'}])
+        self.assertEqual(change['addedValues'], [{'ResourceId': TARGET, 'Scope': 'C'}])
+
+    def test_field_changes_withheld_when_a_competing_source_is_unavailable(self):
+        stamps = self.observations()
+        stamps['roadtools'].update(revision=NEW_REVISION, sha256=NEW_HASH)
+        del stamps['resources']
+        receipt = delta.compare(self.nonverified, stamps, lambda: {},
+                                lambda *_: {NEW: [claim('roadtools', 'new')]}, {})
+        self.assertFalse(receipt['complete'])
+        self.assertEqual(receipt['coverageGaps'], {'resources': 'Unavailable'})
+        self.assertIsNone(receipt['fieldChanges'])
+        self.assertEqual(receipt['newApplications'],
+                         [{'appId': NEW, 'sources': ['roadtools'], 'disposition': 'Pending'}])
+        state = {'format': delta.REVIEW_FORMAT, 'schemaVersion': 1, 'cases': {}}
+        self.assertEqual(delta.review_handoff(receipt, state, {}), {
+            'coverageGaps': receipt['coverageGaps'], 'reviewItemCount': None,
+            'reviewItems': None, 'nextState': None})
+        self.assertEqual(state['cases'], {})
+
     def test_review_handoff_reopens_one_case_and_deduplicates_evidence(self):
         stamps = self.observations()
         for name in ('roadtools', 'resources'):
@@ -298,15 +366,22 @@ if ($env:GIT_ALLOW_PROTOCOL -cne 'probe' -or $env:GIT_NO_LAZY_FETCH -cne '0') { 
                    '--baseline-repo', str(self.repo), '--baseline-commit', self.git('rev-parse','HEAD').stdout.strip(),
                    '--observations', str(observations), '--captures', str(self.repo), '--native', native]
         result = subprocess.run(command, capture_output=True, check=True)
-        self.assertEqual(json.loads(result.stdout)['newApplications'],
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt['newApplications'],
                          [{'appId': NEW, 'disposition': 'Pending', 'sources': ['resources']}])
-        first = json.loads(subprocess.check_output(command + ['--review']))['review']
+        resource_hint, field = receipt['fieldChanges']
+        self.assertEqual((resource_hint['field'], resource_hint['addedValues']), ('IsResourceCandidate', [True]))
+        self.assertEqual((field['appId'], field['field'], field['addedValues']),
+                         (NEW, 'Name', ['Synthetic resource']))
+        self.assertEqual(field['captureSha256'], stamps['resources']['sha256'])
+        state = self.repo / 'review-state.json'
+        state.write_text(json.dumps({'format': delta.REVIEW_FORMAT, 'schemaVersion': 1, 'cases': {}}))
+        retry = command + ['--review-state', str(state)]
+        first = json.loads(subprocess.check_output(retry))['review']
         self.assertEqual(first['reviewItemCount'], 1)
         self.assertEqual(first['reviewItems'][0]['appId'], NEW)
         self.assertEqual(first['reviewItems'][0]['evidence'][0]['captureSha256'], stamps['resources']['sha256'])
-        state = self.repo / 'review-state.json'
         state.write_text(json.dumps(first['nextState']))
-        retry = command + ['--review-state', str(state)]
         self.assertEqual(json.loads(subprocess.check_output(retry))['review']['reviewItemCount'], 0)
         before = [p.read_bytes() for p in self.catalog_files]
         source.write_text('[]')
@@ -314,6 +389,8 @@ if ($env:GIT_ALLOW_PROTOCOL -cne 'probe' -or $env:GIT_NO_LAZY_FETCH -cne '0') { 
         self.assertEqual(rejected.returncode, 2)
         partial = json.loads(rejected.stdout)
         self.assertEqual(partial['sources']['resources']['status'], 'InvalidCapture')
+        self.assertEqual(partial['coverageGaps'], {'resources': 'InvalidCapture'})
+        self.assertIsNone(partial['fieldChanges'])
         self.assertEqual(partial['review']['coverageGaps'], {'resources': 'InvalidCapture'})
         self.assertIsNone(partial['review']['reviewItemCount'])
         self.assertIsNone(partial['review']['nextState'])

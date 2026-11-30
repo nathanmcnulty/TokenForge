@@ -3,25 +3,26 @@
 Install the wheel into a Python 3.10 or later environment using
 `python -m pip install --no-index /path/to/tokenforge_catalog-0.1.0-py3-none-any.whl`.
 The package has no Python runtime dependencies. Supply a trusted native
-TokenForge executable and a local snapshot containing all three catalog
-files, along with its full 40-character revision.
+TokenForge executable to query a local snapshot.
 
-```python
-from tokenforge_catalog import PublishedCatalog
+## Offline quickstart
 
-catalog = PublishedCatalog(
-    "./Published snapshot",
-    revision,
-    executable="./Native package/tokenforge",
-    trusted_manifest="/trusted/catalog.json",
-)
-matches = catalog.search(name="Example", scopes=["Read", "Write"])
-application = catalog.get_application(app_id, include_non_verified=True)
+After installing the wheel, run the [Python example](../examples/offline-catalog/search_and_lookup.py)
+from the repository root. Replace the executable path with your local path.
+
+```sh
+python examples/offline-catalog/search_and_lookup.py "/path/to/native/tokenforge"
 ```
 
-Use an [independently trusted manifest](../docs/a1-catalog-search.md#verify-an-offline-snapshot)
-to verify the requested revision and all three files on every query. Omit
-`trusted_manifest` to use caller-labelled mode.
+The example uses the three bundled snapshot files and a fictional 40-character
+revision in caller-labelled mode. It prints two JSON results. The search for
+`Paper Lantern Archive` with the `Lantern.Read` scope and the exact lookup by
+application ID both return the same fictional application with `Count` set to 1.
+
+For your own snapshot, pass its directory and full 40-character revision to
+`PublishedCatalog`. Pass an [independently trusted manifest](../docs/a1-catalog-search.md#verify-an-offline-snapshot)
+as `trusted_manifest` to verify the requested revision and all three files on
+every query.
 
 Both methods return the CLI's v1 result as a dictionary. Empty results
 have `Count` set to zero and `Applications` set to an empty list.

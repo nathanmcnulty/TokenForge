@@ -1,0 +1,28 @@
+{
+  "Format": "TokenForgeApplicationMetadata",
+  "SchemaVersion": 2,
+  "Applications": {
+    "00000000-0000-4000-8000-000000000001": {
+      "AppId": "00000000-0000-4000-8000-000000000001",
+      "Records": {
+        "Discovery///": {
+          "LastSeenAt": "2026-01-01T00:00:00Z",
+          "Attributes": {
+            "SourceClaims": [
+              {
+                "SourceName": "fictional-example",
+                "Name": "Paper Lantern Archive",
+                "Grants": [
+                  {
+                    "ResourceId": "00000000-0000-4000-8000-000000000002",
+                    "Scopes": ["Lantern.Read"]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

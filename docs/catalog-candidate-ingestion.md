@@ -86,7 +86,11 @@ Supply a JSON object keyed by `roadtools`, `microsoftApps` and `resources`. Each
 
 Matching file revisions skip capture and projection. A different revision requires a local capture, even if its reported digest matches the baseline. For different revisions, pass `--captures` with the matching local `<source>.json` files and `--native` with the reviewed package executable used by the public health tool. Each changed capture is checked against its supplied SHA-256 and projected using the existing public-source validator. The stamp-only path reads the source receipts from the non-verified artifact. It does not enumerate either partition’s AppIds or load the verified artifact until a changed capture needs comparison. The command makes no network requests.
 
-The deterministic receipt identifies only previously unknown IDs and per-source claim differences for known IDs. Multiple sources for the same new ID are combined, and all additions are pending. Exit code 2 means at least one source was unavailable, conflicting or unvalidated. A complete receipt describes the supplied observations, including any source-level revision changes.
+The deterministic receipt lists previously unknown IDs in `newApplications` and per-source claim digests for known IDs in `sources.*.provenanceChanges`. Multiple sources for the same new ID are combined, and all additions are pending.
+
+With complete coverage, `fieldChanges` lists added and removed values per exact AppId, field and source, with the previous and current revision labels and capture SHA-256 digests. The report compares retained source claims with claims projected from the checked captures. It includes competing values from the other stamped sources in both snapshots, along with any values the changed source continues to claim for that field. An unchanged source uses its retained claims. List fields are compared as sets. Grants are compared per resource and scope, and a grant with an empty scope list is represented by its resource ID alone. Reordering scopes produces no field change.
+
+Exit code 2 means at least one source was unavailable, conflicting or unvalidated. The receipt reports those source statuses in `coverageGaps` and sets `fieldChanges` to JSON `null`. The existing source diagnostics and pending additions can still reflect partial observations. Complete coverage describes the supplied observations.
 
 ## Hand public changes to candidate review
 

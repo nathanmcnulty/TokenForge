@@ -2,6 +2,7 @@
 """Compare retained public source observations to a published catalog, offline."""
 
 import argparse
+from collections import defaultdict
 from datetime import datetime
 import hashlib
 import json
@@ -40,9 +41,78 @@ def claims_for(claims, url):
     return sorted({canonical(claim) for claim in claims if claim['Location'] == url})
 
 
+def field_values(claims):
+    fields = defaultdict(set)
+    for claim in claims:
+        for field, value in claim.items():
+            if field in {'SourceName', 'Location', 'Evidence'}:
+                continue
+            if field == 'Grants':
+                for grant in value:
+                    resource = {'ResourceId': grant['ResourceId']}
+                    scopes = [{'ResourceId': grant['ResourceId'], 'Scope': scope} for scope in grant['Scopes']]
+                    fields[field].update(canonical(entry) for entry in scopes or [resource])
+                continue
+            else:
+                values = value if isinstance(value, list) else [value]
+            fields[field].update(canonical(entry) for entry in values)
+    return fields
+
+
+def ordered_values(values):
+    return [decode(value) for value in sorted(values)]
+
+
+def field_changes(prior, sources, ledger, projected, changed_apps):
+    def provenance(name, current):
+        old, observed = prior[name], sources[name]
+        return {'source': name, 'url': old['url'],
+                'revision': observed['revision'] if current else old['revision'],
+                'captureSha256': (observed.get('verifiedCaptureSha256', old['sha256'])
+                                  if current else old['sha256'])}
+
+    def competing(snapshot, source, field, changed, current):
+        claims = []
+        for name, fields in snapshot.items():
+            values = fields.get(field, set())
+            if name == source:
+                values = values - changed
+            if values:
+                claims.append({**provenance(name, current), 'values': ordered_values(values)})
+        return claims
+
+    rows = []
+    for app_id in sorted(changed_apps):
+        retained = ledger.get(app_id, ())
+        before = {name: field_values(claim for claim in retained if claim['Location'] == prior[name]['url'])
+                  for name in sorted(prior)}
+        after = {name: field_values(map(decode, projected[name].get(app_id, ())))
+                 if name in projected else fields for name, fields in before.items()}
+        for name in sorted(projected):
+            for field in before[name].keys() | after[name].keys():
+                old = before[name].get(field, set())
+                new = after[name].get(field, set())
+                if old != new:
+                    removed, added = old - new, new - old
+                    rows.append({'appId': app_id, 'field': field,
+                                 **provenance(name, True),
+                                 'previousRevision': prior[name]['revision'],
+                                 'previousCaptureSha256': prior[name]['sha256'],
+                                 'addedValues': ordered_values(added),
+                                 'removedValues': ordered_values(removed),
+                                 'competingClaims': {'previous': competing(before, name, field, removed, False),
+                                                     'current': competing(after, name, field, added, True)}})
+    return sorted(rows, key=lambda row: (row['appId'], row['field'], row['source']))
+
+
 COMPLETE_STATUSES = {'Unchanged', 'RevisionChangedSameContent', 'Compared'}
 ISSUE_RECEIPT = Path(__file__).resolve().parents[1] / 'docs/discovery-coverage-issue-151.json'
 REVIEW_FORMAT = 'TokenForgePublicCatalogReviewState'
+
+
+def coverage_gaps(sources):
+    return {name: row['status'] for name, row in sources.items()
+            if row['status'] not in COMPLETE_STATUSES}
 
 
 def compare(baseline, observations, load_ledger, project, review_evidence=None):
@@ -54,6 +124,8 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None):
     ledger = None
     sources = {}
     additions = {}
+    projections = {}
+    changed_apps = set()
     for name, old in sorted(prior.items()):
         if not hex_id(old.get('revision'), 40) or not hex_id(old.get('sha256'), 64):
             raise ValueError('Invalid published source stamp')
@@ -104,6 +176,7 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None):
             continue
         if ledger is None:
             ledger = load_ledger()
+        projections[name] = current
         previous = {key: claims_for(claims, old['url']) for key, claims in ledger.items()}
         previous = {key: claims for key, claims in previous.items() if claims}
         changes = []
@@ -115,7 +188,10 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None):
                 changes.append({'appId': app_id,
                                 'previousClaimsSha256': digest([c.decode() for c in before]) if before else None,
                                 'currentClaimsSha256': digest([c.decode() for c in after]) if after else None})
-            if review_evidence is not None and before != after:
+            if before == after:
+                continue
+            changed_apps.add(app_id)
+            if review_evidence is not None:
                 evidence = {
                     'source': name, 'url': old['url'],
                     'previousRevision': old['revision'], 'previousCaptureSha256': old['sha256'],
@@ -129,9 +205,9 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None):
                 }
                 review_evidence.setdefault(app_id, []).append(evidence)
         item.update(status='Compared', verifiedCaptureSha256=capture_hash, provenanceChanges=changes)
-    complete = all(row['status'] in COMPLETE_STATUSES
-                   for row in sources.values())
-    return {'complete': complete, 'sources': sources,
+    gaps = coverage_gaps(sources)
+    return {'complete': not gaps, 'sources': sources, 'coverageGaps': gaps,
+            'fieldChanges': None if gaps else field_changes(prior, sources, ledger, projections, changed_apps),
             'newApplications': [{'appId': key, 'sources': names, 'disposition': 'Pending'}
                                 for key, names in sorted(additions.items())]}
 
@@ -167,8 +243,7 @@ def load_review_state(path, baseline_commit):
 
 
 def review_handoff(receipt, state, observed):
-    gaps = {name: row['status'] for name, row in receipt['sources'].items()
-            if row['status'] not in COMPLETE_STATUSES}
+    gaps = receipt['coverageGaps']
     if gaps:
         return {'coverageGaps': gaps, 'reviewItemCount': None, 'reviewItems': None, 'nextState': None}
 
@@ -244,6 +319,8 @@ def main():
             receipt = compare(nonverified, observations, load_ledger, project, evidence)
         except KeyboardInterrupt:
             receipt = {'complete': False, 'newApplications': [],
+                       'fieldChanges': None,
+                       'coverageGaps': {row['source']: 'Interrupted' for row in nonverified['Upstream']},
                        'sources': {row['source']: {'status': 'Interrupted', 'url': row['url'],
                                                   'previousRevision': row['revision']}
                                    for row in nonverified['Upstream']}}

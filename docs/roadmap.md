@@ -34,6 +34,26 @@ The [declared release-candidate support](native-releases.md) is **Linux x64 offl
 
 [#203](https://github.com/nathanmcnulty/TokenForge/pull/203) distinguishes missing catalog inputs from malformed ones at MCP startup. [#204](https://github.com/nathanmcnulty/TokenForge/pull/204) aligns storage help entry points, and [#205](https://github.com/nathanmcnulty/TokenForge/pull/205) adds redacted snapshot recovery diagnostics. [#206](https://github.com/nathanmcnulty/TokenForge/pull/206) adds synthetic smoke for an extracted Linux package, and [#207](https://github.com/nathanmcnulty/TokenForge/pull/207) exposes it through the `OfflineCatalog` local validation preset.
 
+## Offline catalog and discovery backlog
+
+The first three slices can proceed independently. The catalog contract anchors all new consumers. The existing replay receipts and report importers provide the inputs for discovery work. Tracker ownership is assigned to @nathanmcnulty. Acceptance criteria are recorded on the linked issues.
+
+| Priority | Issue | Disposition and existing work | Dependency |
+| --- | --- | --- | --- |
+| P0 | [#209](https://github.com/nathanmcnulty/TokenForge/issues/209) Specify the v1 offline catalog contract | Ready. Extends CLI/MCP and extracted smoke (#167, #170, #206, #207). | Independent |
+| P1 | [#210](https://github.com/nathanmcnulty/TokenForge/issues/210) Explain field-level changes in public discovery replay | Ready. Extends public replay (#169, #172). | Independent |
+| P1 | [#211](https://github.com/nathanmcnulty/TokenForge/issues/211) Bring retained Entra and Sentinel gap reports into private candidate intake | Ready. Extends existing offline importers. | Independent |
+| P1 | [#212](https://github.com/nathanmcnulty/TokenForge/issues/212) Extract a read-only .NET catalog API | Sequenced. Builds on shared A1/A2 query implementation. | #209 |
+| P1 | [#213](https://github.com/nathanmcnulty/TokenForge/issues/213) Export published-catalog lookup from the PowerShell module | Sequenced. Builds on existing module and separate CLI distribution. | #209 |
+| P1 | [#214](https://github.com/nathanmcnulty/TokenForge/issues/214) Package Python catalog bindings as a wheel and source distribution | Sequenced. Builds on existing CLI JSON results. | #209 |
+| P2 | [#215](https://github.com/nathanmcnulty/TokenForge/issues/215) Generate a deterministic private analyst backlog | Sequenced. Builds on field changes and private intake. | #210 and #211 |
+| P2 | [#216](https://github.com/nathanmcnulty/TokenForge/issues/216) Bind offline snapshots to a trusted manifest | Deferred. Tracks deferred snapshot integrity item. | #212 |
+| P2 | [#217](https://github.com/nathanmcnulty/TokenForge/issues/217) Qualify the installed package set on Linux x64 | Sequenced. Builds on historical M4 and package smoke (#175, #177, #206, #207). | #212–#214. Include #216 if advertised |
+
+Use shared synthetic conformance cases for the CLI, read-only MCP search/get, and bindings. The .NET API supports in-process queries. PowerShell and Python use a separately supplied native executable and reload the snapshot for each call.
+
+Tenant-derived reports and analyst backlog artifacts stay in private intake. Preserve the distinction between ownership, observed tenancy, and configured audience. Require a separate publication decision for public registries and a matching-host receipt for any additional platform.
+
 ## Open work
 
 - [#151](https://github.com/nathanmcnulty/TokenForge/issues/151) is the standing exact-AppID review queue. Verified promotion requires direct lab service-principal readback identifying a Microsoft-owned application at that exact AppID. [The first tenant-first batch](issue-151-first-batch.md) produced zero verified promotions. A reviewed catalog update still follows the [publication procedure](catalog-candidate-ingestion.md#publish-a-reviewed-catalog-update).

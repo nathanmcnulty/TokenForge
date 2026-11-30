@@ -1,16 +1,97 @@
 function Find-TokenForgeApplicationEvidence {
     <#
     .SYNOPSIS
-    Search public application metadata and optional anonymous scope exports without authentication.
+    Search or look up application metadata in a local published catalog or evidence ledger.
+
     .DESCRIPTION
-    Returns separate ledger and observation records without combining their scopes. All requested scopes
-    must occur in one row for one resource (case-sensitive). Freshness describes the source date,
-    not current token availability. Anonymous observations cannot establish consent for your account.
-    With SnapshotPath, query a local published snapshot via a separately supplied trusted
-    native TokenForge executable. Use Lookup with AppId for exact lookup. This mode returns
-    one catalog result envelope with Count and Applications, including for empty results.
-    Supply TrustedManifestPath from an independently trusted source to verify the revision
-    and all three files before querying.
+    Query a local published snapshot offline in PowerShell 7.6 or later.
+    Both search and exact lookup require SnapshotPath, CatalogRevision, and
+    NativeExecutablePath. Use Lookup with AppId to retrieve a single application
+    by exact ID. Omit Lookup to search and combine filters.
+
+    Both snapshot modes search the Verified partition by default. The partition
+    describes published application observations. Each query returns one result
+    with SchemaVersion, CatalogRevision, Count, and Applications. A missing or
+    excluded application yields Count 0 and an empty Applications array.
+    Snapshot query failures are terminating errors.
+
+    Use Path to query a local evidence ledger. ObservationPath adds anonymous
+    scope exports as separate records. All requested scopes must occur in one
+    row for one resource. Freshness describes the source date. Anonymous
+    observations cannot establish consent for your account.
+
+    .PARAMETER SnapshotPath
+    Local directory containing applications.json, applications.non-verified.json,
+    and applications.verified-evidence.json. Both snapshot modes require all
+    three files, including when searching only the Verified partition.
+
+    .PARAMETER CatalogRevision
+    Full 40-character hexadecimal revision of the snapshot. With no
+    TrustedManifestPath, this value labels the result as supplied by the caller.
+
+    .PARAMETER NativeExecutablePath
+    Path to a separately obtained, trusted native TokenForge executable with
+    published catalog support. Required for both snapshot modes.
+
+    .PARAMETER TrustedManifestPath
+    Optional path to a schema version 1 JSON manifest obtained from an
+    independently trusted source. Keep it outside the snapshot's write boundary.
+    The loader checks the expected revision and compares SHA-256 digests of the
+    exact bytes of all three snapshot files before querying. Omitting the
+    manifest selects caller-labelled mode with no independent integrity check.
+
+    .PARAMETER Lookup
+    Selects exact AppId lookup in the published snapshot. Use IncludeNonVerified
+    to extend lookup to the NonVerified partition.
+
+    .PARAMETER AppId
+    Exact application ID as a GUID. Required for Lookup and optional as a
+    filter in search and ledger modes.
+
+    .PARAMETER Name
+    Case-insensitive substring filter. In snapshot search, the match applies to
+    the name on an individual source claim. When combined with ResourceId or
+    Scope, the grant must occur on that same claim.
+
+    .PARAMETER ResourceId
+    Exact resource ID as a GUID. In snapshot search, any requested scopes
+    must match a grant for this resource.
+
+    .PARAMETER Scope
+    One or more case-sensitive scope names. All must occur on the same grant
+    row for a single resource.
+
+    .PARAMETER TenancyEvidence
+    Filters snapshot search on recorded owner tenancy evidence. Use
+    owner-outside-target-tenant for true, owner-not-outside-target-tenant
+    for false, or unknown for missing or null evidence.
+
+    .PARAMETER IncludeNonVerified
+    Includes the NonVerified partition alongside the Verified partition in
+    snapshot search or lookup.
+
+    .EXAMPLE
+    $catalog = @{
+        SnapshotPath = './Published snapshot'
+        CatalogRevision = '0000000000000000000000000000000000000000'
+        NativeExecutablePath = './Native package/tokenforge'
+        TrustedManifestPath = './Trusted manifests/catalog.json'
+    }
+    Find-TokenForgeApplicationEvidence @catalog -Lookup -AppId 'abcdef00-0000-0000-0000-000000000001'
+
+    Looks up a fictional application ID after checking the snapshot against a
+    trusted manifest. Set the paths and revision to match your local files.
+
+    .EXAMPLE
+    $catalog = @{
+        SnapshotPath = './Published snapshot'
+        CatalogRevision = '0000000000000000000000000000000000000000'
+        NativeExecutablePath = './Native package/tokenforge'
+    }
+    Find-TokenForgeApplicationEvidence @catalog -Name 'Synthetic App' -ResourceId '12345678-0000-0000-0000-000000000002' -Scope 'Read','Write'
+
+    Searches for a fictional application name and two scopes on one grant for
+    the given resource. Set the paths and revision to match your local files.
     #>
     [CmdletBinding(DefaultParameterSetName='Ledger')]
     param(

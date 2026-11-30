@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Published verified applications",
+  "type": "object",
+  "required": ["Format", "SchemaVersion", "Applications"],
+  "properties": {
+    "Format": {"const": "TokenForgeApplicationMetadata"},
+    "SchemaVersion": {"const": 2},
+    "Applications": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["AppId", "Records"],
+        "properties": {
+          "AppId": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          },
+          "Records": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["Attributes"],
+              "properties": {
+                "Attributes": {
+                  "type": "object",
+                  "properties": {
+                    "SourceClaims": {
+                      "type": ["array", "null"],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "SourceName": {"type": ["string", "null"]},
+                          "Name": {"type": ["string", "null"]},
+                          "Grants": {
+                            "type": ["array", "null"],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "ResourceId": {"type": ["string", "null"]},
+                                "Scopes": {
+                                  "type": ["array", "null"],
+                                  "items": {"type": ["string", "null"]}
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "MetadataConflicts": {
+                      "type": ["array", "null"],
+                      "items": {
+                        "type": "object",
+                        "required": ["Field", "Values"],
+                        "properties": {"Field": {"type": "string"}, "Values": {"type": "array"}}
+                      }
+                    }
+                  }
+                },
+                "LastSeenAt": {"type": ["string", "null"]}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

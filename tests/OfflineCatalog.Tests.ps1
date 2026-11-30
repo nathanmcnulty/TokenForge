@@ -5,6 +5,38 @@ Describe 'Offline catalog package smoke' {
         if (-not $native) { throw 'Offline catalog smoke requires TOKENFORGE_TEST_NATIVE.' }
     }
 
+    It 'matches the synthetic catalog query contract through the CLI' {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $python -I (Join-Path $PSScriptRoot 'PublishedCatalogSearch.test.py') --synthetic-only $native | Out-Null
+        $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'validates synthetic snapshot inputs and CLI output against the catalog schemas' {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $snapshot = Join-Path $TestDrive 'snapshot'
+        $null = New-Item -ItemType Directory -Path $snapshot
+        $generate = @'
+from pathlib import Path
+import runpy
+import sys
+
+fixture = runpy.run_path(sys.argv[1])["contract_fixture"](Path(sys.argv[2]))
+print(fixture["revision"])
+'@
+        $revision = & $python -I -c $generate (Join-Path $PSScriptRoot 'PublishedCatalogSearch.test.py') $snapshot
+        $LASTEXITCODE | Should -Be 0
+        $schemas = Join-Path $PSScriptRoot '../docs/schemas'
+        foreach ($name in 'applications', 'applications.non-verified', 'applications.verified-evidence') {
+            Test-Json -LiteralPath (Join-Path $snapshot "$name.json") -SchemaFile (Join-Path $schemas "$name.schema.json") |
+                Should -BeTrue
+        }
+
+        $result = & $native catalog search --snapshot $snapshot --revision $revision --include-non-verified
+        $LASTEXITCODE | Should -Be 0
+        Test-Json -Json ($result -join "`n") -SchemaFile (Join-Path $schemas 'catalog-result.schema.json') |
+            Should -BeTrue
+    }
+
     It 'serves the generated catalog over MCP stdio' {
         $PSNativeCommandUseErrorActionPreference = $false
         & $python -I (Join-Path $PSScriptRoot 'PublishedCatalogMcp.test.py') --synthetic-only $native | Out-Null

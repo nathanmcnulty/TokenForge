@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Published catalog query result or MCP search page",
+  "type": "object",
+  "required": ["SchemaVersion", "CatalogRevision", "Count", "Applications"],
+  "properties": {
+    "SchemaVersion": {"const": 1},
+    "CatalogRevision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "Count": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "Applications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "AppId",
+          "Partition",
+          "VerificationEvidence",
+          "Disposition",
+          "Reason",
+          "MatchingEvidence",
+          "UnknownFields"
+        ],
+        "properties": {
+          "AppId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "Partition": {"enum": ["Verified", "NonVerified"]},
+          "VerificationEvidence": {"type": ["object", "null"]},
+          "Disposition": {"type": ["string", "null"]},
+          "Reason": {"type": ["string", "null"]},
+          "MatchingEvidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["Record", "ObservedAtUtc", "MetadataConflicts", "Claims"],
+              "properties": {
+                "Record": {"type": "string"},
+                "ObservedAtUtc": {"type": ["string", "null"]},
+                "MetadataConflicts": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "type": "object",
+                    "required": ["Field", "Values"],
+                    "properties": {"Field": {"type": "string"}, "Values": {"type": "array"}}
+                  }
+                },
+                "Claims": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["Source", "Claim", "MatchingGrants"],
+                    "properties": {
+                      "Source": {"type": ["string", "null"]},
+                      "Claim": {"type": "object"},
+                      "MatchingGrants": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": ["ResourceId"],
+                          "properties": {
+                            "ResourceId": {
+                              "type": "string",
+                              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+                            },
+                            "Scopes": {"type": ["array", "null"], "items": {"type": ["string", "null"]}}
+                          }
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "UnknownFields": {
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "contains": {"const": "SignInAudience"},
+            "items": {"enum": ["SignInAudience", "OwnerOutsideTargetTenant"]}
+          }
+        },
+        "additionalProperties": false,
+        "if": {"properties": {"Partition": {"const": "Verified"}}},
+        "then": {
+          "properties": {
+            "VerificationEvidence": {
+              "type": "object",
+              "required": ["EvidenceSource", "ObservedAtUtc"],
+              "properties": {
+                "EvidenceSource": {"type": "string", "pattern": "\\S"},
+                "ObservedAtUtc": {"type": "string", "pattern": "\\S"},
+                "OwnerOutsideTargetTenant": {"type": ["boolean", "null"]},
+                "Result": {"type": ["string", "null"]},
+                "GraphErrorCode": {"type": ["string", "null"]},
+                "ServicePrincipalType": {"type": ["string", "null"]}
+              }
+            },
+            "Disposition": {"type": "null"},
+            "Reason": {"type": "null"}
+          }
+        }
+      }
+    },
+    "Offset": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "PageSize": {"type": "integer", "minimum": 1, "maximum": 100},
+    "NextOffset": {"type": ["integer", "null"], "minimum": 1, "maximum": 2147483647}
+  },
+  "additionalProperties": false,
+  "dependentRequired": {
+    "Offset": ["PageSize", "NextOffset"],
+    "PageSize": ["Offset", "NextOffset"],
+    "NextOffset": ["Offset", "PageSize"]
+  }
+}

@@ -15,6 +15,10 @@ FILES = {
 APP = "12345678-0000-0000-0000-000000000001"
 RESOURCE = "12345678-0000-0000-0000-000000000002"
 OTHER = "12345678-0000-0000-0000-000000000003"
+SYNTHETIC_REVISION = "0" * 40
+SYNTHETIC_NON_VERIFIED = "abcdef00-0000-0000-0000-000000000004"
+FILTER_OPTIONS = {"appId": "--id", "name": "--name", "resourceId": "--resource",
+                  "tenancyEvidence": "--tenancy-evidence"}
 
 
 def run(snapshot, operation, *options, revision=PIN):
@@ -53,6 +57,133 @@ def fixture(snapshot, *claim_grants, owner_outside=True):
         (snapshot / file).write_text(json.dumps({
             "Format": kind, "SchemaVersion": version, "Applications": applications,
         }), encoding="utf-8")
+
+
+def cli(command, operation, arguments):
+    options = []
+    for key, value in arguments.items():
+        if key == "scopes":
+            for scope in value:
+                options.extend(["--scope", scope])
+        elif key == "includeNonVerified":
+            if value:
+                options.append("--include-non-verified")
+        else:
+            options.extend([FILTER_OPTIONS[key], value])
+    return json.loads(subprocess.check_output(command(operation) + options))
+
+
+def contract_fixture(snapshot):
+    """Write one snapshot and return explicit CLI/MCP expectations."""
+    positive, negative, unknown, absent = [
+        f"abcdef00-0000-0000-0000-{index:012d}" for index in (1, 2, 3, 5)
+    ]
+    non_verified = SYNTHETIC_NON_VERIFIED
+    same_row = {"ResourceId": RESOURCE, "Scopes": ["Read", "Write"]}
+    read = {"ResourceId": RESOURCE, "Scopes": ["Read"]}
+    write = {"ResourceId": RESOURCE, "Scopes": ["Write"]}
+    conflicts = [{"Field": "Name", "Values": ["Synthetic App", "Alternate Name"]}]
+    observed = "2026-11-22T12:00:00Z"
+
+    def application(app_id, *grant_groups):
+        claims = [{"SourceName": f"synthetic-source-{index}", "Name": conflicts[0]["Values"][index],
+                   "Grants": grants} for index, grants in enumerate(grant_groups)]
+        return {"AppId": app_id, "Records": {"Discovery///": {
+            "LastSeenAt": observed, "Attributes": {"SourceClaims": claims, "MetadataConflicts": conflicts},
+        }}}
+
+    observation = {"EvidenceSource": "synthetic exact lookup", "ObservedAtUtc": "2026-11-22"}
+    for (file, (kind, version)), applications in zip(FILES.items(), [
+        # Deliberately out of AppId order.
+        {unknown: application(unknown), negative: application(negative, [read, write], [write]),
+         positive: application(positive, [same_row, read], [read])},
+        {non_verified: {"CatalogRecord": application(non_verified), "Disposition": "SyntheticRejection",
+                        "Reason": "fixture only", "Evidence": {"Result": "SyntheticRejection",
+                                                              "OwnerOutsideTargetTenant": None}}},
+        {negative: dict(observation, OwnerOutsideTargetTenant=False), unknown: observation,
+         positive: dict(observation, OwnerOutsideTargetTenant=True)},
+    ]):
+        (snapshot / file).write_text(json.dumps({
+            "Format": kind, "SchemaVersion": version, "Applications": applications,
+        }), encoding="utf-8")
+
+    matching = {
+        "AppId": positive, "Partition": "Verified",
+        "VerificationEvidence": dict(observation, OwnerOutsideTargetTenant=True),
+        "Disposition": None, "Reason": None, "UnknownFields": ["SignInAudience"],
+        "MatchingEvidence": [{"Record": "Discovery///", "ObservedAtUtc": observed,
+                              "MetadataConflicts": conflicts, "Claims": [{
+                                  "Source": "synthetic-source-0",
+                                  "Claim": {"SourceName": "synthetic-source-0", "Name": "Synthetic App"},
+                                  "MatchingGrants": [same_row],
+                              }]}],
+    }
+
+    return {
+        "revision": SYNTHETIC_REVISION,
+        "searches": [
+            {"label": "verified default", "arguments": {}, "ids": [positive, negative, unknown]},
+            {"label": "non-verified opt-in", "arguments": {"includeNonVerified": True},
+             "ids": [positive, negative, unknown, non_verified]},
+            {"label": "unknown tenancy", "arguments": {"includeNonVerified": True, "tenancyEvidence": "unknown"},
+             "ids": [unknown, non_verified]},
+            {"label": "explicit false tenancy", "arguments": {"tenancyEvidence": "owner-not-outside-target-tenant"},
+             "ids": [negative]},
+            {"label": "explicit true tenancy", "arguments": {"tenancyEvidence": "owner-outside-target-tenant"},
+             "ids": [positive]},
+            {"label": "same grant row", "arguments": {"resourceId": RESOURCE, "scopes": ["Read", "Write"]},
+             "ids": [positive], "rows": [matching]},
+            {"label": "name and scopes on different claims", "arguments": {
+                "name": "Alternate Name", "resourceId": RESOURCE, "scopes": ["Read", "Write"]}, "ids": []},
+        ],
+        "details": [
+            {"arguments": {"appId": positive.upper()}, "ids": [positive]},
+            {"arguments": {"appId": non_verified}, "ids": []},
+            {"arguments": {"appId": non_verified, "includeNonVerified": True}, "ids": [non_verified]},
+            {"arguments": {"appId": absent}, "ids": []},
+        ],
+    }
+
+
+def check_contract_result(result, case, revision):
+    rows = result["Applications"]
+    assert result["SchemaVersion"] == 1 and result["CatalogRevision"] == revision
+    assert result["Count"] == len(case["ids"])
+    assert [row["AppId"] for row in rows] == case["ids"], case
+    if "rows" in case:
+        assert rows == case["rows"], case
+    for row in rows:
+        evidence = row["VerificationEvidence"]
+        owner_outside = evidence.get("OwnerOutsideTargetTenant")
+        unknown = owner_outside is None
+        assert row["UnknownFields"] == (["SignInAudience", "OwnerOutsideTargetTenant"] if unknown
+                                        else ["SignInAudience"])
+        tenancy = case["arguments"].get("tenancyEvidence")
+        if tenancy is not None:
+            assert owner_outside is {"unknown": None, "owner-not-outside-target-tenant": False,
+                                     "owner-outside-target-tenant": True}[tenancy]
+        if row["AppId"] == SYNTHETIC_NON_VERIFIED:
+            assert row["Partition"] == "NonVerified"
+            assert row["Disposition"] == evidence["Result"] == "SyntheticRejection"
+            assert row["Reason"] == "fixture only"
+        else:
+            assert row["Partition"] == "Verified"
+            assert row["Disposition"] is row["Reason"] is None
+            assert evidence["EvidenceSource"] == "synthetic exact lookup"
+            assert evidence["ObservedAtUtc"] == "2026-11-22"
+
+
+def check_synthetic(executable):
+    with tempfile.TemporaryDirectory() as directory:
+        data = contract_fixture(Path(directory))
+
+        def command(operation):
+            return [*executable, "catalog", operation, "--snapshot", directory, "--revision", data["revision"]]
+
+        for operation, cases in (("search", data["searches"]), ("get", data["details"])):
+            for case in cases:
+                check_contract_result(cli(command, operation, case["arguments"]), case, data["revision"])
+    print("Synthetic CLI catalog contract passed")
 
 
 def check_help(snapshot):
@@ -216,6 +347,13 @@ def check():
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
-        check_help(Path(directory))
-    check()
+    arguments = sys.argv[1:]
+    synthetic_only = arguments[:1] == ["--synthetic-only"]
+    executable = arguments[1:] if synthetic_only else arguments
+    if not executable:
+        raise SystemExit("Usage: python3 tests/PublishedCatalogSearch.test.py [--synthetic-only] <tokenforge command...>")
+    check_synthetic(executable)
+    if not synthetic_only:
+        with tempfile.TemporaryDirectory() as directory:
+            check_help(Path(directory))
+        check()

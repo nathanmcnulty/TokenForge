@@ -8,9 +8,9 @@ import sys
 import tempfile
 
 FIXTURE = Path(__file__).with_name("fixtures") / "a2-catalog-mcp.json"
-FILES = ("applications.json", "applications.non-verified.json", "applications.verified-evidence.json")
-FILTER_OPTIONS = {"appId": "--id", "name": "--name", "resourceId": "--resource",
-                  "tenancyEvidence": "--tenancy-evidence"}
+CATALOG = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
+cli = CATALOG["cli"]
+FILES = CATALOG["FILES"]
 
 
 class Client:
@@ -49,21 +49,7 @@ class Client:
         return data
 
 
-def cli(command, operation, arguments):
-    options = []
-    for key, value in arguments.items():
-        if key == "scopes":
-            for scope in value:
-                options.extend(["--scope", scope])
-        elif key == "includeNonVerified":
-            if value:
-                options.append("--include-non-verified")
-        else:
-            options.extend([FILTER_OPTIONS[key], value])
-    return json.loads(subprocess.check_output(command(operation) + options))
-
-
-def check(command, client, fixture):
+def initialize_client(client):
     initialize = client.send("initialize", {
         "protocolVersion": "2025-11-25", "capabilities": {},
         "clientInfo": {"name": "tokenforge-walkthrough", "version": "1"},
@@ -74,19 +60,23 @@ def check(command, client, fixture):
     tools = client.send("tools/list")["result"]["tools"]
     assert {tool["name"] for tool in tools} == {"search_applications", "get_application"}
     assert all(tool["inputSchema"]["type"] == "object" for tool in tools)
+    assert all(tool["annotations"]["readOnlyHint"] and not tool["annotations"]["openWorldHint"] for tool in tools)
     print("tools/list: search_applications, get_application")
 
+
+def check_queries(command, client, fixture, page_size=100):
+    revision = fixture["revision"]
     for case in fixture["searches"]:
         arguments = case["arguments"]
         expected = cli(command, "search", arguments)
-        assert expected["CatalogRevision"] == fixture["revision"]
-        assert expected["Count"] == case["count"]
-        page_size = 100
+        check_expected(expected, case, revision)
+        assert set(expected) == {"SchemaVersion", "CatalogRevision", "Count", "Applications"}
         rows = []
         offset = pages = 0
         while offset is not None:
             request = dict(arguments, pageSize=page_size, offset=offset)
             page = client.result("search_applications", request)
+            assert set(page) == set(expected) | {"Offset", "PageSize", "NextOffset"}
             for key in ("SchemaVersion", "CatalogRevision", "Count"):
                 assert page[key] == expected[key], (case["label"], key, page[key])
             assert page["Offset"] == offset and page["PageSize"] == page_size
@@ -103,15 +93,30 @@ def check(command, client, fixture):
         assert ids == sorted(set(ids))
         print(f'{case["label"]}: {len(rows)} matches, {pages} pages, full CLI/MCP evidence parity')
 
+    expected = cli(command, "search", {})
+    past_end = expected["Count"] + 1
+    assert client.result("search_applications", {"offset": past_end, "pageSize": page_size}) == {
+        **expected, "Applications": [], "Offset": past_end, "PageSize": page_size, "NextOffset": None,
+    }
+
     for case in fixture["details"]:
         arguments = case["arguments"]
         detail = client.result("get_application", arguments)
         assert detail == cli(command, "get", arguments)
-        assert detail["CatalogRevision"] == fixture["revision"] and detail["Count"] == case["count"]
-        if case["count"]:
+        check_expected(detail, case, revision)
+        if detail["Count"]:
             assert detail["Applications"][0]["AppId"] == arguments["appId"].lower()
-        print(f'exact detail {arguments["appId"]} (includeNonVerified={arguments.get("includeNonVerified", False)}): {case["count"]} matches')
+        print(f'exact detail {arguments["appId"]} (includeNonVerified={arguments.get("includeNonVerified", False)}): {detail["Count"]} matches')
 
+
+def check_expected(result, case, revision):
+    if "ids" in case:
+        CATALOG["check_contract_result"](result, case, revision)
+    else:
+        assert result["CatalogRevision"] == revision and result["Count"] == case["count"]
+
+
+def check_published_protocol(client):
     for arguments in ({"name": ""}, {"name": "  \t"}, {"name": None}, {"scopes": [""]},
                       {"scopes": ["User.Read", "  "]}, {"scopes": [None]}, {"scopes": "Read"},
                       {"pageSize": 0}, {"pageSize": 101}, {"pageSize": 1.5}, {"offset": -1},
@@ -128,7 +133,7 @@ def check(command, client, fixture):
 
 
 def check_protocol(executable, snapshot, revision):
-    a1 = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
+    a1 = CATALOG
     a1["fixture"](snapshot, [(a1["RESOURCE"], ["Sample.Read"])])
     client_id = "22222222-2222-2222-2222-222222222222"
 
@@ -232,6 +237,25 @@ def check_protocol(executable, snapshot, revision):
     print("Synthetic MCP: error codes, ID correlation, notification silence, recovery, and legacy payloads passed")
 
 
+def check_snapshot(executable, directory, fixture, *, published):
+    def command(operation):
+        return [*executable, "catalog", operation, "--snapshot", directory, "--revision", fixture["revision"]]
+
+    with subprocess.Popen(command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8") as process:
+        try:
+            client = Client(process)
+            initialize_client(client)
+            check_queries(command, client, fixture, page_size=100 if published else 2)
+            if published:
+                check_published_protocol(client)
+            process.stdin.close()
+            assert process.wait(timeout=5) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def main():
     arguments = sys.argv[1:]
     synthetic_only = arguments[:1] == ["--synthetic-only"]
@@ -242,6 +266,9 @@ def main():
     revision = "0" * 40 if fixture is None else fixture["revision"]
     with tempfile.TemporaryDirectory(prefix="tokenforge mcp smoke ") as directory:
         check_protocol(executable, Path(directory), revision)
+    with tempfile.TemporaryDirectory() as directory:
+        synthetic = CATALOG["contract_fixture"](Path(directory))
+        check_snapshot(executable, directory, synthetic, published=False)
     if synthetic_only:
         print("Synthetic MCP smoke passed")
         return
@@ -252,18 +279,7 @@ def main():
                 ["git", "--no-replace-objects", "show", f"{revision}:{filename}"], env=git_env)
             (Path(directory) / filename).write_bytes(data)
 
-        def command(operation):
-            return [*executable, "catalog", operation, "--snapshot", directory, "--revision", revision]
-
-        with subprocess.Popen(command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              text=True, encoding="utf-8") as process:
-            try:
-                check(command, Client(process), fixture)
-                process.stdin.close()
-                assert process.wait(timeout=5) == 0
-            finally:
-                if process.poll() is None:
-                    process.kill()
+        check_snapshot(executable, directory, fixture, published=True)
     print(f"A2 passed at {revision}")
 
 

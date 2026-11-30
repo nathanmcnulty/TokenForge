@@ -595,3 +595,20 @@ retained, and configured sign-in audience appears in `UnknownFields`.
 The tenancy filter reads the verification evidence flag. A false flag leaves
 configured sign-in audience unknown.
 Published grants are catalog observations and confer no authorization.
+
+The offline catalog JSON Schemas describe the
+[verified application records](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/applications.schema.json),
+[non-verified application records](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/applications.non-verified.schema.json),
+[verification observations](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/applications.verified-evidence.schema.json),
+and [successful query results](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/catalog-result.schema.json).
+The result schema covers CLI search and get, MCP get, and the structured content
+of MCP search pages. The three pagination fields occur together on search
+pages. `Count` is the total across all pages and `NextOffset` is null on the
+last page and for empty or past-end results.
+
+The snapshot schemas describe the fields consumed by offline catalog queries.
+Additional published metadata and evidence fields are permitted. The reader
+checks relationships across records and files, including AppId key agreement,
+disjoint partitions, and a one-to-one verified evidence join. The supplied
+revision identifies the snapshot and should come from the commit used to
+extract all three files.

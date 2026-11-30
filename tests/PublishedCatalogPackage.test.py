@@ -19,7 +19,9 @@ using TokenForge.Core;
 PublishedCatalog catalog;
 try
 {
-    catalog = PublishedCatalog.Load(args[0], args[1]);
+    catalog = args.Length == 3
+        ? PublishedCatalog.LoadVerified(args[0], args[1], args[2])
+        : PublishedCatalog.Load(args[0], args[1]);
 }
 catch (Exception error) when (error is FileNotFoundException or JsonException or InvalidDataException)
 {
@@ -47,6 +49,34 @@ Console.WriteLine(JsonSerializer.Serialize(results));
 """
 
 
+def prepare_consumer(work, config, cache, version):
+    consumer = work / "consumer"
+    consumer.mkdir()
+    (consumer / "Consumer.csproj").write_text(f"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TokenForge.Catalog" Version="{version}" />
+  </ItemGroup>
+</Project>
+""", encoding="utf-8")
+    (consumer / "Program.cs").write_text(CONSUMER, encoding="utf-8")
+    subprocess.run([
+        "dotnet", "restore", "--configfile", str(config), "--packages", str(cache),
+    ], check=True, cwd=consumer, timeout=120)
+    assets = json.loads((consumer / "obj/project.assets.json").read_bytes())
+    libraries = assets["libraries"]
+    assert set(libraries) == {f"TokenForge.Catalog/{version}"}, libraries
+    assert libraries[f"TokenForge.Catalog/{version}"]["type"] == "package"
+    subprocess.run(["dotnet", "build", "--no-restore"], check=True, cwd=consumer, timeout=120)
+    return consumer
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="tokenforge-catalog-package-") as directory:
         work = Path(directory)
@@ -65,32 +95,11 @@ def main():
             f"-p:RestorePackagesPath={cache}", "-p:RestoreLockedMode=true",
         ], check=True, cwd=TESTS.parent)
 
-        consumer = work / "consumer"
-        consumer.mkdir()
-        (consumer / "Consumer.csproj").write_text(f"""
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="TokenForge.Catalog" Version="{VERSION}" />
-  </ItemGroup>
-</Project>
-""", encoding="utf-8")
-        (consumer / "Program.cs").write_text(CONSUMER, encoding="utf-8")
-        subprocess.run([
-            "dotnet", "restore", "--configfile", str(config), "--packages", str(cache),
-        ], check=True, cwd=consumer)
-        assets = json.loads((consumer / "obj/project.assets.json").read_bytes())
-        assert set(assets["libraries"]) == {f"TokenForge.Catalog/{VERSION}"}, assets["libraries"]
+        consumer = prepare_consumer(work, config, cache, VERSION)
 
         snapshot = work / "snapshot"
         snapshot.mkdir()
         fixture = CATALOG["contract_fixture"](snapshot)
-        subprocess.run(["dotnet", "build", "--no-restore"], check=True, cwd=consumer)
         command = [
             "dotnet", str(consumer / "bin/Debug/net10.0/Consumer.dll"), str(snapshot), fixture["revision"],
         ]

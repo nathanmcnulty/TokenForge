@@ -9,13 +9,34 @@ import tempfile
 CONTRACT = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
 
 SMOKE = r"""
-param($Manifest, $Executable)
+param(
+    $Manifest, $Executable, $Snapshot = './Published snapshot',
+    $ContractPath = './contract.json', $TrustedManifest, $ExpectRefusal
+)
 Import-Module -Name $Manifest -ErrorAction Stop
-$contract = Get-Content -LiteralPath './contract.json' -Raw | ConvertFrom-Json -AsHashtable
+$contract = Get-Content -LiteralPath $ContractPath -Raw | ConvertFrom-Json -AsHashtable
 $catalog = @{
-    SnapshotPath = './Published snapshot'
+    SnapshotPath = $Snapshot
     CatalogRevision = $contract.revision.ToUpperInvariant()
     NativeExecutablePath = $Executable
+}
+
+function Assert-TerminatingError($Arguments) {
+    $rows = [Collections.Generic.List[object]]::new()
+    try {
+        Find-TokenForgeApplicationEvidence @Arguments -ErrorAction Continue |
+            ForEach-Object { $rows.Add($_) }
+    } catch {
+        if ($rows.Count -eq 0) { return }
+    }
+    throw 'Expected a terminating error with no result.'
+}
+
+if ($TrustedManifest) { $catalog.TrustedManifestPath = $TrustedManifest }
+if ($ExpectRefusal) {
+    Assert-TerminatingError $catalog
+    Assert-TerminatingError ($catalog + @{Lookup=$true; AppId=$contract.details[0].arguments.appId})
+    return
 }
 
 foreach ($kind in 'searches', 'details') {
@@ -33,17 +54,6 @@ foreach ($kind in 'searches', 'details') {
         if ($result.Count -ne 1) { throw 'Expected one result envelope.' }
         ConvertTo-Json -InputObject $result[0] -Depth 32 -Compress
     }
-}
-
-function Assert-TerminatingError($Arguments) {
-    $rows = [Collections.Generic.List[object]]::new()
-    try {
-        Find-TokenForgeApplicationEvidence @Arguments -ErrorAction Continue |
-            ForEach-Object { $rows.Add($_) }
-    } catch {
-        if ($rows.Count -eq 0) { return }
-    }
-    throw 'Expected a terminating error with no result.'
 }
 
 $validLookup = $catalog + @{Lookup=$true; AppId=$contract.details[0].arguments.appId}

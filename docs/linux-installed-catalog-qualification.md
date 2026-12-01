@@ -1,5 +1,21 @@
 # Linux x64 installed catalog qualification
 
+## 2026-12-01 qualification at `6c8f753570d9c0cd0448069a94809d90243b9503`
+
+The Python wheel and sdist passed offline packaging and the focused result parser regressions on Linux x64. The combined installed catalog gate remains blocked. This host had no trusted exact-base native archive, PowerShell ZIP or NuGet package, and lacked both the .NET SDK 10.0.401 pinned in `global.json` and a local feed with the locked SQLite dependencies and Linux x64 runtime packs. The native and module builders did not run. The historical receipt below predates #231 and #232.
+
+| Python artifact | SHA-256 |
+| --- | --- |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `be91586194a46d33a8bf26aa811fb15e00e8e3823971e812825b125df74378db` |
+| `tokenforge_catalog-0.1.0.tar.gz` | `225895b00efab928f0e1ec9b7f51e6214a017af1c460fdfa02e4505adbd7d59f` |
+| Wheel rebuilt from the sdist | `be91586194a46d33a8bf26aa811fb15e00e8e3823971e812825b125df74378db` |
+
+The Python inputs were the `python/` files and result regression test exported from the pinned commit, Python 3.13.5, pip 25.1.1, the local setuptools 78.1.1 wheel and system wheel 0.46.1. The direct packages came from the `setuptools.build_meta` hooks. The sdist rebuilt with `pip --isolated wheel --no-index --no-deps --no-build-isolation`. Each wheel installed in its own venv with `pip --isolated install --no-index --no-deps`. Imports resolved under each venv's `site-packages`. Running `python -I -B tests/PublishedCatalogPythonResult.test.py -v` against the source and running the unchanged test from a temporary directory against each installed wheel produced two passing tests per run. The cases cover Unicode and numeric values, duplicate properties and nonstandard numeric literals.
+
+The installed harness exited 2 at the missing `--native-archive` input, before extracting or running any candidate. Host-local artifacts, SHA-256 sums and logs were retained in `/tmp/tf-dec01.d0snak`. The Python checks mock the native response and support conclusions about local packaging and parsing only. Installed catalog behavior across CLI, MCP, PowerShell, Python and NuGet still requires the exact-base packages and the full installed harness. Live authentication was outside this run.
+
+## Historical receipt at `6c3ddf1169003f68012654e3f0641cdd72e4657b`
+
 This local receipt covers #217 and the installed catalog behavior from #212, #213, #214 and #216. All four artifacts came from `6c3ddf1169003f68012654e3f0641cdd72e4657b`, the verified main revision that includes trusted manifest support. The verification checkout is the #217 commit containing this receipt and its test harness. The module ZIP was built before this receipt existed. The following hashes identify the artifacts actually exercised.
 
 | Candidate | SHA-256 |

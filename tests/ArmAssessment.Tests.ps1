@@ -122,17 +122,23 @@ Describe 'ARM selected read-only assessment and refresh evidence' {
         $graphTool.Id='profile';$graphTool.ResourceId=$script:rfGraph;$graphTool.Scopes=@('User.Read');$graphTool.Operations=@('GraphMeV1')
         $i.Requirements.Tools+=@($graphTool)
         $i.Policy=Read-ArmJson ([TokenForge.Core.AdminWorkflows]::CreateRefreshPolicy(($i.Requirements|ConvertTo-Json -Depth 20 -Compress)))
-        $p1=Get-TokenForgeRefreshPlan -InputJson ($i|ConvertTo-Json -Depth 64 -Compress) -AsOf ([DateTimeOffset]::UtcNow.AddSeconds(-1))
+        # Place the synthetic observations on a historical timeline before capturing them.
+        $now=[DateTimeOffset]::UtcNow
+        $planning=Copy-Refresh $i
+        $planning.Inventory.CapturedAt=$now.AddHours(-27).ToString('o')
+        $p1=Get-TokenForgeRefreshPlan -InputJson ($planning|ConvertTo-Json -Depth 64 -Compress) -AsOf ($now.AddHours(-26))
         $p1.SelectedCount|Should -Be 2
         $frozen=$p1|ConvertTo-Json -Depth 64 -Compress
         $result=Invoke-ArmFake
-        try{$s1=ConvertTo-TokenForgeToolEvidence (Read-ArmJson $result.ToJson())}finally{$result.Dispose()}
-        $i.History=ConvertTo-TokenForgeRefreshHistory -PlanJson $frozen -SnapshotJson ($s1|ConvertTo-Json -Depth 64 -Compress)
-        $i.Snapshot=$s1
-        $p2=Get-TokenForgeRefreshPlan -InputJson ($i|ConvertTo-Json -Depth 64 -Compress) -AsOf ([DateTimeOffset]::UtcNow)
+        try{$armMetadata=Read-ArmJson $result.ToJson()}finally{$result.Dispose()}
+        $armMetadata.ObservedAt=$now.AddHours(-25).ToString('o')
+        $s1=ConvertTo-TokenForgeToolEvidence $armMetadata
+        $planning.History=ConvertTo-TokenForgeRefreshHistory -PlanJson $frozen -SnapshotJson ($s1|ConvertTo-Json -Depth 64 -Compress)
+        $planning.Snapshot=$s1
+        $p2=Get-TokenForgeRefreshPlan -InputJson ($planning|ConvertTo-Json -Depth 64 -Compress) -AsOf ($now.AddHours(-25).AddMinutes(1))
         $p2.SelectedCount|Should -Be 1;$p2.ReusedCount|Should -Be 1
         @($p2.Candidates|Where-Object Selected)[0].ToolId|Should -Be profile
-        $originalRefs=$i.History.Entries[0].ObservationReferences|ConvertTo-Json -Depth 20 -Compress
+        $originalRefs=$planning.History.Entries[0].ObservationReferences|ConvertTo-Json -Depth 20 -Compress
         $planJson=$p2|ConvertTo-Json -Depth 64 -Compress
         $private=Join-Path $TestDrive 'refresh-private';$null=[IO.Directory]::CreateDirectory($private,[IO.UnixFileMode]448)
         $state=Join-Path $private 'refresh-run.json'
@@ -142,22 +148,47 @@ Describe 'ARM selected read-only assessment and refresh evidence' {
         ($exported.Entries[0].ObservationReferences|ConvertTo-Json -Depth 20 -Compress)|Should -BeExactly $originalRefs
         {Export-TokenForgeRefreshHistory -PlanJson $planJson -StatePath $state -HistoryJson ''}|Should -Throw
         $result=Invoke-ArmFake -ToolId profile
-        try{$s2=ConvertTo-TokenForgeToolEvidence (Read-ArmJson $result.ToJson())}finally{$result.Dispose()}
+        try{$graphMetadata=Read-ArmJson $result.ToJson()}finally{$result.Dispose()}
+        $graphMetadata.ObservedAt=$now.AddHours(-25).AddMinutes(2).ToString('o')
+        $s2=ConvertTo-TokenForgeToolEvidence $graphMetadata
         $historyOptions=@{PlanJson=($p2|ConvertTo-Json -Depth 64 -Compress);SnapshotJson=($s2|ConvertTo-Json -Depth 64 -Compress)}
         {ConvertTo-TokenForgeRefreshHistory @historyOptions -HistoryJson ''}|Should -Throw
-        $i.History=ConvertTo-TokenForgeRefreshHistory @historyOptions
-        $i.History.Entries.Count|Should -Be 2
-        ($i.History.Entries[0].ObservationReferences|ConvertTo-Json -Depth 20 -Compress)|Should -BeExactly $originalRefs
-        $i.Snapshot=$s2
-        $p3=Get-TokenForgeRefreshPlan -InputJson ($i|ConvertTo-Json -Depth 64 -Compress) -AsOf ([DateTimeOffset]::UtcNow)
+        $planning.History=ConvertTo-TokenForgeRefreshHistory @historyOptions
+        $planning.History.Entries.Count|Should -Be 2
+        ($planning.History.Entries[0].ObservationReferences|ConvertTo-Json -Depth 20 -Compress)|Should -BeExactly $originalRefs
+        $planning.Snapshot=$s2
+        $p3=Get-TokenForgeRefreshPlan -InputJson ($planning|ConvertTo-Json -Depth 64 -Compress) -AsOf ($now.AddHours(-25).AddMinutes(3))
         $p3.SelectedCount|Should -Be 0;$p3.ReusedCount|Should -Be 2;$p3.HasIssuancePlan|Should -BeFalse
-        $i.Inventory.Applications[0].Name='Unrelated display label'
-        (Get-TokenForgeRefreshPlan -InputJson ($i|ConvertTo-Json -Depth 64 -Compress) -AsOf ([DateTimeOffset]::UtcNow)).ReusedCount|Should -Be 2
-        $i.Inventory.TenantGrants+=@(@{ClientId=$script:rfClient;ResourceId=$arm;Scopes=@('user_impersonation');PrincipalFingerprint=$null;ConsentType='AllPrincipals';AppliesToCurrentPrincipal=$true;Evidence='TenantConfiguredGrant'})
-        $changed=Get-TokenForgeRefreshPlan -InputJson ($i|ConvertTo-Json -Depth 64 -Compress) -AsOf ([DateTimeOffset]::UtcNow)
+        $planning.Inventory.Applications[0].Name='Unrelated display label'
+        (Get-TokenForgeRefreshPlan -InputJson ($planning|ConvertTo-Json -Depth 64 -Compress) -AsOf ($now.AddHours(-25).AddMinutes(3))).ReusedCount|Should -Be 2
+        $planning.Inventory.TenantGrants+=@(@{ClientId=$script:rfClient;ResourceId=$arm;Scopes=@('user_impersonation');PrincipalFingerprint=$null;ConsentType='AllPrincipals';AppliesToCurrentPrincipal=$true;Evidence='TenantConfiguredGrant'})
+        $changed=Get-TokenForgeRefreshPlan -InputJson ($planning|ConvertTo-Json -Depth 64 -Compress) -AsOf ($now.AddHours(-25).AddMinutes(3))
         $changed.SelectedCount|Should -Be 1;$changed.ReusedCount|Should -Be 1
         @($changed.Candidates|Where-Object Selected)[0].ToolId|Should -Be subscriptions
         @($changed.Candidates|Where-Object Selected)[0].Reason|Should -Be ToolCriticalRelevantChange
+
+        # Advance only the planning clock and inventory capture time; keep both observations intact.
+        $historyBefore=$planning.History|ConvertTo-Json -Depth 64 -Compress
+        $planning.Inventory.CapturedAt=$now.AddMinutes(-1).ToString('o')
+        $planning.Policy.MaxSelectedRequests=1
+        $mixed=Plan-Refresh $planning $now
+        $mixed.SelectedCount|Should -Be 1
+        $mixed.ReusedCount|Should -Be 0
+        $armRow=$mixed.Candidates|Where-Object ToolId -eq subscriptions
+        $graphRow=$mixed.Candidates|Where-Object ToolId -eq profile
+        $freshGraph=$p3.Candidates|Where-Object ToolId -eq profile
+        $armRow.Selected|Should -BeTrue
+        $armRow.Reason|Should -Be ToolCriticalRelevantChange
+        $graphRow.Selected|Should -BeFalse
+        $graphRow.Reason|Should -Be OverdueRefresh
+        $graphRow.Deferral|Should -Be GlobalBudget
+        $graphRow.CompatibilityKey|Should -BeExactly $freshGraph.CompatibilityKey
+        $graphRow.LastKnownSuccess.ObservationReferences.ObservedAt|Should -Be $freshGraph.ReuseReferences.ObservedAt
+        $mixed.FreshnessMisses.Count|Should -Be 1
+        $mixed.FreshnessMisses[0].RequestId|Should -BeExactly $graphRow.RequestId
+        $mixed.FreshnessMisses[0].Reason|Should -Be GlobalBudget
+        ($mixed.FrozenInput.History|ConvertTo-Json -Depth 64 -Compress)|Should -BeExactly $historyBefore
+
         (Read-ArmJson ([TokenForge.Core.AdminWorkflows]::ValidateRefresh($frozen))).PlanId|Should -Be $p1.PlanId
         ($p1|ConvertTo-Json -Depth 64 -Compress)|Should -BeExactly $frozen
         $script:armCalls.Count|Should -Be 4

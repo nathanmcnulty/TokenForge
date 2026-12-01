@@ -6,6 +6,22 @@ Use a reviewed Linux x64 package and its own module/scripts. Record source, comp
 
 ## Select and prepare
 
+For an assessment using the three-file published catalog, first run a local
+exact-ID lookup with the reviewed Linux executable and the
+[independently trusted catalog manifest](a1-catalog-search.md#verify-an-offline-snapshot):
+
+```powershell
+& (Join-Path $package tokenforge) catalog get --snapshot $snapshotDirectory `
+    --revision $catalogRevision --trusted-manifest $trustedManifestPath --id $approvedClient
+```
+
+Exit `0` confirms that the staged bytes match the pinned revision's manifest
+and that the executable can read their schemas. `Count: 0` is a valid lookup
+with no match in the verified partition, not a preflight failure. On a
+nonzero exit, stop and resolve the input or schema error rather than dropping
+`--trusted-manifest`. This checks the public catalog only, not the private
+refresh pins, inventory, history or authorization.
+
 1. Use packaged `scripts/tokenforge.ps1 health lookup` against the saved public-health workstation. Inspect source status and the original collection date. A match does not establish tenant registration, consent or callback support.
 2. Privately confirm the approved account/tenant and existing authentication provider. Verify client/resource registration, ownership, enabled state, definitions and callback in the private inventory. Reuse compatible evidence within its original freshness limit; explicitly authorize bounded inventory refresh when required. Preserve original dates.
 3. Approve exact client/resource/protocol/callback/API targets, aggregate sign-in/issuance/HTTP limits across preparation and resume, one deadline, and stop/recovery behavior. Invocation limits do not create a new aggregate allowance: carry prior charges and uncertain reservations forward.

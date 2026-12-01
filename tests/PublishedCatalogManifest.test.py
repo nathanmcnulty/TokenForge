@@ -146,6 +146,23 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(self.run_catalog("search", verified=False).returncode, 0)
         self.assert_rejected()
 
+    def test_matching_hashes_do_not_bypass_snapshot_schema_validation(self):
+        for name in CATALOG["FILES"]:
+            with self.subTest(file=name):
+                path = self.snapshot / name
+                original = path.read_bytes()
+                document = json.loads(original)
+                document["SchemaVersion"] += 1
+                data = json.dumps(document).encode("utf-8")
+                path.write_bytes(data)
+                self.write_manifest(dict(self.receipt, Files={
+                    **self.receipt["Files"], name: hashlib.sha256(data).hexdigest(),
+                }))
+                try:
+                    self.assert_rejected()
+                finally:
+                    path.write_bytes(original)
+
     def test_missing_and_invalid_manifest(self):
         self.manifest.unlink()
         self.assert_rejected("MissingCatalogInput")

@@ -1,5 +1,6 @@
 """Read an exact TokenForge catalog commit without Git transport."""
 
+import hashlib
 import json
 import os
 import re
@@ -82,3 +83,15 @@ def claim_ledger(verified, excluded):
     records.update(verified)
     return {key: row['Records']['Discovery///']['Attributes'].get('SourceClaims', [])
             for key, row in records.items()}
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()
+
+
+def claims_for(claims, url):
+    return sorted({canonical(claim) for claim in claims if claim['Location'] == url})
+
+
+def claims_digest(claims):
+    return hashlib.sha256(canonical([claim.decode() for claim in claims])).hexdigest() if claims else None

@@ -12,11 +12,9 @@ import signal
 import subprocess
 import sys
 
-from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, claim_ledger, decode
-
-
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()
+from tokenforge_offline_catalog import (
+    OfflineCatalog, app_id_is_canonical, canonical, claim_ledger, claims_digest, claims_for, decode,
+)
 
 
 def digest(value):
@@ -35,14 +33,6 @@ def utc(value):
         return date.utcoffset() is not None and date.utcoffset().total_seconds() == 0
     except ValueError:
         return False
-
-
-def claims_for(claims, url):
-    return sorted({canonical(claim) for claim in claims if claim['Location'] == url})
-
-
-def claims_digest(claims):
-    return digest([claim.decode() for claim in claims]) if claims else None
 
 
 def field_values(claims):

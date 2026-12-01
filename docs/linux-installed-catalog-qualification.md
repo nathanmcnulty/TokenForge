@@ -1,5 +1,48 @@
 # Linux x64 installed catalog qualification
 
+## 2026-12-01 qualification at `c0d761a3dbfe3fc3a24e6102f897f6a1bbdb51ec`
+
+The installed harness passed caller-labelled and trusted queries and tampered-snapshot refusal across the native CLI, stdio MCP, PowerShell ZIP, installed Python wheel and local-feed NuGet consumer. The harness installed the wheel with the index disabled, restored the consumer into an empty package cache and verified that query processes left their working directory empty. It checked seven searches and four lookups per successful mode, MCP tool discovery and pagination, and refusal with no result after a snapshot hash mismatch.
+
+The native archive, module ZIP and NuGet package were built from an exact export of main at `c0d761a3dbfe3fc3a24e6102f897f6a1bbdb51ec` (tree `8bf506642cd980d2c6a673ce7af8f1c428c0708c`). Relative to the original candidate base `6c8f753570d9c0cd0448069a94809d90243b9503`, #233 changed only `docs/goals/01-trustworthy-bounded-collector.md` and #234 changed only `docs/signin-review-provisioning-plan.md`. The ZIP includes these Markdown files and was built from current main. The `python/` tree was identical at both revisions (`20ab983b90acb150af37168f54103c21638170c3`), so the harness reused the verified wheel from the original base.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `TokenForge-linux-x64.tar.gz` | `73d52bfb7b45a8866dc5c07a761cc10024c56018197092615e7921b7b32f04a7` |
+| `TokenForge-0.48.0.zip` | `6469a51cd9062e7fbb97dd760826370056db5b67056add5aa7b9d9286c447c77` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `be91586194a46d33a8bf26aa811fb15e00e8e3823971e812825b125df74378db` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `373741ba317ee6f06aa2b02730b61b05ade058ea25d500ba4658c993f75e58fc` |
+| `tokenforge` executable inside the archive | `230054c73d3bb6888381bbb6658a2716bd7435c732db06aa34869841cc035e83` |
+| Retained `tokenforge_catalog-0.1.0.tar.gz` | `225895b00efab928f0e1ec9b7f51e6214a017af1c460fdfa02e4505adbd7d59f` |
+
+On Debian 13 x64 the executable reported TokenForge 0.48.0. The harness used PowerShell 7.6.6, Python 3.13.5 and .NET SDK 10.0.401 with runtime 10.0.12. It checked result and trusted manifest schema 1, snapshot schemas 2/1/1, and MCP protocol 2025-11-25.
+
+### Staging and build
+
+The [official Linux x64 SDK archive](https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.401/dotnet-sdk-10.0.401-linux-x64.tar.gz) was checked with `sha512sum -c` before extraction into `/tmp/tf-dec01.d0snak/sdk`. Its [Microsoft release metadata](https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/10.0/releases.json) lists SHA-512 `51c8b999af9e8dd9998c9edc5944e19a90788862068acd38694e098889054ce8c23d4f0c5cccfa16bf187d044562359e5ee69a9f8ad0bbe913ba90311fbce25b`.
+
+The local-only feed contained the eight packages from the `net10.0` and `net10.0/linux-x64` lock projections and the SDK-selected `Microsoft.NETCore.App.Runtime.linux-x64` and `Microsoft.AspNetCore.App.Runtime.linux-x64` packs, both 10.0.12. All came from the official NuGet v3 flat container. The SDK's NuGet archive reader matched all eight locked content hashes, including the staged `System.Memory` 4.5.3 archive that the CLI asset graph pruned. The initial offline restore stopped before compilation with NU1101 for the absent ASP.NET Core pack. With that pack staged, the serial build completed using the standard builders, the Linux-only temporary lock projections and locked mode. The standalone NuGet pack used the original RID-neutral lock.
+
+### Verification
+
+With the staged SDK on `PATH`, an isolated `DOTNET_CLI_HOME` and bundle extraction directory, and `NuGetAudit=false`, the existing worktree ran:
+
+```bash
+q=/tmp/tf-dec01.d0snak
+python3 -I tests/InstalledCatalog.test.py \
+  --source-revision c0d761a3dbfe3fc3a24e6102f897f6a1bbdb51ec \
+  --native-archive "$q/artifacts/TokenForge-linux-x64.tar.gz" \
+  --module-zip "$q/artifacts/TokenForge-0.48.0.zip" \
+  --wheel "$q/artifacts/tokenforge_catalog-0.1.0-py3-none-any.whl" \
+  --nupkg "$q/artifacts/TokenForge.Catalog.0.0.0-local.nupkg"
+```
+
+The harness exited 0. The exact build invocation, harness subprocesses and package digests are retained under `/tmp/tf-dec01.d0snak` in `build.sh`, `linux-build.log`, `installed-linux.log`, `feed-SHA256SUMS`, `locked-content-hashes.log` and `qualification-SHA256SUMS`.
+
+The earlier Python-only qualification at `6c8f753` passed two result-parser tests each against the source, the direct wheel and the wheel rebuilt offline from the sdist. The rebuilt wheel matched the direct wheel by SHA-256. This run rechecked all three retained artifact hashes and reused those results. Coverage is synthetic and offline on Linux x64.
+
+## Historical receipt at `6c3ddf1169003f68012654e3f0641cdd72e4657b`
+
 This local receipt covers #217 and the installed catalog behavior from #212, #213, #214 and #216. All four artifacts came from `6c3ddf1169003f68012654e3f0641cdd72e4657b`, the verified main revision that includes trusted manifest support. The verification checkout is the #217 commit containing this receipt and its test harness. The module ZIP was built before this receipt existed. The following hashes identify the artifacts actually exercised.
 
 | Candidate | SHA-256 |

@@ -347,8 +347,22 @@ def read_public_handoff(document, commit, proven_sources, pinned_claims):
         for source, stamp in document['sources'].items() if stamp['status'] == 'Compared'
         for row in stamp['provenanceChanges']
     }
-    additions = {(row['appId'], source) for row in document['newApplications']
-                 if row['disposition'] == 'Pending' for source in row['sources']}
+    additions = {}
+    for row in document['newApplications']:
+        if row['disposition'] != 'Pending':
+            continue
+        sources = row['sources']
+        claim_digests = row.get('currentClaimsSha256', {})
+        if 'currentClaimsSha256' in row and (
+                not isinstance(claim_digests, dict) or claim_digests.keys() != set(sources)
+                or any(not isinstance(value, str) or not re.fullmatch(r'[a-f0-9]{64}', value)
+                       for value in claim_digests.values())):
+            raise ValueError('Invalid new application currentClaimsSha256')
+        for source in sources:
+            addition = (row['appId'], source)
+            if addition in additions:
+                raise ValueError('Duplicate new application source in the replay inventory')
+            additions[addition] = claim_digests.get(source)
     cases = {}
     for item in review['reviewItems']:
         app = item['appId']
@@ -379,6 +393,9 @@ def read_public_handoff(document, commit, proven_sources, pinned_claims):
                         (app, source, claims_digest(before), claims_digest(after)) not in existing)
                     or (app not in pinned_claims and (app, source) not in additions)):
                 raise ValueError('Public review claim disagrees with the exact AppId in the replay inventory')
+            addition_digest = additions.get((app, source))
+            if app not in pinned_claims and addition_digest is not None and addition_digest != claims_digest(after):
+                raise ValueError('Public review claim disagrees with new application currentClaimsSha256')
             evidence[key] = {field: row[field] for field in (
                 'source', 'revision', 'captureSha256', 'previousClaims', 'currentClaims'
             )}

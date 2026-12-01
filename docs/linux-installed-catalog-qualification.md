@@ -17,6 +17,70 @@ NuGet metadata, produce the same unsigned archive with the pinned SDK. To
 reproduce a pack, keep the source context fixed. A Git checkout can contribute
 a repository commit to the nuspec that a Git export omits.
 
+## 2026-12-01 recovery at `ce096c9bce041c70b9b4c12bccc013d899f72f60`
+
+The four candidates were built in a fresh detached checkout at tree
+`6b5b5bb46eadb2d040f6932b30d2e54c289541a8`. Its Git source tar had SHA-256
+`6911586ccd1c8d56f4b4ac1c80e5cdfef5c03251413ee81ae10ac15cc1678051`.
+Compared with the earlier qualification below, the Python tree
+(`20ab983b90acb150af37168f54103c21638170c3`), installed harness and SDK pin
+were identical. The Catalog project, module builder and packaged docs
+changed. The earlier scratch directories were unavailable.
+
+The fresh Microsoft Linux x64 SDK 10.0.401 archive matched the recorded
+SHA-512 in the earlier staging section. The SDK's NuGet archive reader
+computed content hashes from the eight reacquired archives and matched
+them against the `net10.0` and `net10.0/linux-x64` locks. Both official
+10.0.12 Linux x64 runtime-pack archives matched the
+[M4 SHA-256 pins](m4-linux-x64-reproduction.md#build-and-comparison-commands).
+The build used a local-only NuGet feed and temporary Linux x64 lock
+projections. The standalone pack used its original RID-neutral lock and
+the unsigned `0.0.0-local` version.
+
+The Python wheel was built from the pinned source using Debian's
+venv-seeded pip 25.1.1 with both build isolation and the index disabled.
+The build environment used the versions in the retained hash-pinned
+requirements file. The three saved official PyPI wheels matched its hashes. PyPI records wheel 0.46.1 as yanked for CI failures
+with older setuptools pins. The explicitly pinned pair built successfully.
+
+| Build tool | PyPI wheel SHA-256 |
+| --- | --- |
+| setuptools 78.1.1 | `c3a9c4211ff4c309edb8b8c4f1cbfa7ae324c4ba9f91ff254e3d305b9fd54561` |
+| wheel 0.46.1 | `f796f65d72750ccde090663e466d0ca37cd72b62870f7520b96d34cdc07d86d8` |
+| packaging 25.0 (satisfies wheel's `packaging>=24.0`) | `29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484` |
+
+| Candidate or payload | SHA-256 |
+| --- | --- |
+| `TokenForge-linux-x64.tar.gz` | `bf0f9a009d3775886bb27a1e061d39891206008a3551f2f8c2461819f9399c68` |
+| `TokenForge-0.48.0.zip` | `63b8d8f6e3f22626081667dd5f84ea29f59f04d10655c5949dbb8aa63a87519f` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `f5a7066929b006723cf1ea94e1e6cdf670a55f79478eefbcb762868e3bdb6b59` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `b7c8ea5e4c022b5a74d58810a224c09e58ad989eebfd3047f49f92ff1ef40db9` |
+| `tokenforge` in the native archive | `de27fc47d713a643c6246d4e2bff6f7880191289c4c3e1aeb82ece76650fb68e` |
+| `TokenForge.Credentials.dll` in both packages | `623bdf0dd8c807c494f0f5f019a2950f3dea6bb940e00c23af64de615d3dd2fc` |
+| `TokenForge.Catalog.dll` in the NuGet package | `92b4acfa93adcb83e2af9c853535cb69e1f629c80d97d90a2b32361b8d6172f8` |
+| `tokenforge_catalog.py` in the wheel | `db63541c721f55cb14c16e18a5c7dffa59e01c9caaad74dab157f115b62861ee` |
+
+All four archive hashes differ from the earlier qualification. The wheel's
+Python module and 208 tracked docs, module and manifest files checked by the payload
+script matched their pinned Git blobs byte for byte. The two packaged credentials DLLs matched each
+other, and the NuGet catalog DLL matched the standalone build output.
+All five NuGet entries had the expected 2000-01-01 timestamp.
+
+The build and a single `python3 -I tests/InstalledCatalog.test.py` run
+used fresh directories on Debian 13.8 x64. The saved environment values
+are consistent with the retained `unshare -Urn` wrapper. The logs do not
+record its invocation. The harness exited 0 for caller-labelled
+queries, trusted queries and tampered-snapshot refusal across the native
+CLI, stdio MCP, PowerShell ZIP, installed Python wheel and local-feed
+NuGet consumer. It observed TokenForge 0.48.0, PowerShell 7.6.6, Python
+3.13.5 and .NET 10.0.12. This establishes synthetic offline behavior for
+the four hashed candidates.
+
+The tested ZIP contains the documentation from the pinned source revision.
+The receipt was added after the build and harness run. Source, inputs,
+artifacts, payload manifests and logs are retained in a private
+local directory outside the managed worktree.
+
 ## 2026-12-01 qualification at `c0d761a3dbfe3fc3a24e6102f897f6a1bbdb51ec`
 
 The installed harness passed caller-labelled and trusted queries and tampered-snapshot refusal across the native CLI, stdio MCP, PowerShell ZIP, installed Python wheel and local-feed NuGet consumer. The harness installed the wheel with the index disabled, restored the consumer into an empty package cache and verified that query processes left their working directory empty. It checked seven searches and four lookups per successful mode, MCP tool discovery and pagination, and refusal with no result after a snapshot hash mismatch.

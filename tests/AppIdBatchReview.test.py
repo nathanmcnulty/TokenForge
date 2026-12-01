@@ -137,6 +137,36 @@ class AppIdBatchReview(unittest.TestCase):
         self.invoke('--job', self.job('03', 3, apps=(NEW_APP, C, B)))
         self.assertEqual(self.invoke('--queue')['attention'], [])
 
+    def test_numbered_report_selects_repeatable_public_fallback_batch(self):
+        reviewed = '00000000-0000-4000-8000-000000000040'
+        nearby = '00000000-0000-4000-8000-000000000041'
+        receipt = dict(self.record('Inconclusive', 'CreationRefusal'), appId=reviewed)
+        apps = (nearby, C, reviewed, B, NEW_APP, A)
+        job = self.job('02', 2, apps=apps, records=[receipt])
+        run = self.invoke('--job', job)['run']
+        pin = json.loads(job.read_text())['snapshot']['sha256']
+        before = self.state.read_bytes()
+        self.assertEqual(self.invoke('--report', run, '--public-fallback-limit', 1), {
+            'format': 'TokenForgePublicFallbackBatch', 'schemaVersion': 1, 'issue': 151,
+            'run': run, 'snapshotSha256': pin, 'catalogCommit': self.base,
+            'limit': 1, 'eligibleCount': 2, 'appIds': [NEW_APP],
+        })
+        request = ('--report', run, '--public-fallback-limit', 3)
+        batch = self.invoke(*request)
+        self.assertEqual(batch['appIds'], [NEW_APP, nearby])
+        self.invoke('--report', '--public-fallback-limit', 1, exit_code=2)
+        self.invoke('--report', run, '--public-fallback-limit', 0, exit_code=2)
+        self.assertEqual(self.state.read_bytes(), before)
+
+        later = self.job('03', 3, apps=reversed(apps), records=[
+            dict(self.record('ManagedIdentity', 'ServicePrincipalType'), appId=NEW_APP),
+            dict(self.record('NonMicrosoftOwner', 'ServicePrincipalOwner'), appId=nearby),
+        ])
+        later_run = self.invoke('--job', later)['run']
+        self.assertEqual(self.invoke(*request), batch)
+        empty = self.invoke('--report', later_run, '--public-fallback-limit', 3)
+        self.assertEqual((empty['eligibleCount'], empty['appIds']), (0, []))
+
     def pending_new_case(self):
         self.invoke('--job', self.first)
         self.assertEqual(self.invoke('--queue')['attention'], [])

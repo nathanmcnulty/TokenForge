@@ -73,6 +73,31 @@ For unattended delivery, invoke the inbox command from an existing local job run
 
 The issue #151 bootstrap uses the saved 107-AppId issue snapshot (SHA-256 `a51fae02887aa5a06359a012dfc4c59dfa3cee33fa5fa7280788c3140808d7e6`) and the catalog pin above. It yields 22 Microsoft-owned catalog entries, 85 unresolved cases, and zero initial attention items. The 13 earlier unresolved cases retain their historical association. The managed identity reported in aggregate remains unassigned until an exact receipt arrives.
 
+## Select the issue #151 public fallback batch
+
+Use the numbered run that accepted the pinned issue snapshot, catalog revision,
+and retained dispositions. Set `run` to that run number and `limit` to the
+approved positive batch size.
+
+```sh
+python3 -B scripts/Review-TokenForgeAppIdBatch.py \
+  --state "$state" --report "$run" --public-fallback-limit "$limit"
+```
+
+The JSON includes the snapshot SHA-256, catalog commit, run number, limit, total
+eligible count, and the selected AppIds in ascending exact-ID order. Selection
+skips both catalog partitions and any AppId with an accepted exact review
+receipt, including inconclusive or superseded receipts. Issue hints, public
+claims, and queue acknowledgments do not affect selection. Nearby AppIds remain
+independent. An empty batch means the pinned run has no eligible IDs.
+
+The command reads accepted local state and prints the batch to stdout. Reusing
+the same run and limit reproduces the same selection even after later imports.
+To advance the batch, accept the new dispositions through the existing
+reviewed-evidence workflow and select from that numbered run. The batch is a
+list of public review candidates. Verified promotion for issue #151 requires
+direct lab service-principal readback at the exact AppId.
+
 ## Stage a public catalog candidate
 
 Run these commands from the source checkout. Set `parent` to the full catalog

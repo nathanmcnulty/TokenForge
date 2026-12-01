@@ -373,7 +373,8 @@ class AppIdBatchReview(unittest.TestCase):
         self.assertEqual(self.invoke('--queue')['attention'], [])
 
     def add_public_handoff(self, job_path, app):
-        baseline = self.invoke('--report')['captures']['resources']
+        report = self.invoke('--report')
+        baseline = report['captures']['resources']
         before = [{'Location': 'resources'}] if app == A else []
         after = [{'Location': 'resources', 'Name': 'updated'}]
         key = hashlib.sha256(json.dumps(['resources', before, after], sort_keys=True,
@@ -381,11 +382,23 @@ class AppIdBatchReview(unittest.TestCase):
         evidence = {'source': 'resources', 'url': 'resources', 'previousClaims': before, 'currentClaims': after,
                     'evidenceId': key, 'previousRevision': baseline['revision'],
                     'previousCaptureSha256': baseline['sha256'], 'revision': 'b' * 40, 'captureSha256': 'e' * 64}
+        compared = {'status': 'Compared', 'revision': 'b' * 40, 'verifiedCaptureSha256': 'e' * 64,
+                    'provenanceChanges': []}
+        additions = []
+        if report['cases'][app]['catalogDisposition'] is None:
+            additions.append({'appId': app, 'sources': ['resources'], 'disposition': 'Pending'})
+        else:
+            def claim_digest(claims):
+                strings = [json.dumps(claim, sort_keys=True, separators=(',', ':')) for claim in claims]
+                return hashlib.sha256(json.dumps(strings, separators=(',', ':')).encode()).hexdigest() if strings else None
+            compared['provenanceChanges'].append({
+                'appId': app, 'previousClaimsSha256': claim_digest(before), 'currentClaimsSha256': claim_digest(after),
+            })
         handoff = {'format': 'TokenForgePublicCatalogDelta', 'schemaVersion': 1, 'baselineCommit': self.base,
                    'complete': True, 'sources': {'roadtools': {'status': 'Unchanged'},
                                                  'microsoftApps': {'status': 'Unchanged'},
-                                                 'resources': {'status': 'Compared', 'revision': 'b' * 40,
-                                                               'verifiedCaptureSha256': 'e' * 64}},
+                                                 'resources': compared},
+                   'newApplications': additions,
                    'review': {'coverageGaps': {}, 'reviewItemCount': 1, 'reviewItems': [
                         {'appId': app, 'disposition': 'Pending', 'evidence': [evidence]}
                    ], 'nextState': {'cases': {app: {'evidenceIds': [key]}}}}}
@@ -404,6 +417,39 @@ class AppIdBatchReview(unittest.TestCase):
         self.assertEqual(item['reasons'], ['PublicClaim'])
         self.invoke('--ack', A, item['fingerprint'])
         self.assertEqual(self.invoke('--job', job_path)['status'], 'unchanged')
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+
+    def test_public_handoff_rejects_transposition_between_nearby_app_ids(self):
+        nearby = NEW_APP[:-1] + 'b'
+        apps = (NEW_APP, nearby)
+        self.invoke('--job', self.job('02', 2, apps=apps))
+        before = self.invoke('--report')
+        path = self.job('03', 3, apps=apps)
+        evidence_id = self.add_public_handoff(path, NEW_APP)
+        job = json.loads(path.read_bytes())
+        receipt_path = self.path / job['publicHandoff']['file']
+        original = json.loads(receipt_path.read_bytes())
+        transposed = json.loads(receipt_path.read_bytes())
+        review = transposed['review']
+        review['reviewItems'][0]['appId'] = nearby
+        review['nextState']['cases'][nearby] = review['nextState']['cases'].pop(NEW_APP)
+        job['publicHandoff'] = write_json(receipt_path, transposed)
+        write_json(path, job)
+
+        self.assertIn('exact AppId', self.invoke('--job', path, exit_code=2))
+        self.assertEqual(self.invoke('--report'), before)
+        self.assertEqual(self.invoke('--queue')['attention'], [])
+
+        job['publicHandoff'] = write_json(receipt_path, original)
+        write_json(path, job)
+        self.assertEqual(self.invoke('--job', path)['attention'], 1)
+        item, = self.invoke('--queue')['attention']
+        self.assertEqual((item['appId'], item['publicEvidenceIds']), (NEW_APP, [evidence_id]))
+        self.assertEqual(self.invoke('--report')['cases'][nearby]['publicEvidenceIds'], [])
+        self.invoke('--ack', NEW_APP, item['fingerprint'])
+        replay = self.job('04', 4, apps=apps)
+        self.add_public_handoff(replay, NEW_APP)
+        self.assertEqual(self.invoke('--job', replay)['attention'], 0)
         self.assertEqual(self.invoke('--queue')['attention'], [])
 
 

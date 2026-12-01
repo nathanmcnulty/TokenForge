@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import tarfile
@@ -199,11 +200,17 @@ def main():
     module = prepare(repo, revision, read_archive(args.module_archive, ZIP_HASH, True), True)
     # Validate all inputs before create-new output; never overwrite historical receipts.
     os.umask(0o077)
-    args.output_directory.mkdir(mode=0o700, parents=False, exist_ok=False)
-    results = [write_archive(args.output_directory / 'TokenForge-linux-x64.tar.gz', linux, False),
-               write_archive(args.output_directory / 'TokenForge-module.zip', module, True)]
-    summary = dict(sourceRevision=revision, rebuilt=False, published=False, packages=results)
-    (args.output_directory / 'qualification-packages.json').write_text(json.dumps(summary, indent=2) + '\n')
+    output = args.output_directory
+    output.mkdir(mode=0o700, parents=False, exist_ok=False)
+    # Only a successful mkdir gives this invocation ownership for cleanup.
+    try:
+        results = [write_archive(output / 'TokenForge-linux-x64.tar.gz', linux, False),
+                   write_archive(output / 'TokenForge-module.zip', module, True)]
+        summary = dict(sourceRevision=revision, rebuilt=False, published=False, packages=results)
+        (output / 'qualification-packages.json').write_text(json.dumps(summary, indent=2) + '\n')
+    except BaseException:
+        shutil.rmtree(output)
+        raise
     print(json.dumps({k: v for k, v in summary.items() if k != 'packages'}))
     print(json.dumps([{k: v for k, v in r.items() if k != 'payloadHashes'} for r in results]))
 

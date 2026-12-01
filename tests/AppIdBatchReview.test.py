@@ -407,11 +407,17 @@ class AppIdBatchReview(unittest.TestCase):
         self.invoke('--ack', A, current['fingerprint'])
         self.assertEqual(self.invoke('--queue')['attention'], [])
 
-    def add_public_handoff(self, job_path, app):
+    def add_public_handoff(self, job_path, app, *, claim_digests=False):
+        def claim_digest(claims):
+            strings = sorted(json.dumps(claim, sort_keys=True, separators=(',', ':')) for claim in claims)
+            return hashlib.sha256(json.dumps(strings, separators=(',', ':')).encode()).hexdigest() if strings else None
+
         report = self.invoke('--report')
         baseline = report['captures']['resources']
         before = [{'Location': 'resources'}] if app == A else []
         after = [{'Location': 'resources', 'Name': 'updated'}]
+        if claim_digests:
+            after.append({'Location': 'resources', 'Name': 'earlier'})
         key = hashlib.sha256(json.dumps(['resources', before, after], sort_keys=True,
                                         separators=(',', ':')).encode()).hexdigest()
         evidence = {'source': 'resources', 'url': 'resources', 'previousClaims': before, 'currentClaims': after,
@@ -422,10 +428,9 @@ class AppIdBatchReview(unittest.TestCase):
         additions = []
         if report['cases'][app]['catalogDisposition'] is None:
             additions.append({'appId': app, 'sources': ['resources'], 'disposition': 'Pending'})
+            if claim_digests:
+                additions[0]['currentClaimsSha256'] = {'resources': claim_digest(after)}
         else:
-            def claim_digest(claims):
-                strings = [json.dumps(claim, sort_keys=True, separators=(',', ':')) for claim in claims]
-                return hashlib.sha256(json.dumps(strings, separators=(',', ':')).encode()).hexdigest() if strings else None
             compared['provenanceChanges'].append({
                 'appId': app, 'previousClaimsSha256': claim_digest(before), 'currentClaimsSha256': claim_digest(after),
             })
@@ -454,7 +459,44 @@ class AppIdBatchReview(unittest.TestCase):
         self.assertEqual(self.invoke('--job', job_path)['status'], 'unchanged')
         self.assertEqual(self.invoke('--queue')['attention'], [])
 
-    def test_public_handoff_rejects_transposition_between_nearby_app_ids(self):
+    def test_public_handoff_new_application_accepts_canonical_claim_digest(self):
+        self.invoke('--job', self.job('02', 2, apps=(NEW_APP,)))
+        path = self.job('03', 3, apps=(NEW_APP,))
+        evidence_id = self.add_public_handoff(path, NEW_APP, claim_digests=True)
+        self.assertEqual(self.invoke('--job', path)['attention'], 1)
+        item, = self.invoke('--queue')['attention']
+        self.assertEqual((item['appId'], item['publicEvidenceIds']), (NEW_APP, [evidence_id]))
+
+    def test_public_handoff_new_application_rejects_inconsistent_claim_digests(self):
+        self.invoke('--job', self.job('02', 2, apps=(NEW_APP,)))
+        before = self.invoke('--report')
+        path = self.job('03', 3, apps=(NEW_APP,))
+        self.add_public_handoff(path, NEW_APP, claim_digests=True)
+        job = json.loads(path.read_bytes())
+        receipt_path = self.path / job['publicHandoff']['file']
+        handoff = json.loads(receipt_path.read_bytes())
+        addition, = handoff['newApplications']
+        correct = addition['currentClaimsSha256']['resources']
+        for claim_digests in (None, {}, {'resources': None}, {'resources': 'A' * 64},
+                              {'roadtools': correct}, {'resources': correct, 'roadtools': correct},
+                              {'resources': '0' * 64}):
+            with self.subTest(claim_digests=claim_digests):
+                addition['currentClaimsSha256'] = claim_digests
+                job['publicHandoff'] = write_json(receipt_path, handoff)
+                write_json(path, job)
+                self.assertIn('currentClaimsSha256', self.invoke('--job', path, exit_code=2))
+                self.assertEqual(self.invoke('--report'), before)
+                self.assertEqual(self.invoke('--queue')['attention'], [])
+
+        handoff['newApplications'].append({
+            'appId': NEW_APP, 'sources': ['resources'], 'disposition': 'Pending',
+        })
+        job['publicHandoff'] = write_json(receipt_path, handoff)
+        write_json(path, job)
+        self.assertIn('Duplicate new application source', self.invoke('--job', path, exit_code=2))
+        self.assertEqual(self.invoke('--report'), before)
+
+    def test_legacy_public_handoff_rejects_transposition_between_nearby_app_ids(self):
         nearby = NEW_APP[:-1] + 'b'
         apps = (NEW_APP, nearby)
         self.invoke('--job', self.job('02', 2, apps=apps))

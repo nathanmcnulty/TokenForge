@@ -9,6 +9,11 @@
     <Description>Read-only search and lookup over local TokenForge published catalog snapshots.</Description>
   </PropertyGroup>
 
+  <!-- Reserve this timestamp for the unsigned local qualification package. -->
+  <PropertyGroup Condition="'$(PackageVersion)' == '0.0.0-local'">
+    <DeterministicTimestamp>946684800</DeterministicTimestamp>
+  </PropertyGroup>
+
   <!-- Local packs can build from a Git export without source-control metadata. -->
   <Target Name="SetCatalogSourceRootForExport" BeforeTargets="InitializeSourceRootMappedPaths">
     <ItemGroup Condition="'@(SourceRoot->WithMetadataValue('SourceControl', 'git'))' == ''">

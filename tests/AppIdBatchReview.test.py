@@ -172,6 +172,24 @@ class AppIdBatchReview(unittest.TestCase):
         empty = self.invoke('--report', later_run, '--public-fallback-limit', 3)
         self.assertEqual((empty['eligibleCount'], empty['appIds']), (0, []))
 
+    def test_public_fallback_rejects_incompatible_report_and_invalid_pins(self):
+        run = self.invoke('--job', self.job('02', 2, apps=(NEW_APP,)))['run']
+        report = self.invoke('--report', run)
+        for field, value, error in (
+                ('format', 'DifferentReport', 'version 1 AppId review report'),
+                ('schemaVersion', 2, 'version 1 AppId review report'),
+                ('snapshotSha256', None, 'snapshotSha256 pin'),
+                ('catalogCommit', 'main', 'catalogCommit pin')):
+            with self.subTest(field=field):
+                incompatible = dict(report, **{field: value})
+                with sqlite3.connect(self.state) as connection:
+                    connection.execute('UPDATE review_runs SET report = ? WHERE sequence = ?',
+                                       (json.dumps(incompatible), run))
+                before = self.state.read_bytes()
+                self.assertIn(error, self.invoke(
+                    '--report', run, '--public-fallback-limit', 1, exit_code=2))
+                self.assertEqual(self.state.read_bytes(), before)
+
     def pending_new_case(self):
         self.invoke('--job', self.first)
         self.assertEqual(self.invoke('--queue')['attention'], [])

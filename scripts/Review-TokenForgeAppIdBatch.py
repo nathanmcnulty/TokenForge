@@ -551,6 +551,13 @@ def read_queue(connection, report):
 
 
 def public_fallback_batch(report, run, limit):
+    if (report.get('format') != 'TokenForgeAppIdReviewReport'
+            or type(report.get('schemaVersion')) is not int or report['schemaVersion'] != 1):
+        raise ValueError('Public fallback selection requires a version 1 AppId review report')
+    for field, pattern in (('snapshotSha256', r'[0-9a-f]{64}'), ('catalogCommit', r'[0-9a-f]{40}')):
+        value = report.get(field)
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            raise ValueError(f'Public fallback selection requires a valid report {field} pin')
     if report['issue'] != 151:
         raise ValueError('Public fallback selection requires an issue #151 review run')
     eligible = [

@@ -1,5 +1,22 @@
 # Linux x64 installed catalog qualification
 
+## Pack the local unsigned Catalog NuGet package
+
+From the repository root, use the SDK pinned by `global.json` and a NuGet
+configuration that points only to your prepared local feed.
+
+```bash
+dotnet pack native/TokenForge.Catalog/TokenForge.Catalog.csproj -c Release \
+  --output "$artifact_dir" --configfile "$local_nuget_config" \
+  -p:RestoreLockedMode=true -p:NuGetAudit=false -p:PackageVersion=0.0.0-local
+```
+
+The explicit `0.0.0-local` package version selects a fixed ZIP timestamp
+(2000-01-01 UTC) at pack time. Identical pack inputs, including the DLL and
+NuGet metadata, produce the same unsigned archive with the pinned SDK. To
+reproduce a pack, keep the source context fixed. A Git checkout can contribute
+a repository commit to the nuspec that a Git export omits.
+
 ## 2026-12-01 qualification at `c0d761a3dbfe3fc3a24e6102f897f6a1bbdb51ec`
 
 The installed harness passed caller-labelled and trusted queries and tampered-snapshot refusal across the native CLI, stdio MCP, PowerShell ZIP, installed Python wheel and local-feed NuGet consumer. The harness installed the wheel with the index disabled, restored the consumer into an empty package cache and verified that query processes left their working directory empty. It checked seven searches and four lookups per successful mode, MCP tool discovery and pagination, and refusal with no result after a snapshot hash mismatch.

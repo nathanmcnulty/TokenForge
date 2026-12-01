@@ -90,6 +90,9 @@ class PackageBoundary(unittest.TestCase):
                 repack.write_archive(one, {'tokenforge': b'binary', 'src/file': b'source'}, zipped)
                 repack.write_archive(two, {'src/file': b'source', 'tokenforge': b'binary'}, zipped)
                 self.assertEqual(one.read_bytes(), two.read_bytes())
+                if not zipped:
+                    with tarfile.open(one, 'r:gz') as archive:
+                        self.assertEqual(archive.getmember('tokenforge').mode, 0o700)
                 with self.assertRaises(FileExistsError):
                     repack.write_archive(one, {}, zipped)
 

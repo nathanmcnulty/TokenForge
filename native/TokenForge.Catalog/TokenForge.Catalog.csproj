@@ -5,6 +5,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RuntimeIdentifiers />
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <DeterministicSourcePaths>true</DeterministicSourcePaths>
     <Description>Read-only search and lookup over local TokenForge published catalog snapshots.</Description>
   </PropertyGroup>
+
+  <!-- Local packs can build from a Git export without source-control metadata. -->
+  <Target Name="SetCatalogSourceRootForExport" BeforeTargets="InitializeSourceRootMappedPaths">
+    <ItemGroup Condition="'@(SourceRoot->WithMetadataValue('SourceControl', 'git'))' == ''">
+      <SourceRoot Include="$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '../..'))" />
+    </ItemGroup>
+  </Target>
 </Project>

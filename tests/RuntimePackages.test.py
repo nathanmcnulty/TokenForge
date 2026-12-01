@@ -4,6 +4,7 @@ import importlib.util
 import io
 from pathlib import Path
 import stat
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -95,6 +96,58 @@ class PackageBoundary(unittest.TestCase):
                         self.assertEqual(archive.getmember('tokenforge').mode, 0o700)
                 with self.assertRaises(FileExistsError):
                     repack.write_archive(one, {}, zipped)
+
+    def test_failed_output_can_be_retried(self):
+        revision = 'fixture-revision'
+        driver = Path(repack.__file__).read_bytes()
+        payload = {'src/file': b'synthetic payload'}
+        for failed_name in ('TokenForge-module.zip', 'qualification-packages.json'):
+            with self.subTest(failed_name=failed_name), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / 'output'
+                argv = [
+                    repack.__file__, '--linux-archive', 'linux-fixture',
+                    '--module-archive', 'module-fixture', '--source-revision', revision,
+                    '--output-directory', str(output),
+                ]
+                write_archive = repack.write_archive
+                write_text = Path.write_text
+
+                def fail_after_write(path):
+                    if path.name == failed_name:
+                        self.assertTrue((output / 'TokenForge-linux-x64.tar.gz').is_file())
+                        path.write_bytes(b'partial output')
+                        raise OSError('injected write failure')
+
+                def write_archive_or_fail(path, files, zipped):
+                    fail_after_write(path)
+                    return write_archive(path, files, zipped)
+
+                def write_text_or_fail(path, *args, **kwargs):
+                    fail_after_write(path)
+                    return write_text(path, *args, **kwargs)
+
+                with (patch.object(sys, 'argv', argv),
+                      patch.object(repack, 'git', return_value=revision.encode()),
+                      patch.object(repack, 'blob', return_value=driver),
+                      patch.object(repack, 'read_archive', return_value={}),
+                      patch.object(repack, 'prepare', return_value=payload),
+                      patch.object(repack.os, 'umask'),
+                      patch('builtins.print')):
+                    with (patch.object(repack, 'write_archive', side_effect=write_archive_or_fail),
+                          patch.object(Path, 'write_text', write_text_or_fail),
+                          self.assertRaisesRegex(OSError, 'injected write failure')):
+                        repack.main()
+
+                    self.assertFalse(output.exists())
+                    repack.main()
+                    completed = {path.name: path.read_bytes() for path in output.iterdir()}
+                    self.assertEqual(set(completed), {
+                        'TokenForge-linux-x64.tar.gz', 'TokenForge-module.zip',
+                        'qualification-packages.json',
+                    })
+                    with self.assertRaises(FileExistsError):
+                        repack.main()
+                    self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, completed)
 
 
 if __name__ == '__main__':

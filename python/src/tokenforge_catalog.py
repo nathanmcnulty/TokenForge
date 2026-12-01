@@ -10,6 +10,19 @@ class CatalogResultError(ValueError):
     """The native executable returned an invalid or unsupported result."""
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON property")
+        result[key] = value
+    return result
+
+
+def _reject_nonstandard_number(_):
+    raise ValueError("Invalid JSON number")
+
+
 class PublishedCatalog:
     """Query a local snapshot using a trusted executable and optional independently trusted manifest."""
 
@@ -56,7 +69,11 @@ class PublishedCatalog:
             command.append("--include-non-verified")
         output = subprocess.run(command, capture_output=True, check=True, timeout=30).stdout
         try:
-            result = json.loads(output.decode("utf-8"))
+            result = json.loads(
+                output.decode("utf-8"),
+                object_pairs_hook=_unique_object,
+                parse_constant=_reject_nonstandard_number,
+            )
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise CatalogResultError("Invalid catalog result JSON") from exc
         if not isinstance(result, dict):

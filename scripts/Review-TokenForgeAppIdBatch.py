@@ -533,6 +533,27 @@ def read_queue(connection, report):
     return {'issue': report['issue'], 'catalogCommit': report['catalogCommit'], 'attention': items}
 
 
+def public_fallback_batch(report, run, limit):
+    if report['issue'] != 151:
+        raise ValueError('Public fallback selection requires an issue #151 review run')
+    eligible = [
+        app_id for app_id, case in sorted(report['cases'].items())
+        if case['source'] == 'provisioning'
+        and case['catalogDisposition'] is None and not case['reviewedEvidenceIds']
+    ]
+    return {
+        'format': 'TokenForgePublicFallbackBatch',
+        'schemaVersion': 1,
+        'issue': report['issue'],
+        'run': run,
+        'snapshotSha256': report['snapshotSha256'],
+        'catalogCommit': report['catalogCommit'],
+        'limit': limit,
+        'eligibleCount': len(eligible),
+        'appIds': eligible[:limit],
+    }
+
+
 def acknowledge(connection, app, fingerprint):
     with connection:
         connection.execute('BEGIN IMMEDIATE')
@@ -556,7 +577,12 @@ def main():
     operation.add_argument('--report', nargs='?', type=int, const=0, metavar='RUN', help='Print the latest or numbered report')
     operation.add_argument('--queue', action='store_true', help='Print current unacknowledged decisions')
     operation.add_argument('--ack', nargs=2, metavar=('APP_ID', 'FINGERPRINT'), help='Acknowledge one current decision')
+    parser.add_argument('--public-fallback-limit', type=int, metavar='N',
+                        help='With --report RUN, print up to N unreviewed issue #151 AppIds for local public review')
     args = parser.parse_args()
+    if args.public_fallback_limit is not None and (
+            args.public_fallback_limit <= 0 or args.report is None or args.report <= 0):
+        parser.error('--public-fallback-limit requires a positive limit and an explicit positive --report RUN')
     try:
         if args.job or args.inbox:
             if args.inbox and not args.inbox.is_dir():
@@ -582,6 +608,8 @@ def main():
                     raise ValueError('Review report is unavailable')
                 if args.queue:
                     result = read_queue(connection, result)
+                elif args.public_fallback_limit is not None:
+                    result = public_fallback_batch(result, args.report, args.public_fallback_limit)
         print(json_text(result))
     except (ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired, sqlite3.Error) as error:
         print(f'Review failed: {error}', file=sys.stderr)

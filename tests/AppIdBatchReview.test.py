@@ -74,9 +74,11 @@ class AppIdBatchReview(unittest.TestCase):
         self.git('commit', '--quiet', '-m', 'Synthetic catalog')
         return self.git('rev-parse', 'HEAD')
 
-    def job(self, name, day, *, apps=(A, B, C), records=None, catalog=None, audience='multi-tenant and personal'):
+    def job(self, name, day, *, apps=(A, B, C), records=None, catalog=None,
+            audience='multi-tenant and personal', sources=None):
+        sources = sources or {}
         body = '\n'.join(['<!-- tokenforge-signin-review:v3 -->', *(
-            f'- `{app}` | provisioning | {audience} | verified publisher' for app in apps)])
+            f"- `{app}` | {sources.get(app, 'provisioning')} | {audience} | verified publisher" for app in apps)])
         snapshot = write_json(self.path / f'{name}-issue.json', {'issue': {
             'number': 151, 'html_url': 'https://github.com/nathanmcnulty/TokenForge/issues/151',
             'body': body, 'updated_at': f'2026-11-{day:02d}T01:00:00Z',
@@ -136,6 +138,39 @@ class AppIdBatchReview(unittest.TestCase):
         self.assertEqual(self.invoke('--job', job)['status'], 'unchanged')
         self.invoke('--job', self.job('03', 3, apps=(NEW_APP, C, B)))
         self.assertEqual(self.invoke('--queue')['attention'], [])
+
+    def test_numbered_report_selects_repeatable_public_fallback_batch(self):
+        reviewed = '00000000-0000-4000-8000-000000000040'
+        nearby = '00000000-0000-4000-8000-000000000041'
+        sign_in = '00000000-0000-4000-8000-000000000001'
+        combined = '00000000-0000-4000-8000-000000000002'
+        sources = {sign_in: 'sign-in', combined: 'sign-in and provisioning'}
+        receipt = dict(self.record('Inconclusive', 'CreationRefusal'), appId=reviewed)
+        apps = (nearby, C, reviewed, B, NEW_APP, A, sign_in, combined)
+        job = self.job('02', 2, apps=apps, records=[receipt], sources=sources)
+        run = self.invoke('--job', job)['run']
+        pin = json.loads(job.read_text())['snapshot']['sha256']
+        before = self.state.read_bytes()
+        self.assertEqual(self.invoke('--report', run, '--public-fallback-limit', 1), {
+            'format': 'TokenForgePublicFallbackBatch', 'schemaVersion': 1, 'issue': 151,
+            'run': run, 'snapshotSha256': pin, 'catalogCommit': self.base,
+            'limit': 1, 'eligibleCount': 2, 'appIds': [NEW_APP],
+        })
+        request = ('--report', run, '--public-fallback-limit', 3)
+        batch = self.invoke(*request)
+        self.assertEqual(batch['appIds'], [NEW_APP, nearby])
+        self.invoke('--report', '--public-fallback-limit', 1, exit_code=2)
+        self.invoke('--report', run, '--public-fallback-limit', 0, exit_code=2)
+        self.assertEqual(self.state.read_bytes(), before)
+
+        later = self.job('03', 3, apps=reversed(apps), sources=sources, records=[
+            dict(self.record('ManagedIdentity', 'ServicePrincipalType'), appId=NEW_APP),
+            dict(self.record('NonMicrosoftOwner', 'ServicePrincipalOwner'), appId=nearby),
+        ])
+        later_run = self.invoke('--job', later)['run']
+        self.assertEqual(self.invoke(*request), batch)
+        empty = self.invoke('--report', later_run, '--public-fallback-limit', 3)
+        self.assertEqual((empty['eligibleCount'], empty['appIds']), (0, []))
 
     def pending_new_case(self):
         self.invoke('--job', self.first)

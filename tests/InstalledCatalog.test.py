@@ -186,7 +186,14 @@ def main():
             parser.error(f"--{name.replace('_', '-')}: missing package input: {path}")
         setattr(args, name, path)
         artifacts[name] = {"file": path.name, "sha256": digest(path)}
-    print(json.dumps({"artifactSourceRevision": args.source_revision, "artifacts": artifacts}), flush=True)
+    print(json.dumps({
+        "artifactSourceRevision": args.source_revision,
+        "artifacts": artifacts,
+        "invocation": {
+            "nugetVersion": args.nuget_version,
+            "pythonIsolated": bool(sys.flags.isolated),
+        },
+    }), flush=True)
 
     def log_process(event, values):
         if event == "subprocess.Popen":

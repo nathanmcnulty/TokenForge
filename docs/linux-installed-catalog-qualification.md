@@ -41,6 +41,22 @@ The harness exited 0. The exact build invocation, harness subprocesses and packa
 
 The earlier Python-only qualification at `6c8f753` passed two result-parser tests each against the source, the direct wheel and the wheel rebuilt offline from the sdist. The rebuilt wheel matched the direct wheel by SHA-256. This run rechecked all three retained artifact hashes and reused those results. Coverage is synthetic and offline on Linux x64.
 
+### Independent Linux x64 reproduction of #235
+
+A fresh Git export of the pinned commit matched the retained source tar byte for byte. The SDK archive matched the SHA-512 above and was freshly extracted. The ten feed archive SHA-256s matched the retained manifest; the eight NuGet content hashes separately matched the source locks, and the two runtime pack SHA-256s matched the [M4 pins](m4-linux-x64-reproduction.md). The SDK selected both packs at 10.0.12. The standard builders ran once in a network-isolated namespace on Debian 13.8 x64 with fresh build and restore directories, Linux-only lock projections, and locked restore. The standalone NuGet pack used the original RID-neutral lock.
+
+| Artifact | Independent SHA-256 | Comparison with #235 |
+| --- | --- | --- |
+| `TokenForge-linux-x64.tar.gz` | `6f4afd8195aeff9e102f3f290438a69d005661c0f8f3ad138213da5ea06198f8` | All 176 file digests and all 187 entries' paths, order, types and modes matched. Substituting 13 tar mtimes and their header checksums and recompressing with `gzip -n` reproduced the retained archive exactly. |
+| `tokenforge` | `230054c73d3bb6888381bbb6658a2716bd7435c732db06aa34869841cc035e83` | Byte-identical. |
+| `TokenForge-0.48.0.zip` | `620875c5bd940bc1223599c27c81b982a2b7fe0270ff0494b3dc57c0edcced80` | All 279 entries matched by name, order and uncompressed bytes. Substituting the DOS timestamps for the module `lib/` directory and the credentials DLL in the local and central headers reproduced the retained ZIP exactly. |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `958e25ef570c5dd7e25be962dda88b7e35ed525341fe36f43dbe457b8a84278e` | Same five members and order, with fresh ZIP timestamps. The four packaging metadata members matched byte for byte; the DLL did not. |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `be91586194a46d33a8bf26aa811fb15e00e8e3823971e812825b125df74378db` | Reused, not rebuilt. The `python/` tree was unchanged, and the retained direct and offline sdist-built wheels matched byte for byte. The retained sdist also matched its recorded hash. |
+
+The NuGet DLL SHA-256 changed from `5115b63affa582053081d220a939f56ae723b313b2bfae4326603e34e2eec571` to `ad59e6e7d349253323c34377248dab1fb6b335cdaa9a277a7884451a1ed8b48f`. The pack embeds an absolute PDB path; both DLLs pointed to their respective build roots, and their CodeView IDs and checksums matched their respective PDBs. The four PDB document paths differed by build-root prefix but had identical source checksums. IL, static field data and native resources matched, and managed metadata matched after excluding the module ID and the relocated static field address. This is evidence of build-path-dependent debug metadata and PE layout, not byte-identical NuGet output.
+
+The installed harness above ran once against the three rebuilt packages and the verified retained wheel. It exited 0 for caller-labelled queries, trusted queries and tampered-snapshot refusal on all five interfaces. This covers synthetic offline behavior with the retained toolchain and feed, not independent toolchain provisioning, other platforms, publication or live behavior.
+
 ## Historical receipt at `6c3ddf1169003f68012654e3f0641cdd72e4657b`
 
 This local receipt covers #217 and the installed catalog behavior from #212, #213, #214 and #216. All four artifacts came from `6c3ddf1169003f68012654e3f0641cdd72e4657b`, the verified main revision that includes trusted manifest support. The verification checkout is the #217 commit containing this receipt and its test harness. The module ZIP was built before this receipt existed. The following hashes identify the artifacts actually exercised.

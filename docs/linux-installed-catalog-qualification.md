@@ -33,15 +33,14 @@ computed content hashes from the eight reacquired archives and matched
 them against the `net10.0` and `net10.0/linux-x64` locks. Both official
 10.0.12 Linux x64 runtime-pack archives matched the
 [M4 SHA-256 pins](m4-linux-x64-reproduction.md#build-and-comparison-commands).
-The serial build used a local-only NuGet feed and temporary Linux x64 lock
+The build used a local-only NuGet feed and temporary Linux x64 lock
 projections. The standalone pack used its original RID-neutral lock and
 the unsigned `0.0.0-local` version.
 
 The Python wheel was built from the pinned source using Debian's
 venv-seeded pip 25.1.1 with both build isolation and the index disabled.
-The build environment installed these official PyPI wheels with
-`--require-hashes`. The setuptools backend requested no additional
-build requirements. PyPI records wheel 0.46.1 as yanked for CI failures
+The build environment used the versions in the retained hash-pinned
+requirements file. The three saved official PyPI wheels matched its hashes. PyPI records wheel 0.46.1 as yanked for CI failures
 with older setuptools pins. The explicitly pinned pair built successfully.
 
 | Build tool | PyPI wheel SHA-256 |
@@ -62,14 +61,15 @@ with older setuptools pins. The explicitly pinned pair built successfully.
 | `tokenforge_catalog.py` in the wheel | `db63541c721f55cb14c16e18a5c7dffa59e01c9caaad74dab157f115b62861ee` |
 
 All four archive hashes differ from the earlier qualification. The wheel's
-Python module and 208 tracked copies in the module ZIP matched their pinned
-Git blobs byte for byte. The two packaged credentials DLLs matched each
+Python module and 208 tracked docs, module and manifest files checked by the payload
+script matched their pinned Git blobs byte for byte. The two packaged credentials DLLs matched each
 other, and the NuGet catalog DLL matched the standalone build output.
 All five NuGet entries had the expected 2000-01-01 timestamp.
 
-The serial build and a single `python3 -I tests/InstalledCatalog.test.py`
-run used a network-isolated namespace and fresh build, restore and test
-directories on Debian 13.8 x64. The harness exited 0 for caller-labelled
+The build and a single `python3 -I tests/InstalledCatalog.test.py` run
+used fresh directories on Debian 13.8 x64. The saved environment values
+are consistent with the retained `unshare -Urn` wrapper. The logs do not
+record its invocation. The harness exited 0 for caller-labelled
 queries, trusted queries and tampered-snapshot refusal across the native
 CLI, stdio MCP, PowerShell ZIP, installed Python wheel and local-feed
 NuGet consumer. It observed TokenForge 0.48.0, PowerShell 7.6.6, Python
@@ -78,7 +78,7 @@ the four hashed candidates.
 
 The tested ZIP contains the documentation from the pinned source revision.
 The receipt was added after the build and harness run. Source, inputs,
-artifacts, commands, payload manifests and logs are retained in a private
+artifacts, payload manifests and logs are retained in a private
 local directory outside the managed worktree.
 
 ## 2026-12-01 qualification at `c0d761a3dbfe3fc3a24e6102f897f6a1bbdb51ec`

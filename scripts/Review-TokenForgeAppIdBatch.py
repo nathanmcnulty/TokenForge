@@ -538,7 +538,8 @@ def public_fallback_batch(report, run, limit):
         raise ValueError('Public fallback selection requires an issue #151 review run')
     eligible = [
         app_id for app_id, case in sorted(report['cases'].items())
-        if case['catalogDisposition'] is None and not case['reviewedEvidenceIds']
+        if case['source'] == 'provisioning'
+        and case['catalogDisposition'] is None and not case['reviewedEvidenceIds']
     ]
     return {
         'format': 'TokenForgePublicFallbackBatch',

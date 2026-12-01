@@ -85,11 +85,13 @@ python3 -B scripts/Review-TokenForgeAppIdBatch.py \
 ```
 
 The JSON includes the snapshot SHA-256, catalog commit, run number, limit, total
-eligible count, and the selected AppIds in ascending exact-ID order. Selection
-skips both catalog partitions and any AppId with an accepted exact review
-receipt, including inconclusive or superseded receipts. Issue hints, public
-claims, and queue acknowledgments do not affect selection. Nearby AppIds remain
-independent. An empty batch means the pinned run has no eligible IDs.
+eligible count, and the selected AppIds in ascending exact-ID order. Only rows
+with source exactly `provisioning` qualify. Selection skips `sign-in` and
+`sign-in and provisioning` rows, both catalog partitions, and any AppId with an
+accepted exact review receipt, including inconclusive or superseded receipts.
+Issue hints, public claims, and queue acknowledgments do not affect selection.
+Nearby AppIds remain independent. An empty batch means the pinned run has no
+eligible IDs.
 
 The command reads accepted local state and prints the batch to stdout. Reusing
 the same run and limit reproduces the same selection even after later imports.

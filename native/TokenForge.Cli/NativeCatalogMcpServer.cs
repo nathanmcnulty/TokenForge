@@ -231,15 +231,14 @@ internal static class NativeCatalogMcpServer
             args.ResourceId == null ? null : ParseId(args.ResourceId, "resourceId"),
             args.Scopes,
             args.TenancyEvidence == null ? null : NativePublishedCatalogCommand.ParseTenancy(args.TenancyEvidence),
-            args.IncludeNonVerified));
-        var applications = result.Applications.Skip(args.Offset).Take(args.PageSize).ToArray();
-        int? nextOffset = args.Offset < result.Count - applications.Length
-            ? args.Offset + applications.Length : null;
+            args.IncludeNonVerified), args.Offset, args.PageSize);
+        int? nextOffset = args.Offset < result.Count - result.Applications.Count
+            ? args.Offset + result.Applications.Count : null;
         return new
         {
             result.SchemaVersion, result.CatalogRevision, result.Count,
             Offset = args.Offset, PageSize = args.PageSize, NextOffset = nextOffset,
-            Applications = applications
+            result.Applications
         };
     }
 

@@ -3,6 +3,37 @@ BeforeAll {
  Import-Module "$PSScriptRoot/../src/TokenForge/TokenForge.psd1" -Force
  $native=$env:TOKENFORGE_TEST_NATIVE
 }
+Describe 'Native evidence checkpoint' -Skip:(-not $nativeAvailable) {
+ It 'rejects a missing database without creating it or its parent' {
+  $root=$TestDrive -replace '^/var/','/private/var/'
+  $parent=Join-Path $root ([guid]::NewGuid().ToString())
+  $path=Join-Path $parent scopes.sqlite
+  $PSNativeCommandUseErrorActionPreference=$false
+  $errorJson=& $native evidence checkpoint --database $path --plan ('a'*64) --client '11111111-1111-1111-1111-111111111111' --outcome Succeeded 2>&1
+  $LASTEXITCODE|Should -Be 1
+  ($errorJson.ToString()|ConvertFrom-Json).Code|Should -Be 'OperationFailed'
+  Test-Path -LiteralPath $path|Should -BeFalse
+  Test-Path -LiteralPath $parent|Should -BeFalse
+ }
+ It 'records completion for a client in an existing plan' {
+  $root=$TestDrive -replace '^/var/','/private/var/'
+  $path=Join-Path (Join-Path $root ([guid]::NewGuid().ToString())) scopes.sqlite
+  $inputPath=Join-Path $root clients.json
+  $client='11111111-1111-1111-1111-111111111111'
+  Set-Content -LiteralPath $inputPath -Value ('["'+$client+'"]')
+  $plan=(& $native evidence plan --database $path --input $inputPath --batch-size 1|ConvertFrom-Json).PlanId
+  $LASTEXITCODE|Should -Be 0
+  $pending=& $native evidence pending --database $path --plan $plan
+  $LASTEXITCODE|Should -Be 0
+  ($pending|ConvertFrom-Json).ClientId|Should -Be $client
+  $result=& $native evidence checkpoint --database $path --plan $plan --client $client --outcome Succeeded
+  $LASTEXITCODE|Should -Be 0
+  ($result|ConvertFrom-Json).Saved|Should -BeTrue
+  $pending=& $native evidence pending --database $path --plan $plan
+  $LASTEXITCODE|Should -Be 0
+  $pending|Should -Be '[]'
+ }
+}
 Describe 'Primary SQLite scope and registration history' -Skip:(-not $nativeAvailable) {
  BeforeEach {
   $root=Join-Path ($TestDrive -replace '^/var/','/private/var/') ([guid]::NewGuid().ToString())

@@ -11,18 +11,21 @@ Obtain the archive and independently trusted expected source/archive/payload has
 For an already available Linux x64 archive, verify its expected digest and extract into a new versioned directory. Substitute the reviewed paths and expected hash:
 
 ```sh
-archive=/absolute/reviewed/TokenForge-VERSION-linux-x64.tar.gz
-expected_archive_sha256=TRUSTED_EXPECTED_SHA256
-printf '%s  %s\n' "$expected_archive_sha256" "$archive" | sha256sum --check --status
-package="$HOME/.local/opt/tokenforge/VERSION-linux-x64"
-# Choose a new destination; do not overlay an existing installation.
-mkdir -p "$(dirname "$package")"
-mkdir "$package"
-tar -xzf "$archive" -C "$package"
-"$package/tokenforge" --version
+(
+    set -eu
+    archive=/absolute/reviewed/TokenForge-VERSION-linux-x64.tar.gz
+    expected_archive_sha256=TRUSTED_EXPECTED_SHA256
+    printf '%s  %s\n' "$expected_archive_sha256" "$archive" | sha256sum --check --status
+    package="$HOME/.local/opt/tokenforge/VERSION-linux-x64"
+    # Choose a new destination; do not overlay an existing installation.
+    mkdir -p "$(dirname "$package")"
+    mkdir "$package"
+    tar -xzf "$archive" -C "$package"
+    "$package/tokenforge" --version
+)
 ```
 
-Stop if verification or extraction fails. Compare the extracted package membership and dependency hashes against the trusted receipt. Keep the complete directory together, including adjacent runtime libraries, `src/TokenForge/lib/net10.0/TokenForge.Credentials.dll`, `scripts/`, examples and guides. Native commands are self-contained; the packaged PowerShell adapters require existing PowerShell 7.6+. Ordinary use requires neither a .NET SDK nor Pester. Developer validation uses its separately pinned toolchain and test version.
+The install block stops on the first failure. Choose a fresh destination if a failed extraction left a partial directory. Compare the extracted package membership and dependency hashes against the trusted receipt. Keep the complete directory together, including adjacent runtime libraries, `src/TokenForge/lib/net10.0/TokenForge.Credentials.dll`, `scripts/`, examples and guides. Native commands are self-contained; the packaged PowerShell adapters require existing PowerShell 7.6+. Ordinary use requires neither a .NET SDK nor Pester. Developer validation uses its separately pinned toolchain and test version.
 
 In a fresh PowerShell process, import the extracted module:
 

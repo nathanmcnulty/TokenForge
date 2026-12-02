@@ -20,7 +20,7 @@ internal static class NativeCatalogMcpServer
         {"tools":[
           {
             "name":"search_applications",
-            "description":"Search the local published catalog in ascending AppId order. Reuse the filters with the returned NextOffset for the next page.",
+            "description":"Find candidates by name, grant or tenancy. Filters combine. Ascending AppId order. If NextOffset is non-null, reuse the query with that offset.",
             "annotations":{"readOnlyHint":true,"openWorldHint":false},
             "inputSchema":{
               "type":"object","additionalProperties":false,
@@ -28,18 +28,18 @@ internal static class NativeCatalogMcpServer
                 "appId":{"type":"string","format":"uuid"},
                 "name":{"type":"string","pattern":"\\S","maxLength":4096,"description":"Case-insensitive application name substring."},
                 "resourceId":{"type":"string","format":"uuid"},
-                "scopes":{"type":"array","items":{"type":"string","pattern":"\\S","maxLength":4096},"description":"Every scope must match the same resource grant row. Scope names are case-sensitive."},
+                "scopes":{"type":"array","items":{"type":"string","pattern":"\\S","maxLength":4096},"description":"All case-sensitive scopes must match one grant row on the matching claim, for resourceId when set."},
                 "tenancyEvidence":{"enum":["owner-outside-target-tenant","owner-not-outside-target-tenant","unknown"]},
                 "includeNonVerified":{"type":"boolean","default":false},
                 "pageSize":{"type":"integer","minimum":1,"maximum":100,"default":25},
                 "offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0},
-                "projection":{"enum":["full","compact"],"default":"full","description":"Compact discovery returns matched names and verification fields in place of MatchingEvidence. Use get_application with the selected AppId and the same includeNonVerified setting for full application evidence. Use full search when you need evidence specific to the filters."}
+                "projection":{"enum":["full","compact"],"default":"full","description":"Use compact for candidate IDs, matched names and verification. Use full for filter-matched evidence or get_application for exact AppId details with the same includeNonVerified."}
               }
             }
           },
           {
             "name":"get_application",
-            "description":"Look up an exact AppId. Returns zero or one application, with verified results by default.",
+            "description":"Get full evidence by exact AppId (zero or one match). Both tools default to verified only. Set includeNonVerified for both partitions.",
             "annotations":{"readOnlyHint":true,"openWorldHint":false},
             "inputSchema":{
               "type":"object","additionalProperties":false,"required":["appId"],

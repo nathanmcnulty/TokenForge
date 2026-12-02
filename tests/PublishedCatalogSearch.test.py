@@ -1,4 +1,5 @@
 """A1 acceptance against the pinned Git blobs and an isolated synthetic snapshot."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -196,6 +197,46 @@ def check_synthetic(executable):
     print("Synthetic CLI catalog contract passed")
 
 
+def check_input_errors(executable):
+    with tempfile.TemporaryDirectory(prefix="synthetic-private-path-") as directory:
+        snapshot = Path(directory) / "snapshot"
+        snapshot.mkdir()
+        fixture(snapshot)
+        manifest = Path(directory) / "trusted.json"
+        manifest.write_text(json.dumps({
+            "SchemaVersion": 1,
+            "CatalogRevision": SYNTHETIC_REVISION,
+            "Files": {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in FILES},
+        }), encoding="utf-8")
+        invalid_snapshot = Path(directory) / "invalid-snapshot"
+        invalid_snapshot.mkdir()
+        fixture(invalid_snapshot)
+        (invalid_snapshot / "applications.json").write_text('{"synthetic-private-content":', encoding="utf-8")
+        wrong_revision = "a" * 40
+        missing = ("Put all three published catalog files in the directory passed to --snapshot "
+                   "and ensure any file passed to --trusted-manifest exists.")
+        invalid = ("Use readable, valid published catalog files in --snapshot. If using --trusted-manifest, "
+                   "use the trusted manifest for those files and pass its catalog revision to --revision.")
+
+        for operation in ("search", "get"):
+            options = ["--id", APP] if operation == "get" else []
+            for path, revision, extra, message in (
+                (snapshot / "absent", SYNTHETIC_REVISION, [], missing),
+                (snapshot, SYNTHETIC_REVISION, ["--trusted-manifest", str(manifest) + ".absent"], missing),
+                (invalid_snapshot, SYNTHETIC_REVISION, [], invalid),
+                (snapshot, wrong_revision, ["--trusted-manifest", str(manifest)], invalid),
+            ):
+                result = run_bounded(f"catalog {operation} input error", [
+                    *executable, "catalog", operation, "--snapshot", str(path), "--revision", revision,
+                    *options, *extra,
+                ], capture_output=True, text=True)
+                assert (result.returncode, result.stdout) == (1, ""), result
+                assert json.loads(result.stderr) == {
+                    "SchemaVersion": 1, "Succeeded": False, "Code": "OperationFailed", "Message": message,
+                }
+    print("CLI catalog input recovery diagnostics passed")
+
+
 def check_help(snapshot):
     def invoke(*args, input=None):
         return run_bounded(
@@ -238,7 +279,6 @@ def check_help(snapshot):
         (("mcp", *missing_snapshot, "--revision", private.ljust(40, "0")), invalid_revision),
         (("mcp", *options, "--authorized-client-id", private), "requires a non-empty GUID"),
         (("mcp", *options, "--" + private), "MCP accepts"),
-        (("search", *options), "Operation failed; details suppressed"),
     ]:
         result = invoke("catalog", *args)
         assert result.returncode == 1 and not result.stdout
@@ -364,6 +404,7 @@ if __name__ == "__main__":
     if not executable:
         raise SystemExit("Usage: python3 tests/PublishedCatalogSearch.test.py [--synthetic-only] <tokenforge command...>")
     check_synthetic(executable)
+    check_input_errors(executable)
     if not synthetic_only:
         with tempfile.TemporaryDirectory() as directory:
             check_help(Path(directory))

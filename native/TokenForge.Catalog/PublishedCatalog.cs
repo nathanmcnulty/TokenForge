@@ -167,8 +167,18 @@ public sealed class PublishedCatalog
     {
         if (Guid.ParseExact(application.GetProperty("AppId").GetString()!, "D") != id)
             throw new InvalidDataException("Catalog AppId mismatch.");
-        entries.Add(id.ToString("D"), new Entry(id, verified, application.GetProperty("Records").Clone(),
-            evidence?.Clone(), disposition, reason));
+        if (!application.TryGetProperty("Records", out var records) || records.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Catalog application Records must be an object.");
+
+        foreach (var record in records.EnumerateObject())
+        {
+            if (record.Value.ValueKind != JsonValueKind.Object ||
+                !record.Value.TryGetProperty("Attributes", out var attributes) ||
+                attributes.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Catalog record Attributes must be an object.");
+        }
+
+        entries.Add(id.ToString("D"), new Entry(id, verified, records.Clone(), evidence?.Clone(), disposition, reason));
     }
 
     public PublishedCatalogResult GetApplication(Guid id, bool includeNonVerified = false) =>

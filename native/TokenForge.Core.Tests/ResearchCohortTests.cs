@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using TokenForge.Core;
@@ -19,6 +20,32 @@ internal static class ResearchCohortTests
    var legacy=store.Plan(new[]{one,two},1);Check(JsonDocument.Parse(store.Pending(legacy)).RootElement.GetArrayLength()==2);Reject(()=>store.ExportCohort(legacy));
    using var raw=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString());raw.Open();using var command=raw.CreateCommand();command.CommandText="UPDATE checkpoints SET outcome='private' WHERE plan=$plan;";command.Parameters.AddWithValue("$plan",id);command.ExecuteNonQuery();Reject(()=>store.Pending(id));
    command.CommandText="UPDATE plans SET payload='{}' WHERE id=$plan;";command.ExecuteNonQuery();Reject(()=>store.ExportCohort(id));
+
+   const int MaxCohortBytes = 8 * 1024 * 1024;
+   const int PairCount = 85000;
+   var compactResource = Guid.Parse(graph).ToString("N");
+   var guidTail = new byte[8];
+   document["Pairs"] = Enumerable.Range(1, PairCount)
+    .Select(i => new { ClientId = new Guid(i, 0, 0, guidTail).ToString("N"), ResourceId = compactResource })
+    .ToArray();
+   var compact = Json();
+   var compactBytes = Encoding.UTF8.GetByteCount(compact);
+   Check(compactBytes <= MaxCohortBytes);
+   // Each of the two GUIDs in every distinct pair gains four hyphens.
+   Check(compactBytes + PairCount * 8 > MaxCohortBytes);
+
+   command.CommandText = "SELECT COUNT(*) FROM plans;";
+   var plansBefore = (long)command.ExecuteScalar()!;
+   try
+   {
+    store.Cohort(compact, 1);
+    throw new Exception("Expected expanded cohort to exceed the payload bound.");
+   }
+   catch (InvalidOperationException ex) when (ex.Message == "Invalid cohort bounds.")
+   {
+    count++;
+   }
+   Check((long)command.ExecuteScalar()! == plansBefore);
   }finally{Directory.Delete(root,true);}return count;
  }
 }

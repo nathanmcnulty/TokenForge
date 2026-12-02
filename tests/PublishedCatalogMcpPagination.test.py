@@ -48,6 +48,13 @@ def check_discovery(client, fixture):
     full = client.result("search_applications", arguments)
     assert client.result("search_applications", dict(arguments, projection="full")) == full
     compact = check_compact(client, full, arguments, [["Synthetic App"], ["Synthetic App"]])
+    first = client.result("search_applications", dict(arguments, projection="compact", pageSize=1))
+    assert first["NextOffset"] == 1
+    second = client.result("search_applications", dict(
+        arguments, projection="compact", pageSize=1, offset=first["NextOffset"],
+    ))
+    assert second["NextOffset"] is None
+    assert first["Applications"] + second["Applications"] == compact["Applications"]
     selected, = (row for row in compact["Applications"]
                  if row["VerificationEvidence"]["OwnerOutsideTargetTenant"])
     get = {"appId": selected["AppId"]}
@@ -65,6 +72,7 @@ def check_discovery(client, fixture):
     check_compact(client, second, second_arguments, [[], []])
     assert second["NextOffset"] is None
     app, = (row for row in second["Applications"] if row["Partition"] == "NonVerified")
+    assert client.result("get_application", {"appId": app["AppId"]})["Applications"] == []
     result = client.result("get_application", {"appId": app["AppId"], "includeNonVerified": True})
     MCP["check_expected"](result, fixture["details"][2], fixture["revision"])
     empty_arguments = dict(arguments, offset=2147483647)
@@ -72,9 +80,14 @@ def check_discovery(client, fixture):
     check_compact(client, empty, empty_arguments, [])
 
     permission = fixture["searches"][5]
-    full = client.result("search_applications", permission["arguments"])
+    filters = dict(permission["arguments"], tenancyEvidence="owner-outside-target-tenant")
+    full = client.result("search_applications", filters)
     MCP["check_expected"](full, permission, fixture["revision"])
-    check_compact(client, full, permission["arguments"], [["Synthetic App"]])
+    check_compact(client, full, filters, [["Synthetic App"]])
+    for mismatch in ({"tenancyEvidence": "owner-not-outside-target-tenant"},
+                     {"resourceId": MCP["CATALOG"]["OTHER"]}):
+        empty = client.result("search_applications", {**filters, **mismatch, "projection": "compact"})
+        assert empty["Count"] == 0 and empty["Applications"] == []
 
 
 def check_projection(directory):

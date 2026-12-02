@@ -218,8 +218,10 @@ def assemble_output(output, revision, linux, module):
         try:
             shutil.rmtree(staging)
         except BaseException as cleanup_error:
-            error.add_note(f'Failed to remove staging directory {staging.name!r}: '
-                           f'{type(cleanup_error).__name__}: {str(cleanup_error)[:200]}')
+            add_note = getattr(error, 'add_note', None)
+            if add_note is not None:
+                add_note(f'Failed to remove staging directory {staging.name!r}: '
+                         f'{type(cleanup_error).__name__}: {str(cleanup_error)[:200]}')
         raise
     return summary, results
 

@@ -6,6 +6,23 @@ Describe 'Shared profile configuration validation through the module' {
   $null=New-TokenForgeProfile -Name lab -Tenant example.test -Root $root
   $path=Join-Path $root lab/profile.json
  }
+ It 'rejects oversized <Field> before saving and allows a corrected retry' -TestCases @(
+  @{Field='PasskeyPath'}
+  @{Field='XdrModulePath'}
+ ) {
+  param($Field)
+  $name='retry'
+  $retryPath=Join-Path $root "$name/profile.json"
+  $options=@{Name=$name;Tenant='example.test';Root=$root;PasskeyPath='passkey.json';XdrModulePath='module.psd1'}
+  $options[$Field]='a' * 4097
+  {New-TokenForgeProfile @options}|Should -Throw '*Profile configuration is invalid*'
+  Test-Path -LiteralPath $retryPath | Should -BeFalse
+
+  $options[$Field]='a' * 4096
+  $null=New-TokenForgeProfile @options
+  $read=Get-TokenForgeProfile -Name $name -Root $root
+  $read.$Field | Should -BeExactly $options[$Field]
+ }
  It 'rejects exact, escaped, and case-colliding duplicate configuration fields' {
   $json=Get-Content $path -Raw
   foreach($field in @('Name','Na\u006de','name')){

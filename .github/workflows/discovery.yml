@@ -17,7 +17,7 @@ on:
         description: 'Optional comma-separated published IDs for a new deep recipe'
         default: ''
       validation_only:
-        description: 'Isolated hosted proof: Deep mode, 1-4 explicit IDs, no catalog branch update'
+        description: 'Isolated hosted proof: Deep mode, 1-2 distinct explicit IDs, no catalog branch update'
         type: boolean
         default: false
       retry_exhausted:
@@ -87,7 +87,8 @@ jobs:
           if($env:APP_IDS){$options.AppId=@($env:APP_IDS.Split(',')|ForEach-Object {[guid]$_.Trim()})}
           $validation=$env:VALIDATION_ONLY -eq 'true'
           if($validation){
-            if($env:MODE -cne 'Deep' -or -not $options.AppId -or $options.AppId.Count -gt 4){throw 'Validation requires Deep mode and 1-4 explicit app IDs.'}
+            $options.AppId=@($options.AppId|Sort-Object -Unique)
+            if($env:MODE -cne 'Deep' -or -not $options.AppId -or $options.AppId.Count -gt 2){throw 'Validation requires Deep mode and 1-2 distinct explicit app IDs.'}
             $source="$env:RUNNER_TEMP/discovery-data"
             $data="$env:RUNNER_TEMP/validation-data"
             New-Item -ItemType Directory $data | Out-Null
@@ -101,7 +102,7 @@ jobs:
           if($validation){Remove-Item -LiteralPath $source -Recurse -Force;Move-Item -LiteralPath $data -Destination $source}
       - name: Validate publication when no token workers are needed
         id: no_worker_publish
-        if: steps.plan.outputs.has_work == 'False' && !inputs.validation_only
+        if: steps.plan.outputs.has_plan == 'True' && steps.plan.outputs.has_work == 'False' && !inputs.validation_only
         shell: pwsh
         env:
           MODE: ${{ steps.plan.outputs.mode }}
@@ -114,7 +115,7 @@ jobs:
           Assert-TfCiPublicData "$env:RUNNER_TEMP/discovery-data"
           Add-Content $env:GITHUB_OUTPUT 'ready=True'
       - name: Save validated data without a separate publisher job
-        if: steps.no_worker_publish.outputs.ready == 'True'
+        if: steps.plan.outputs.has_plan == 'True' && steps.no_worker_publish.outputs.ready == 'True'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validated-data
@@ -130,7 +131,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Upload public recipe
-        if: steps.idle.outputs.idle != 'True'
+        if: steps.plan.outputs.has_plan == 'True'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: weekly-plan
@@ -142,7 +143,7 @@ jobs:
           retention-days: 8
           if-no-files-found: error
       - name: Upload prepared public data
-        if: steps.plan.outputs.has_work == 'True'
+        if: steps.plan.outputs.has_plan == 'True' && steps.plan.outputs.has_work == 'True'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: prepared-data

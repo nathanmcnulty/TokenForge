@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+from itertools import product
 import os
 from pathlib import Path
 import signal
@@ -153,6 +154,39 @@ class PackageBoundary(unittest.TestCase):
                         repack.main()
                     self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, completed)
                     self.assertEqual(list(Path(tmp).iterdir()), [output])
+
+    def test_cleanup_failure_preserves_assembly_error(self):
+        class ErrorWithoutNotes(OSError):
+            @property
+            def add_note(self):
+                raise AttributeError('add_note')
+
+        for operation, error_type in product(('write_archive', 'promote_output'),
+                                             (OSError, ErrorWithoutNotes)):
+            with (self.subTest(operation=operation, error_type=error_type.__name__),
+                  tempfile.TemporaryDirectory() as tmp):
+                parent = Path(tmp)
+                output = parent / 'output'
+                original_error = error_type(f'injected {operation} failure')
+                cleanup_message = 'injected cleanup failure: ' + 'x' * 250
+                with (patch.object(repack, operation, side_effect=original_error),
+                      patch.object(repack.shutil, 'rmtree',
+                                   side_effect=PermissionError(cleanup_message)) as cleanup,
+                      self.assertRaises(OSError) as raised):
+                    repack.assemble_output(output, 'fixture', {}, {})
+
+                self.assertIs(raised.exception, original_error)
+                (staging,) = parent.iterdir()
+                self.assertTrue(staging.is_dir())
+                self.assertFalse(output.exists())
+                cleanup.assert_called_once_with(staging)
+                if error_type is OSError and hasattr(OSError, 'add_note'):
+                    self.assertEqual(raised.exception.__notes__, [
+                        f'Failed to remove staging directory {staging.name!r}: '
+                        f'PermissionError: {cleanup_message[:200]}',
+                    ])
+                else:
+                    self.assertFalse(hasattr(raised.exception, '__notes__'))
 
     def test_killed_before_promotion_can_retry(self):
         payload = {'src/file': b'synthetic payload'}

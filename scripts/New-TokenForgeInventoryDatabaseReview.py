@@ -60,6 +60,8 @@ def preserve_history(before, after):
             current = new['Records'].get(origin)
             if current is None or any(v not in current['PreviousVersions'] for v in previous['PreviousVersions']):
                 raise ValueError('Historical record/version removed.')
+            if previous['FirstSeenAt'] != current['FirstSeenAt']:
+                raise ValueError('Historical origin first-seen date changed.')
             if any(previous.get(k) != current.get(k) for k in ('Attributes', 'Sources', 'ContentSha256')):
                 prior_payload = {k: previous[k] for k in ('Attributes', 'Sources', 'ContentSha256', 'LastSeenAt')}
                 prior_payload['FirstSeenAt'] = previous['CurrentVersionFirstSeenAt']

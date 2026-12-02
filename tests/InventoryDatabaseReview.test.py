@@ -152,6 +152,12 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'first-seen'):
             self.public(candidate)
 
+    def test_retained_origin_first_seen_date_change_is_refused(self):
+        candidate = copy.deepcopy(self.baseline)
+        candidate['Applications'][APP]['Records']['Discovery///']['FirstSeenAt'] = '2026-10-31T00:00:00Z'
+        with self.assertRaisesRegex(ValueError, 'Historical origin first-seen date changed'):
+            self.public(candidate)
+
     def test_changed_payload_requires_exact_prior_version(self):
         candidate = copy.deepcopy(self.baseline)
         current = candidate['Applications'][APP]['Records']['Discovery///']

@@ -1,6 +1,7 @@
 BeforeAll {
  Import-Module "$PSScriptRoot/../src/TokenForge/TokenForge.psd1" -Force
  $cycleSource="$PSScriptRoot/../scripts/Invoke-TokenForgeDiscoveryRun.ps1"
+ $inventoryRunner="$PSScriptRoot/../scripts/Invoke-TokenForgeInventory.ps1"
  function Write-TfVmFixture($Path,$Value){$Value|ConvertTo-Json -Depth 30|Set-Content -LiteralPath $Path;if(-not $IsWindows){[IO.File]::SetUnixFileMode($Path,[IO.UnixFileMode]384)}}
  function Seal-TfVmFixture {
   $files=[ordered]@{}
@@ -36,6 +37,36 @@ Describe 'Frozen bounded collector cycles' -Skip:(-not $IsLinux) {
   Mock Invoke-TokenForgeDiscoveryRun {[pscustomobject]@{Status='Complete';Reason='Complete';Clients=3;CompletedClients=3;PendingClients=0;CredentialOutput=$false}}
  }
  AfterEach {$cookie.Dispose()}
+ It 'uses frozen discovery under a bracketed state root without invoking Discover' {
+  $bracketedState=$state+'[frozen]'
+  [IO.Directory]::Move($state,$bracketedState)
+  $options.StatePath=$bracketedState
+  $sentinel=Join-Path $bracketedState 'stage-called'
+  {Set-Content -LiteralPath $sentinel -Value $args[1];throw 'Unexpected inventory stage.'}.ToString() |
+   Set-Content -LiteralPath (Join-Path $package scripts/Invoke-TokenForgeInventory.ps1)
+  Seal-TfVmFixture
+  (& $runner @options|ConvertFrom-Json).Status|Should -Be Complete
+  Test-Path -LiteralPath $sentinel|Should -BeFalse
+  Should -Invoke Invoke-TokenForgeDiscoveryRun -Times 1 -Exactly
+ }
+ It 'selects existing SQLite files under a bracketed state root' {
+  $bracketedState=$state+'[frozen]'
+  [IO.Directory]::Move($state,$bracketedState)
+  $metadata=Join-Path $bracketedState 'applications.sqlite'
+  $flow=Join-Path $bracketedState 'flows.sqlite'
+  $scopes=Join-Path $bracketedState 'scopes.sqlite'
+  foreach($path in @($metadata,$flow,$scopes)){[IO.File]::WriteAllText($path,'synthetic')}
+  Mock Get-TokenForgeResearchCoverage {}
+  Mock Export-TokenForgeFlowEvidence {}
+  Mock Get-TokenForgeScopeDatabase { @{Scopes=@{}} }
+  Mock Export-TokenForgeScopeDatabase {}
+  & $inventoryRunner -Action Report -StatePath $bracketedState
+  & $inventoryRunner -Action ExportFlows -StatePath $bracketedState -ExportPath (Join-Path $bracketedState 'flow-export.json')
+  & $inventoryRunner -Action Export -StatePath $bracketedState -ExportPath (Join-Path $bracketedState 'scope-export.json')
+  Should -Invoke Get-TokenForgeResearchCoverage -Times 1 -Exactly -ParameterFilter {$MetadataPath -ceq $metadata -and $FlowPath -ceq $flow}
+  Should -Invoke Export-TokenForgeFlowEvidence -Times 1 -Exactly -ParameterFilter {$Path -ceq $flow}
+  Should -Invoke Get-TokenForgeScopeDatabase -Times 1 -Exactly -ParameterFilter {$Path -ceq $scopes}
+ }
  It 'retains the exact cohort and inputs, records a sanitized receipt and forwards finite bounds' {
   $before=(Get-FileHash (Join-Path $state inventory.json)).Hash
   $r=& $runner @options|ConvertFrom-Json

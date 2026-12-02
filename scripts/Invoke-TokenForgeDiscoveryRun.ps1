@@ -97,6 +97,7 @@ try{
  $budget.LedgerPath=Join-Path $root ('budget-intent-'+[guid]::NewGuid().ToString('N')+'.json')
  & (Get-Module TokenForge) {param($budget) Save-TokenForgeBudgetLedger $budget} $budget
  $inventoryPath=Join-Path $root 'inventory.json'
+ $discoveryPath=Join-Path $root 'discovery.json'
  $old=$null
  if($FrozenCycle){
   $budget.SessionExpiresAt=$SessionExpiresAt;$budget.StopFilePath=Join-Path $root 'stop.requested'
@@ -105,7 +106,7 @@ try{
   $cycle=[ordered]@{SchemaVersion=1;Kind='TokenForgeFrozenCycle';CycleId=[guid]::NewGuid().ToString('N');CohortId=$cohortId;PackageSourceRevision=$PackageSourceRevision;PackageManifestSha256=$PackageManifestSha256;StartedAt=[DateTimeOffset]::UtcNow.ToString('o');UpdatedAt=$null;Status='Running';Reason='Running';Clients=$null;CompletedClients=$null;PendingClients=$null;CheckpointsRetained=$true;Publication='NotAttempted';CredentialOutput=$false;OperationBudget=$null}
   Save-TfFrozenCycleReceipt
  }
- if(Test-Path -LiteralPath $inventoryPath){
+ if(Test-Path -LiteralPath $inventoryPath -PathType Leaf){
   $path=[TokenForge.Core.V0220.PrivateFiles]::Resolve($inventoryPath,$false)
   $file=Get-Item -LiteralPath $path
   if($file.Length -gt 134217728){throw 'Oversized saved inventory.'}
@@ -116,7 +117,7 @@ try{
   if(-not $old){throw 'Frozen inventory is required.'}
   $captured=[TokenForge.Core.V0240.TimestampPolicy]::Parse($old.CapturedAt)
   if($captured -lt [DateTimeOffset]::UtcNow.AddHours(-24) -or $captured -gt [DateTimeOffset]::UtcNow.AddMinutes(5)){throw 'Frozen inventory needs reviewed recovery.'}
-  if(-not (Test-Path -LiteralPath (Join-Path $root 'discovery.json') -PathType Leaf)){throw 'Frozen discovery input is required.'}
+  if(-not (Test-Path -LiteralPath $discoveryPath -PathType Leaf)){throw 'Frozen discovery input is required.'}
   $failure='Configuration'
   & (Get-Module TokenForge) {param($b) Assert-TokenForgeOperationBudget $b} $budget
  }
@@ -152,7 +153,7 @@ try{
  $common=@{StatePath=$root;NativeExecutablePath=$NativeExecutablePath;MetadataPath=(Join-Path $root 'applications.sqlite');DatabasePath=(Join-Path $root 'scopes.sqlite');FlowPath=(Join-Path $root 'flows.sqlite');OperationBudget=$budget}
  $failure='PublicSources'
  Write-Verbose 'Discovery stage: PublicSources'
- if($RefreshDiscovery -or -not (Test-Path (Join-Path $root 'discovery.json'))){$null=& $stage -Action Discover @common -Verbose:$false}
+ if(-not $FrozenCycle -and ($RefreshDiscovery -or -not (Test-Path -LiteralPath $discoveryPath -PathType Leaf))){$null=& $stage -Action Discover @common -Verbose:$false}
  $expired=-not $old -or [TokenForge.Core.V0240.TimestampPolicy]::Parse($old.CapturedAt) -lt [DateTimeOffset]::UtcNow.AddHours(-24)
  $failure='Inventory'
  Write-Verbose 'Discovery stage: Inventory'

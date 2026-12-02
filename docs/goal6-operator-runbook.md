@@ -25,6 +25,8 @@ For an already available Linux x64 archive, verify its expected digest and extra
 )
 ```
 
+If `--version` reports that the embedded bundle cannot be extracted, provide a writable private cache directory (for example, create a new directory with `umask 077` and set `DOTNET_BUNDLE_EXTRACT_BASE_DIR` to its absolute path), then retry. The version is reported as JSON.
+
 The install block stops on the first failure. Choose a fresh destination if a failed extraction left a partial directory. Compare the extracted package membership and dependency hashes against the trusted receipt. Keep the complete directory together, including adjacent runtime libraries, `src/TokenForge/lib/net10.0/TokenForge.Credentials.dll`, `scripts/`, examples and guides. Native commands are self-contained; the packaged PowerShell adapters require existing PowerShell 7.6+. Ordinary use requires neither a .NET SDK nor Pester. Developer validation uses its separately pinned toolchain and test version.
 
 In a fresh PowerShell process, import the extracted module:

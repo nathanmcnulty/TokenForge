@@ -61,6 +61,59 @@ Describe 'Named profile sessions and managed tokens' {
   (Get-TokenForgeProfileStatus lab -Root $root).SessionState|Should -Be LoginRequired
   (Get-TokenForgeProfile lab -Root $root).ExpectedPrincipalFingerprint|Should -Not -BeNullOrEmpty
  }
+ It 'isolates session replacement and disposal across Linux roots that differ only by case' -Skip:(-not $IsLinux) {
+  $otherRoot=Join-Path $TestDrive 'Profiles'
+  $null=New-TokenForgeProfile lab example.test -Root $otherRoot -StatePath $profile.StatePath
+  $module=Get-Module TokenForge
+  $getContext={
+   param($root)
+   $record=Read-TokenForgeProfile lab $root
+   $script:ProfileContexts[$record.ContextKey]
+  }
+
+  try {
+   $null=Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie
+   $first=& $module $getContext $root
+   $firstToken=New-ProfileTestToken
+   $first.Tokens['synthetic']=$firstToken
+
+   $loginToken=New-ProfileTestToken
+   $null=Connect-TokenForgeProfile lab -Root $otherRoot -EstsAuth $cookie
+   $second=& $module $getContext $otherRoot
+   $secondToken=New-ProfileTestToken
+   $second.Tokens['synthetic']=$secondToken
+
+   (Get-TokenForgeProfileStatus lab -Root $root).SessionState|Should -Be Available
+   (Get-TokenForgeProfileStatus lab -Root $otherRoot).SessionState|Should -Be Available
+   $first.Cookie.Length|Should -BeGreaterThan 0
+   $firstToken.AccessToken.Length|Should -BeGreaterThan 0
+
+   $loginToken=New-ProfileTestToken
+   $null=Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie
+   {$first.Cookie.Copy()}|Should -Throw
+   {$firstToken.AccessToken.Copy()}|Should -Throw
+   {$firstToken.RefreshToken.Copy()}|Should -Throw
+   (Get-TokenForgeProfileStatus lab -Root $root).SessionState|Should -Be Available
+   $replacement=& $module $getContext $root
+
+   $null=Disconnect-TokenForgeProfile lab -Root $root
+   {$replacement.Cookie.Copy()}|Should -Throw
+   (Get-TokenForgeProfileStatus lab -Root $root).SessionState|Should -Be LoginRequired
+   (Get-TokenForgeProfileStatus lab -Root $otherRoot).SessionState|Should -Be Available
+   $second.Cookie.Length|Should -BeGreaterThan 0
+   $secondToken.AccessToken.Length|Should -BeGreaterThan 0
+   $secondToken.RefreshToken.Length|Should -BeGreaterThan 0
+
+   $null=Disconnect-TokenForgeProfile lab -Root $otherRoot
+   (Get-TokenForgeProfileStatus lab -Root $otherRoot).SessionState|Should -Be LoginRequired
+   {$second.Cookie.Copy()}|Should -Throw
+   {$secondToken.AccessToken.Copy()}|Should -Throw
+   {$secondToken.RefreshToken.Copy()}|Should -Throw
+  } finally {
+   $null=Disconnect-TokenForgeProfile lab -Root $root
+   $null=Disconnect-TokenForgeProfile lab -Root $otherRoot
+  }
+ }
  It 'acquires once then returns an independently owned cache copy and reruns API checks' {
   $null=Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie
   $issued=New-ProfileTestToken

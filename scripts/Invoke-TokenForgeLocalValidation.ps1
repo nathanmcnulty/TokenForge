@@ -37,24 +37,32 @@ $previousArchive = $env:TOKENFORGE_TEST_ATTESTATION_ARCHIVE
 $reportTarget = $null
 $testPaths = @()
 
+# Track setup stages using fixed codes. Never copy exception details into the summary.
 try {
     if ($Preset -eq 'PublicHealth') {
+        $setupReason = 'BasePackageUnavailable'
         if (-not $BasePackage -or -not (Test-Path (Join-Path $BasePackage local-package-manifest.json) -PathType Leaf)) { throw 'PublicHealth requires the existing reviewed BasePackage for provenance refusal tests.' }
         $env:TOKENFORGE_TEST_BASE_PACKAGE=(Resolve-Path $BasePackage).Path
     }
     if ($Preset -eq 'Attestation') {
+        $setupReason = 'AttestationInputUnavailable'
         if ([string]::IsNullOrWhiteSpace($AttestationVerifierPath) -or [string]::IsNullOrWhiteSpace($AttestationReleaseArchive)) { throw 'Attestation requires existing verifier and release archive paths; no install/download fallback.' }
         $env:TOKENFORGE_TEST_ATTESTATION_VERIFIER = (Resolve-Path -LiteralPath $AttestationVerifierPath).Path
         $env:TOKENFORGE_TEST_ATTESTATION_ARCHIVE = (Resolve-Path -LiteralPath $AttestationReleaseArchive).Path
     } else {
+        $setupReason = 'AttestationEnvironmentSetupFailed'
         # Other presets cannot accidentally inherit permission to execute an external verifier.
         Remove-Item Env:TOKENFORGE_TEST_ATTESTATION_VERIFIER -ErrorAction SilentlyContinue
         Remove-Item Env:TOKENFORGE_TEST_ATTESTATION_ARCHIVE -ErrorAction SilentlyContinue
     }
     if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
+        $setupReason = 'ReportPathInvalid'
         $reportTarget = [IO.Path]::GetFullPath($ReportPath)
         $reportEntry = [IO.FileInfo]::new($reportTarget)
-        if ($null -ne $reportEntry.LinkTarget -or (Test-Path -LiteralPath $reportTarget)) { throw 'ReportPath already exists; reports are never overwritten.' }
+        if ($null -ne $reportEntry.LinkTarget -or (Test-Path -LiteralPath $reportTarget)) {
+            $setupReason = 'ReportPathOccupied'
+            throw 'ReportPath already exists; reports are never overwritten.'
+        }
         $parent = Split-Path -Parent $reportTarget
         if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw 'ReportPath parent directory must already exist.' }
         $cursor = Get-Item -LiteralPath $parent -Force
@@ -64,20 +72,29 @@ try {
         }
     }
     if ($Preset -ne 'ReleaseGuards') {
+        $setupReason = 'NativeExecutableRequired'
         if ([string]::IsNullOrWhiteSpace($NativeExecutable)) { throw 'NativeExecutable is required for this preset.' }
+        $setupReason = 'NativeExecutableUnavailable'
         $exe = (Resolve-Path -LiteralPath $NativeExecutable).Path
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'NativeExecutable must be an existing Linux executable file.' }
+        $setupReason = 'NativeExecutablePermissionInvalid'
         $executeBits = [IO.UnixFileMode]::UserExecute -bor [IO.UnixFileMode]::GroupExecute -bor [IO.UnixFileMode]::OtherExecute
         if (([IO.File]::GetUnixFileMode($exe) -band $executeBits) -eq 0) { throw 'NativeExecutable must have an execute permission bit.' }
+        $setupReason = 'PackagedManifestInvalid'
         $packageRoot = Split-Path -Parent $exe
         $packagedManifest = Join-Path $packageRoot 'src/TokenForge/TokenForge.psd1'
         if (-not (Test-Path -LiteralPath $packagedManifest -PathType Leaf)) { throw 'The packaged TokenForge module manifest is missing.' }
         $packagedVersion = (Import-PowerShellDataFile -LiteralPath $packagedManifest).ModuleVersion
-        if ($packagedVersion -cne $version) { throw 'The packaged TokenForge module version does not match the source module.' }
+        if ($packagedVersion -cne $version) {
+            $setupReason = 'PackagedVersionMismatch'
+            throw 'The packaged TokenForge module version does not match the source module.'
+        }
+        $setupReason = 'PackagedModuleSetupFailed'
         $env:TOKENFORGE_TEST_NATIVE = $exe
         Import-Module $packagedManifest -Force -ErrorAction Stop
         Remove-Module TokenForge -ErrorAction SilentlyContinue
     }
+    $setupReason = 'TestPathsInvalid'
     $testPaths = switch ($Preset) {
         'PublicHealth' { @('./tests/MicrosoftAppsAdapter.Tests.ps1', './tests/ApplicationEvidence.Tests.ps1', './tests/MicrosoftAppsDiagnostic.Tests.ps1', './tests/PublicHealthFinishingReview.Tests.ps1', './tests/PublicHealthPackage.Tests.ps1', './tests/PublicHealth.Tests.ps1', './tests/PublicHealthSync.Tests.ps1', './tests/PublicHealthIndependent.Tests.ps1', './tests/DiscoveryClaims.Tests.ps1', './tests/ApplicationMetadata.Tests.ps1', './tests/SqliteCatalog.Tests.ps1', './tests/CatalogDownload.Tests.ps1', './tests/WeeklyCli.Tests.ps1') }
         'Weekly' {
@@ -110,11 +127,13 @@ try {
         'ReleaseGuards' { @('./tests/ReleaseSource.Tests.ps1', './tests/ReleaseAssets.Tests.ps1') }
     }
 
+    $setupReason = 'PesterSetupFailed'
     Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop
     $summary.pester = (Get-Module Pester).Version.ToString()
     $summary.code = 'Ready'
 } catch {
     $summary.code = 'SetupFailed'
+    $summary.reason = $setupReason
 }
 
 try {

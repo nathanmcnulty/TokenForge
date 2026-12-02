@@ -19,7 +19,27 @@ Download from [GitHub Releases](https://github.com/nathanmcnulty/TokenForge/rele
 
 ## Checking a download
 
-`SHA256SUMS` and `release-manifest.json` list archive hashes. A hash detects changed bytes only when you trust the expected hash. An offline local candidate uses its independently reviewed local source/package receipt; it must not claim GitHub provenance that was never created. For an explicitly published release that includes [GitHub build provenance](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), verification can be performed separately with a current GitHub CLI:
+For a Linux x64 download, select the exact version and archive name. Copy the 64 hexadecimal digits for that archive from a trusted `SHA256SUMS` or `release-manifest.json`. For an offline candidate, use its independently reviewed source/package receipt. If you cannot establish the expected hash for that exact archive, stop before extracting.
+
+Replace the example paths, `VERSION`, and `TRUSTED_EXPECTED_SHA256` before running this block. Choose a new extraction directory whose parent already exists.
+
+```sh
+(
+    archive='/absolute/Downloads/TokenForge packages/TokenForge-VERSION-linux-x64.tar.gz'
+    expected_archive_sha256='TRUSTED_EXPECTED_SHA256'
+    package='/absolute/Downloads/TokenForge packages/TokenForge-VERSION-linux-x64'
+
+    if ! printf '%s  %s\n' "$expected_archive_sha256" "$archive" | sha256sum --check; then
+        printf 'SHA-256 verification failed for "%s". Extraction skipped.\n' "$archive" >&2
+        exit 1
+    fi
+    mkdir -- "$package" && tar -xzf "$archive" -C "$package"
+)
+```
+
+A checksum `FAILED` result for an archive that was read means its bytes differ from the trusted hash. Check that you selected the matching version, architecture, and hash. Replace the failed file at the same path with a fresh copy of that exact archive from the trusted source, keep the trusted expected hash, and rerun the entire block. After extraction succeeds, continue with the package checks in the [operator runbook](goal6-operator-runbook.md#verify-and-install-the-complete-package).
+
+For an explicitly published release that includes [GitHub build provenance](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), verification can be performed separately with a current GitHub CLI:
 
 ```sh
 gh attestation verify TokenForge-VERSION-linux-x64.tar.gz \

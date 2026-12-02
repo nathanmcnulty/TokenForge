@@ -177,9 +177,45 @@ Describe 'Goal 4 durable request accounting' {
  }
  It 'rejects a second writer and full journal tampering' {
   $r=[TokenForge.Core.AdminWorkflows]::OpenRefreshRun($planJson,$path)
-  try{ {[TokenForge.Core.AdminWorkflows]::OpenRefreshRun($planJson,$path)}|Should -Throw }finally{$r.Dispose()}
+  try{
+   {[TokenForge.Core.AdminWorkflows]::OpenRefreshRun($planJson,$path)}|Should -Throw
+   {Get-TokenForgeRefreshStatus $planJson $path}|Should -Throw
+   {Export-TokenForgeRefreshHistory $planJson $path}|Should -Throw
+  }finally{$r.Dispose()}
   $saved=Read-RefreshJson ([IO.File]::ReadAllText($path));$saved.Cookie='synthetic-forbidden';[IO.File]::WriteAllText($path,($saved|ConvertTo-Json -Depth 100 -Compress))
   {[TokenForge.Core.AdminWorkflows]::OpenRefreshRun($planJson,$path)}|Should -Throw
+ }
+ It 'resolves relative journal and account paths from the PowerShell location' {
+  $processRoot=Join-Path $root process
+  $shellRoot=Join-Path $root shell
+  $account=Join-Path $shellRoot 'account[1]'
+  $null=[IO.Directory]::CreateDirectory($processRoot,[IO.UnixFileMode]448)
+  $statePath=Join-Path $account refresh-run.json
+  $run=[TokenForge.Core.AdminWorkflows]::OpenRefreshRun($planJson,$statePath)
+  try{$null=$run.Reserve($id,'FinalIssuance')}finally{$run.Dispose()}
+  $before=(Get-FileHash -LiteralPath $statePath).Hash
+  $processLocation=[Environment]::CurrentDirectory
+  Push-Location -LiteralPath $shellRoot
+  try{
+   [Environment]::CurrentDirectory=$processRoot
+   $relativePath='./account[1]/refresh-run.json'
+   (Get-TokenForgeRefreshStatus $planJson $relativePath).InFlightUnknownCount|Should -Be 1
+   (Export-TokenForgeRefreshHistory $planJson $relativePath).Format|Should -BeExactly TokenForgeRefreshHistory
+   (Invoke-TokenForgeRefresh $planJson './account[1]').InFlightUnknownCount|Should -Be 1
+   (Get-FileHash -LiteralPath $statePath).Hash|Should -BeExactly $before
+   @(Get-ChildItem -LiteralPath $processRoot -Force).Count|Should -Be 0
+  }finally{
+   [Environment]::CurrentDirectory=$processLocation
+   Pop-Location
+  }
+ }
+ It 'refuses status and history for an absent journal while leaving the state absent' {
+  {Get-TokenForgeRefreshStatus $planJson $path}|Should -Throw '*Saved refresh state is required*'
+  {Export-TokenForgeRefreshHistory $planJson $path}|Should -Throw '*Saved refresh state is required*'
+  Test-Path -LiteralPath $path|Should -BeFalse
+  $absentDirectory=Join-Path $root absent
+  {Get-TokenForgeRefreshStatus $planJson (Join-Path $absentDirectory run.json)}|Should -Throw
+  Test-Path -LiteralPath $absentDirectory|Should -BeFalse
  }
 }
 Describe 'Goal 4 actual process termination' -Tag Kill {
@@ -273,7 +309,9 @@ Describe 'Goal 4 bounded strict acquisition with synthetic HTTP' {
   $null=Invoke-RefreshAdapter;$run=[TokenForge.Core.AdminWorkflows]::OpenRefreshRun($json,(Join-Path $root refresh-run.json));try{$history=Read-RefreshJson $run.ProjectHistory()}finally{$run.Dispose()}
   $next=Plan-Refresh $i ([DateTimeOffset]::UtcNow);{[TokenForge.Core.AdminWorkflows]::AdvanceRefreshRun(($next|ConvertTo-Json -Depth 100 -Compress),$root)}|Should -Throw
   $i.History=$history;$i.Snapshot=$history.Snapshots[0].Snapshot;$next=Plan-Refresh $i ([DateTimeOffset]::UtcNow)
-  $next.ReusedCount|Should -Be 1;$null=[TokenForge.Core.AdminWorkflows]::AdvanceRefreshRun(($next|ConvertTo-Json -Depth 100 -Compress),$root)
+  $next.ReusedCount|Should -Be 1
+  Push-Location -LiteralPath (Split-Path -Parent $root)
+  try{Move-TokenForgeRefreshPlan ($next|ConvertTo-Json -Depth 100 -Compress) (Split-Path -Leaf $root)}finally{Pop-Location}
   @(Get-ChildItem $root -Filter 'refresh-run-*.json').Count|Should -Be 1
   Remove-Item (Join-Path $root refresh-run.json)
   {Invoke-RefreshAdapter}|Should -Throw

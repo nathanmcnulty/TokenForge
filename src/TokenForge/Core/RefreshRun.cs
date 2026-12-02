@@ -13,7 +13,8 @@ namespace TokenForge.Core;
 
 public static partial class AdminWorkflows
 {
-    public static RefreshRun OpenRefreshRun(string planJson, string path) => new RefreshRun(ValidateRefreshPlan(Parse(planJson)), path);
+    public static RefreshRun OpenRefreshRun(string planJson, string path) => new RefreshRun(ValidateRefreshPlan(Parse(planJson)), path, createIfMissing: true);
+    public static RefreshRun OpenExistingRefreshRun(string planJson, string path) => new RefreshRun(ValidateRefreshPlan(Parse(planJson)), path, createIfMissing: false);
 
     private static string RefreshAccountFingerprint(JsonObject plan) { var profile = Obj(Obj(plan["FrozenInput"])["Profile"]); return Hash(new JsonObject { ["Tenant"] = profile["ExpectedTenantFingerprint"]!.DeepClone(), ["Principal"] = profile["ExpectedPrincipalFingerprint"]!.DeepClone() }); }
     private static FileStream LockRefreshAccount(string directory) => PrivateFiles.Open(PrivateFiles.Resolve(Path.Combine(directory, ".refresh-account.lock"), true), !File.Exists(Path.Combine(directory, ".refresh-account.lock")));
@@ -32,7 +33,7 @@ public static partial class AdminWorkflows
     {
         var next = ValidateRefreshPlan(Parse(planJson)); using var accountGate = LockRefreshAccount(accountStateDirectory); if (!CheckRefreshAccount(next, accountStateDirectory)) throw Invalid();
         string path = PrivateFiles.Resolve(Path.Combine(accountStateDirectory, "refresh-run.json"), false); var saved = Parse(File.ReadAllText(path, new UTF8Encoding(false, true))); var oldPlan = ValidateRefreshPlan(Obj(saved["Plan"]));
-        using var old = new RefreshRun(oldPlan, path); saved = Parse(File.ReadAllText(path, new UTF8Encoding(false, true))); if(Equal(oldPlan["PlanId"],next["PlanId"]) || Date(next["AsOf"])<Arr(saved["Terminals"]).Select(Obj).Select(t=>Date(t["SavedAt"])).DefaultIfEmpty(Date(oldPlan["AsOf"])).Max())throw Invalid(); var status = Parse(old.Status()); if (!old.CanAdvance() || Int(status["InFlightUnknownCount"]) != 0 || RefreshAccountFingerprint(oldPlan) != RefreshAccountFingerprint(next)) throw Invalid();
+        using var old = new RefreshRun(oldPlan, path, createIfMissing: false); saved = Parse(File.ReadAllText(path, new UTF8Encoding(false, true))); if(Equal(oldPlan["PlanId"],next["PlanId"]) || Date(next["AsOf"])<Arr(saved["Terminals"]).Select(Obj).Select(t=>Date(t["SavedAt"])).DefaultIfEmpty(Date(oldPlan["AsOf"])).Max())throw Invalid(); var status = Parse(old.Status()); if (!old.CanAdvance() || Int(status["InFlightUnknownCount"]) != 0 || RefreshAccountFingerprint(oldPlan) != RefreshAccountFingerprint(next)) throw Invalid();
         var retained = Parse(old.ProjectHistory(Obj(Obj(oldPlan["FrozenInput"])["History"]).ToJsonString())); var incoming = Obj(Obj(next["FrozenInput"])["History"]);
         foreach (string section in new[] { "Snapshots", "Entries" }) foreach (var item in Arr(retained[section])) if (!Arr(incoming[section]).Any(n => Equal(n, item))) throw Invalid();
         // Archive first, replace the canonical primary atomically. Interruption leaves the old primary valid.
@@ -88,13 +89,14 @@ public static partial class AdminWorkflows
         private JsonArray Events => Arr(state["Events"]);
         private JsonArray Terminals => Arr(state["Terminals"]);
         private bool Unresolved(JsonObject e) => (Text(e["Outcome"]) is "Intent" or "TransportUnknown") && !Events.Select(Obj).Any(r => Bool(r["Recovery"]) && r["RetryOf"] != null && Int(r["RetryOf"]) == Int(e["Sequence"]) && Text(r["Outcome"]) == "Responded");
-        internal RefreshRun(JsonObject frozenPlan, string target)
+        internal RefreshRun(JsonObject frozenPlan, string target, bool createIfMissing)
         {
-            plan = frozenPlan; path = PrivateFiles.Resolve(target, true);
+            plan = frozenPlan; path = PrivateFiles.Resolve(target, createIfMissing);
             string lockPath = PrivateFiles.Resolve(path + ".lock", false);
             gate = PrivateFiles.Open(lockPath, !File.Exists(lockPath));
             try
             {
+                PrivateFiles.Resolve(path, false);
                 if (File.Exists(path))
                 {
                     var file = new FileInfo(path); if (file.Length is < 1 or > 134217728) throw Invalid();
@@ -104,6 +106,7 @@ public static partial class AdminWorkflows
                 }
                 else
                 {
+                    if (!createIfMissing) throw new InvalidOperationException("Saved refresh state is required.");
                     state = new JsonObject { ["Format"] = "TokenForgeRefreshRun", ["SchemaVersion"] = 1, ["Plan"] = plan.DeepClone(), ["StartedAt"] = DateTimeOffset.UtcNow.ToString("o"), ["Events"] = new JsonArray(), ["Terminals"] = new JsonArray(), ["ExactlyOnceGuaranteed"] = false };
                     Save();
                 }

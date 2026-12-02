@@ -19,8 +19,8 @@ internal static class NativeRefreshCommand
         }else if(command=="validate")output=AdminWorkflows.ValidateRefresh(Read("--plan-path"));
         else if(command=="capture")output=AdminWorkflows.CaptureRefreshEvidence(Read("--plan-path"),Read("--snapshot-path"),history);
         else{
-            string path=values.GetValueOrDefault("--state-path") ?? throw new InvalidOperationException();if(!File.Exists(path))throw new InvalidOperationException();
-            using var run=AdminWorkflows.OpenRefreshRun(Read("--plan-path"),path);output=command=="status"?run.Status():run.ProjectHistory(history);
+            string path=values.GetValueOrDefault("--state-path") ?? throw new InvalidOperationException();
+            using var run=AdminWorkflows.OpenExistingRefreshRun(Read("--plan-path"),path);output=command=="status"?run.Status():run.ProjectHistory(history);
         }
         Console.WriteLine(output);using var result=JsonDocument.Parse(output);
         return result.RootElement.TryGetProperty("ExitCode",out var exit)?exit.GetInt32():command=="status" && result.RootElement.GetProperty("PendingCount").GetInt32()>0?3:0;

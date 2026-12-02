@@ -125,3 +125,11 @@ and `python3` on PATH, and uses generated fixtures without reading pinned catalo
 pwsh -NoProfile -File scripts/Invoke-TokenForgeLocalValidation.ps1 \
   -Preset OfflineCatalog -NativeExecutable /path/to/extracted/tokenforge
 ```
+
+From the repository root, run these focused qualification regressions on Linux.
+They use disposable child processes and a synthetic archive.
+
+```sh
+python3 -I tests/QualificationDeadlines.test.py
+sh tests/Goal6OperatorRunbook.test.sh
+```

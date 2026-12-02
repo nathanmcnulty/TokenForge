@@ -1,13 +1,13 @@
 """Walk a fresh stdio MCP connection and compare it with the native CLI."""
+from concurrent.futures import Future
 import json
 import os
 from pathlib import Path
 import runpy
-import select
 import subprocess
 import sys
 import tempfile
-import time
+from threading import Thread
 
 FIXTURE = Path(__file__).with_name("fixtures") / "a2-catalog-mcp.json"
 CATALOG = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
@@ -18,25 +18,25 @@ FILES = CATALOG["FILES"]
 
 class Client:
     def __init__(self, process, *, timeout=10):
+        # Callers supply unbuffered binary pipes so reads return available bytes.
         self.process = process
         self.timeout = timeout
         self.request_id = 0
         self.pending = bytearray()
-        self.stdin = process.stdin.fileno()
-        self.stdout = process.stdout.fileno()
-        os.set_blocking(self.stdin, False)
-        os.set_blocking(self.stdout, False)
 
-    def wait_ready(self, deadline, label, *, reading):
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            readable, writable, _ = select.select(
-                [self.stdout] if reading else [], [] if reading else [self.stdin], [], remaining)
-            if readable or writable:
-                return
-        self.process.kill()
-        self.process.wait()
-        raise TimeoutError(f"{label} timed out after {self.timeout:g}s")
+    def _exchange(self, payload, label, notification):
+        remaining = memoryview(payload)
+        while remaining:
+            remaining = remaining[self.process.stdin.write(remaining):]
+        if notification:
+            return None
+        while (end := self.pending.find(b"\n")) < 0:
+            chunk = self.process.stdout.read(65536)
+            assert chunk, f"Server closed stdout before completing {label}"
+            self.pending.extend(chunk)
+        response = json.loads(self.pending[:end])
+        del self.pending[:end + 1]
+        return response
 
     def send(self, method, params=None, *, notification=False):
         message = {"jsonrpc": "2.0", "method": method}
@@ -48,20 +48,27 @@ class Client:
         label = f"MCP {method}"
         if method == "tools/call":
             label += f" ({params['name']})"
-        deadline = time.monotonic() + self.timeout
         payload = (json.dumps(message) + "\n").encode("utf-8")
-        while payload:
-            self.wait_ready(deadline, label, reading=False)
-            payload = payload[os.write(self.stdin, payload):]
+        result = Future()
+
+        def exchange():
+            try:
+                result.set_result(self._exchange(payload, label, notification))
+            except BaseException as error:
+                result.set_exception(error)
+
+        # Anonymous pipes are blocking on Windows. Keep both halves of the
+        # exchange on one worker and enforce a single deadline from this thread.
+        worker = Thread(target=exchange, daemon=True)
+        worker.start()
+        worker.join(self.timeout)
+        if worker.is_alive():
+            self.process.kill()
+            self.process.wait()
+            raise TimeoutError(f"{label} timed out after {self.timeout:g}s")
+        response = result.result()
         if notification:
             return
-        while (end := self.pending.find(b"\n")) < 0:
-            self.wait_ready(deadline, label, reading=True)
-            chunk = os.read(self.stdout, 65536)
-            assert chunk, f"Server closed stdout before completing {label}"
-            self.pending.extend(chunk)
-        response = json.loads(self.pending[:end])
-        del self.pending[:end + 1]
         assert response["jsonrpc"] == "2.0" and response["id"] == self.request_id, response
         return response
 

@@ -63,7 +63,19 @@ internal static class NativePublishedCatalogCommand
         if (mcp)
             return StartMcp(snapshot, revision, trustedManifest, authorizedClient);
 
-        var catalog = Load(snapshot, revision, trustedManifest);
+        PublishedCatalog catalog;
+        try
+        {
+            catalog = Load(snapshot, revision, trustedManifest);
+        }
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return CatalogInputError("Put all three published catalog files in the directory passed to --snapshot and ensure any file passed to --trusted-manifest exists.");
+        }
+        catch (Exception error) when (IsInvalidCatalogInput(error))
+        {
+            return CatalogInputError("Use readable, valid published catalog files in --snapshot. If using --trusted-manifest, use the trusted manifest for those files and pass its catalog revision to --revision.");
+        }
 
         var result = detail
             ? catalog.GetApplication(id!.Value, includeNonVerified)
@@ -83,13 +95,28 @@ internal static class NativePublishedCatalogCommand
         {
             return StartupError("MissingCatalogInput", "Provide all three published catalog files in --snapshot and any explicitly supplied manifest.");
         }
-        catch (Exception error) when (error is JsonException or InvalidDataException or FormatException
-            or KeyNotFoundException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        catch (Exception error) when (IsInvalidCatalogInput(error))
         {
             return StartupError("InvalidCatalogInput", "Check the published catalog files, revision and any explicitly supplied manifest.");
         }
 
         return NativeCatalogMcpServer.Run(catalog, authorizedClient);
+    }
+
+    private static bool IsInvalidCatalogInput(Exception error) =>
+        error is JsonException or InvalidDataException or FormatException or KeyNotFoundException
+            or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException;
+
+    private static int CatalogInputError(string message)
+    {
+        Console.Error.WriteLine(JsonSerializer.Serialize(new
+        {
+            SchemaVersion = 1,
+            Succeeded = false,
+            Code = "OperationFailed",
+            Message = message
+        }));
+        return 1;
     }
 
     private static int StartupError(string reason, string message)

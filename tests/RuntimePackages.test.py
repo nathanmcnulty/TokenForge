@@ -2,7 +2,9 @@
 import hashlib
 import importlib.util
 import io
+import os
 from pathlib import Path
+import signal
 import stat
 import sys
 import tarfile
@@ -114,7 +116,8 @@ class PackageBoundary(unittest.TestCase):
 
                 def fail_after_write(path):
                     if path.name == failed_name:
-                        self.assertTrue((output / 'TokenForge-linux-x64.tar.gz').is_file())
+                        self.assertFalse(output.exists())
+                        self.assertTrue((path.parent / 'TokenForge-linux-x64.tar.gz').is_file())
                         path.write_bytes(b'partial output')
                         raise OSError('injected write failure')
 
@@ -139,6 +142,7 @@ class PackageBoundary(unittest.TestCase):
                         repack.main()
 
                     self.assertFalse(output.exists())
+                    self.assertEqual(list(Path(tmp).iterdir()), [])
                     repack.main()
                     completed = {path.name: path.read_bytes() for path in output.iterdir()}
                     self.assertEqual(set(completed), {
@@ -148,6 +152,69 @@ class PackageBoundary(unittest.TestCase):
                     with self.assertRaises(FileExistsError):
                         repack.main()
                     self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, completed)
+                    self.assertEqual(list(Path(tmp).iterdir()), [output])
+
+    def test_killed_before_promotion_can_retry(self):
+        payload = {'src/file': b'synthetic payload'}
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            output = parent / 'output'
+            pid = os.fork()
+            if pid == 0:
+                writer = repack.write_archive
+
+                def stop_after_first_archive(*args):
+                    writer(*args)
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+                try:
+                    with patch.object(repack, 'write_archive', side_effect=stop_after_first_archive):
+                        repack.assemble_output(output, 'fixture', payload, payload)
+                finally:
+                    os._exit(1)
+
+            _, status = os.waitpid(pid, 0)
+            self.assertTrue(os.WIFSIGNALED(status))
+            self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
+            self.assertFalse(output.exists())
+            (abandoned,) = parent.iterdir()
+            self.assertEqual({p.name for p in abandoned.iterdir()}, {'TokenForge-linux-x64.tar.gz'})
+            repack.assemble_output(output, 'fixture', payload, payload)
+            repack.assemble_output(parent / 'second', 'fixture', payload, payload)
+            complete = {p.name: p.read_bytes() for p in output.iterdir()}
+            self.assertEqual(complete, {p.name: p.read_bytes() for p in (parent / 'second').iterdir()})
+            self.assertEqual({p.name for p in abandoned.iterdir()}, {'TokenForge-linux-x64.tar.gz'})
+
+    def test_competing_creator_keeps_empty_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'output'
+            promote = repack.promote_output
+            competing_inode = None
+
+            def create_before_rename(staging, destination):
+                nonlocal competing_inode
+                self.assertFalse(destination.exists())
+                self.assertEqual(len(list(staging.iterdir())), 3)
+                destination.mkdir(mode=0o750)
+                competing_inode = destination.stat()
+                promote(staging, destination)
+
+            with (patch.object(repack, 'promote_output', side_effect=create_before_rename),
+                  self.assertRaises(FileExistsError)):
+                repack.assemble_output(output, 'fixture', {}, {})
+
+            self.assertEqual(output.stat().st_ino, competing_inode.st_ino)
+            self.assertEqual(output.stat().st_mode, competing_inode.st_mode)
+            self.assertEqual(list(output.iterdir()), [])
+            self.assertEqual(list(Path(tmp).iterdir()), [output])
+
+    def test_unavailable_no_replace_primitive_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'output'
+            with (patch.object(repack.ctypes, 'CDLL', return_value=object()),
+                  self.assertRaisesRegex(RuntimeError, 'requires Linux renameat2')):
+                repack.assemble_output(output, 'fixture', {}, {})
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 if __name__ == '__main__':

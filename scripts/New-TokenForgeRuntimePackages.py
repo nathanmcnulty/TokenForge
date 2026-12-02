@@ -5,6 +5,7 @@ Pins describe historical local artifacts, not signatures or release authorizatio
 Only Git blobs from the selected owning HEAD may replace source-backed files.
 """
 import argparse
+import ctypes
 import gzip
 import hashlib
 import io
@@ -15,6 +16,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 
 PRIOR_SOURCE = '58203ecdcee47c4bdaaef0801d0b496d22daa35f'
@@ -183,6 +185,41 @@ def write_archive(path, files, zipped):
                 payloadFiles=len(files), payloadHashes={n: sha(v) for n, v in sorted(files.items())})
 
 
+def promote_output(staging, output):
+    at_fdcwd = -100
+    rename_noreplace = 1
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError as error:
+        raise RuntimeError('Atomic output promotion requires Linux renameat2') from error
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(output), rename_noreplace):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), output)
+
+
+def assemble_output(output, revision, linux, module):
+    # A sibling stays on the destination filesystem. Keep its name distinct
+    # from the requested destination even if the caller uses a staging-like name.
+    prefix = '.tokenforge-stage-'
+    if output.name.startswith(prefix):
+        prefix = '.tokenforge-package-'
+    staging = Path(tempfile.mkdtemp(prefix=prefix, dir=output.parent))
+    try:
+        results = [write_archive(staging / 'TokenForge-linux-x64.tar.gz', linux, False),
+                   write_archive(staging / 'TokenForge-module.zip', module, True)]
+        summary = dict(sourceRevision=revision, rebuilt=False, published=False, packages=results)
+        (staging / 'qualification-packages.json').write_text(json.dumps(summary, indent=2) + '\n')
+        # Closed files are visible as a complete set after promotion. This
+        # protects against process termination; power-loss durability needs fsync.
+        promote_output(staging, output)
+    except BaseException:
+        shutil.rmtree(staging)
+        raise
+    return summary, results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--linux-archive', type=Path, required=True)
@@ -200,17 +237,7 @@ def main():
     module = prepare(repo, revision, read_archive(args.module_archive, ZIP_HASH, True), True)
     # Validate all inputs before create-new output; never overwrite historical receipts.
     os.umask(0o077)
-    output = args.output_directory
-    output.mkdir(mode=0o700, parents=False, exist_ok=False)
-    # Only a successful mkdir gives this invocation ownership for cleanup.
-    try:
-        results = [write_archive(output / 'TokenForge-linux-x64.tar.gz', linux, False),
-                   write_archive(output / 'TokenForge-module.zip', module, True)]
-        summary = dict(sourceRevision=revision, rebuilt=False, published=False, packages=results)
-        (output / 'qualification-packages.json').write_text(json.dumps(summary, indent=2) + '\n')
-    except BaseException:
-        shutil.rmtree(output)
-        raise
+    summary, results = assemble_output(args.output_directory, revision, linux, module)
     print(json.dumps({k: v for k, v in summary.items() if k != 'packages'}))
     print(json.dumps([{k: v for k, v in r.items() if k != 'payloadHashes'} for r in results]))
 

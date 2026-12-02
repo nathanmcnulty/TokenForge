@@ -233,9 +233,9 @@ function Find-TokenForgeApplicationEvidence {
     }
     $now=[DateTimeOffset]::UtcNow
     foreach($row in $rows|Sort-Object AppId,EvidenceType,ResourceId,ObservedAt){
-        if($AppId -ne [guid]::Empty -and $row.AppId -ne $AppId.ToString()){continue}
+        if($PSBoundParameters.ContainsKey('AppId') -and $row.AppId -ne $AppId.ToString()){continue}
         if($Name -and ([string]$row.Name).IndexOf($Name,[StringComparison]::OrdinalIgnoreCase) -lt 0){continue}
-        if($ResourceId -ne [guid]::Empty -and $row.ResourceId -ne $ResourceId.ToString()){continue}
+        if($PSBoundParameters.ContainsKey('ResourceId') -and $row.ResourceId -ne $ResourceId.ToString()){continue}
         if($Scope -and @($Scope|Where-Object {$row.Scopes -cnotcontains $_}).Count){continue}
         $date=[TokenForge.Core.V0240.TimestampPolicy]::Parse($row.ObservedAt)
         $freshness=if($date -gt $now.AddMinutes(5)){'FutureDated'}elseif($date -lt $now.AddHours(-$MaxAgeHours)){'Stale'}else{'Fresh'}

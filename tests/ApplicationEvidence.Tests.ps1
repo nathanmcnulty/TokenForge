@@ -36,6 +36,21 @@ Describe 'Public application evidence lookup' {
   $row.EvidenceType|Should -Be PublishedApplicationMetadata
   $row.PresentInLatestRun|Should -BeFalse
  }
+ It 'returns all evidence types when both ID filters are omitted' {
+  $rows=@(Find-TokenForgeApplicationEvidence $path -ObservationPath $observed)
+  $rows.Count|Should -Be 3
+  $rows.EvidenceType|Should -Contain PublishedApplicationMetadata
+  $rows.EvidenceType|Should -Contain PublishedScopeHint
+  $rows.EvidenceType|Should -Contain AnonymousTenantTokenObservation
+ }
+ It 'treats an explicit zero GUID for <Filter> as an exact match' -ForEach @(
+  @{Filter='AppId'},
+  @{Filter='ResourceId'}
+ ) {
+  $query=@{Path=$path;ObservationPath=$observed}
+  $query[$Filter]=[guid]::Empty
+  @(Find-TokenForgeApplicationEvidence @query).Count|Should -Be 0
+ }
  It 'does not discard anonymous observations for unknown IDs or combine different resources' {
   $unknown='22222222-2222-2222-2222-222222222222'
   $export.Observations[0].ClientId=$unknown;$export.Observations[0].ResourceId=$unknown

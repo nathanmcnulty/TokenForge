@@ -15,6 +15,11 @@ function Find-TokenForgeApplicationEvidence {
     excluded application yields Count 0 and an empty Applications array.
     Snapshot query failures are terminating errors.
 
+    Date values in snapshot results are strings as published.
+    VerificationEvidence.ObservedAtUtc describes the verification observation
+    and can be date-only. MatchingEvidence.ObservedAtUtc comes from the
+    matched metadata record's LastSeenAt.
+
     Use Path to query a local evidence ledger. ObservationPath adds anonymous
     scope exports as separate records. All requested scopes must occur in one
     row for one resource. Freshness describes the source date. Anonymous
@@ -59,7 +64,8 @@ function Find-TokenForgeApplicationEvidence {
 
     .PARAMETER Scope
     One or more case-sensitive scope names. All must occur on the same grant
-    row for a single resource.
+    row for a single resource. Snapshot search accepts resource-qualified
+    scope names such as api://synthetic/Lantern.Read.
 
     .PARAMETER TenancyEvidence
     Filters snapshot search on recorded owner tenancy evidence. Use
@@ -106,7 +112,7 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(ParameterSetName='PublishedSearch')][guid]$ResourceId=[guid]::Empty,
         [Parameter(Position=5, ParameterSetName='Ledger')]
         [Parameter(ParameterSetName='PublishedSearch')]
-        [ValidateCount(1,64)][ValidatePattern('^[A-Za-z0-9_.-]{1,256}$')][string[]]$Scope,
+        [ValidateCount(1,64)][ValidatePattern('^[A-Za-z0-9_.:/-]{1,256}$')][string[]]$Scope,
         [Parameter(Position=6, ParameterSetName='Ledger')][ValidateRange(1,8760)][int]$MaxAgeHours=168,
         [Parameter(Position=7, ParameterSetName='Ledger')]
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
@@ -141,6 +147,9 @@ function Find-TokenForgeApplicationEvidence {
         foreach ($item in $Scope) { $arguments += @('--scope', $item) }
         if ($IncludeNonVerified) { $arguments += '--include-non-verified' }
         return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments -CatalogRevision $CatalogRevision
+    }
+    if ($Scope -cmatch '[:/]') {
+        throw 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'
     }
     # Validate the complete public ledger, including history, before selecting any rows.
     $catalog=Get-TokenForgeApplicationMetadata -Path $Path -PublicOnly -NativeExecutablePath $NativeExecutablePath

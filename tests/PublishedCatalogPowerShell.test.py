@@ -21,12 +21,13 @@ $catalog = @{
     NativeExecutablePath = $Executable
 }
 
-function Assert-TerminatingError($Arguments) {
+function Assert-TerminatingError($Arguments, $ExpectedMessage) {
     $rows = [Collections.Generic.List[object]]::new()
     try {
         Find-TokenForgeApplicationEvidence @Arguments -ErrorAction Continue |
             ForEach-Object { $rows.Add($_) }
     } catch {
+        if ($ExpectedMessage -and $_.Exception.Message -cne $ExpectedMessage) { throw }
         if ($rows.Count -eq 0) { return }
     }
     throw 'Expected a terminating error with no result.'
@@ -69,6 +70,11 @@ foreach ($entry in @{
 $badSearch = $catalog.Clone()
 $badSearch.SnapshotPath = './Missing snapshot'
 Assert-TerminatingError $badSearch
+
+foreach ($invalidLedgerScope in 'synthetic:Read', 'synthetic/Read') {
+    $ledger = @{Path='./Unused ledger.json'; Scope=@('Read', $invalidLedgerScope)}
+    Assert-TerminatingError $ledger 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'
+}
 """
 
 
@@ -81,6 +87,21 @@ def check(manifest, executable):
         for case in data["searches"]:
             if "scopes" in case["arguments"]:
                 case["arguments"]["scopes"].append("Read")
+        app_id = data["details"][0]["ids"][0]
+        scope = "api://synthetic/Lantern.Read"
+        resource_id = CONTRACT["RESOURCE"]
+        metadata = snapshot / "applications.json"
+        document = json.loads(metadata.read_bytes())
+        record = document["Applications"][app_id]["Records"]["Discovery///"]
+        record["Attributes"]["SourceClaims"][0]["Grants"].append(
+            {"ResourceId": resource_id, "Scopes": [scope]}
+        )
+        metadata.write_text(json.dumps(document), encoding="utf-8")
+        data["searches"].append({
+            "label": "resource-qualified scope",
+            "arguments": {"resourceId": resource_id, "scopes": [scope]},
+            "ids": [app_id],
+        })
         (root / "contract.json").write_text(json.dumps(data), encoding="utf-8")
         script = root / "Check catalog.ps1"
         script.write_text(SMOKE, encoding="utf-8")

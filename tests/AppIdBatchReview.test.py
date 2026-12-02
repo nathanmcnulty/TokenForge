@@ -400,11 +400,13 @@ class AppIdBatchReview(unittest.TestCase):
     def test_inbox_reports_committed_run_when_later_job_fails(self):
         self.job('03', 3)
         invalid = self.path / '02.job.json'
-        write_json(invalid, {})
+        invalid.write_text('{')
 
         partial = self.run_cli('--inbox', self.path)
         self.assertEqual(partial.returncode, 2)
-        self.assertEqual(partial.stderr, 'Review failed: Unsupported review job\n')
+        self.assertIn(f'Review failed for inbox job {str(invalid)!r}:', partial.stderr)
+        self.assertIn('line 1 column 2', partial.stderr)
+        self.assertIn('move this manifest out of the inbox, then retry', partial.stderr)
         accepted = json.loads(partial.stdout)['accepted']
         self.assertEqual([(item['status'], item['run']) for item in accepted], [('reviewed', 1)])
         run = accepted[0]['run']
@@ -412,14 +414,19 @@ class AppIdBatchReview(unittest.TestCase):
         self.assertEqual(report['snapshotSha256'], json.loads(self.first.read_text())['snapshot']['sha256'])
         self.assertEqual(self.invoke('--report'), report)
 
-        self.assertEqual(self.invoke('--inbox', self.path, exit_code=2), partial.stderr)
+        self.assertTrue(invalid.is_file())
+        self.assertTrue((self.path / '03.job.json').is_file())
+        retry = self.run_cli('--inbox', self.path)
+        self.assertEqual(retry.returncode, 2)
+        self.assertEqual(retry.stdout, '')
+        self.assertEqual(retry.stderr, partial.stderr)
         self.assertEqual(self.invoke('--job', self.first), {'status': 'unchanged', 'run': run, 'changes': 0})
         self.invoke('--report', run + 1, exit_code=2)
         with sqlite3.connect(self.state) as connection:
             self.assertEqual(connection.execute('SELECT digest, sequence FROM accepted_jobs').fetchall(),
                              [(hashlib.sha256(self.first.read_bytes()).hexdigest(), run)])
 
-        invalid.unlink()
+        invalid.rename(self.path / '02.job.held')
         self.assertEqual([item['run'] for item in self.invoke('--inbox', self.path)['accepted']], [run + 1])
         self.assertEqual(self.invoke('--report', run), report)
         self.assertEqual(self.invoke('--inbox', self.path), {'accepted': []})

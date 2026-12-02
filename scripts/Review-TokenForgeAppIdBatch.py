@@ -608,6 +608,7 @@ def main():
             args.public_fallback_limit <= 0 or args.report is None or args.report <= 0):
         parser.error('--public-fallback-limit requires a positive limit and an explicit positive --report RUN')
     results = []
+    inbox_job = None
     try:
         if args.job or args.inbox:
             if args.inbox and not args.inbox.is_dir():
@@ -615,12 +616,15 @@ def main():
             paths = [args.job] if args.job else sorted(args.inbox.glob('*.job.json'))
             with sqlite3.connect(args.state, timeout=30, isolation_level='IMMEDIATE') as connection:
                 for path in paths:
+                    if args.inbox:
+                        inbox_job = path
                     with connection:
                         connection.execute('BEGIN IMMEDIATE')
                         initialize(connection)
                         outcome = run_job(connection, args.repo, path, args.allowed_signers)
                     if args.job or outcome['status'] != 'unchanged':
                         results.append(outcome)
+                    inbox_job = None
             result = results[0] if args.job else {'accepted': results}
         elif args.ack:
             with sqlite3.connect(args.state.resolve().as_uri() + '?mode=rw', uri=True, timeout=30) as connection:
@@ -638,7 +642,12 @@ def main():
     except (ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired, sqlite3.Error) as error:
         if args.inbox and results:
             print(json_text({'accepted': results}))
-        print(f'Review failed: {error}', file=sys.stderr)
+        if inbox_job is None:
+            print(f'Review failed: {error}', file=sys.stderr)
+        else:
+            print(f'Review failed for inbox job {str(inbox_job)!r}: {error}. '
+                  'To continue, correct the problem or move this manifest out of the inbox, then retry.',
+                  file=sys.stderr)
         return 2
     return 0
 

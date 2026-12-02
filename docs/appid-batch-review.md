@@ -6,6 +6,8 @@ The local reviewer reconciles a saved TokenForge issue snapshot with an exact ca
 
 Use Python 3.10 or later on Linux and a Git checkout containing the catalog objects. Keep the inbox, approved signer list, and state database in a private local directory. Use a separate state database per issue. Place the input files first, then atomically rename the finished manifest to a unique, chronologically sortable `*.job.json` filename in the inbox. Run the same command from a local service or manually.
 
+To rehearse with synthetic inputs, run `python3 -B tests/AppIdBatchReview.test.py` from the checkout. The [test fixture](../tests/AppIdBatchReview.test.py) provisions temporary private state, a synthetic catalog and snapshots, and a local test signing key. It exercises quiet bootstrap, review and acknowledgment, replay, and inbox recovery.
+
 ```sh
 python3 -B scripts/Review-TokenForgeAppIdBatch.py \
   --repo /path/to/TokenForge \
@@ -30,7 +32,13 @@ The snapshot wraps the issue record as `{"issue": {...}}`. Supply `body`, `updat
 
 For newer public evidence, the optional `publicHandoff` file descriptor can point to a complete, locally produced [public catalog review handoff](catalog-candidate-ingestion.md#hand-public-changes-to-candidate-review) for the same pin. The reviewer checks its provenance and transition IDs against the exact AppId and source in the replay inventory, and compares previous claims with the pinned catalog. For new AppIds, the inventory records the source but not the current claim digest. The reviewer does not reproject the captures or run public discovery. Retain the producer's `nextState` separately when producing the next public handoff. Public claim transitions can open a review item. Ownership remains based on catalog or reviewed exact-ID evidence.
 
-Each job commits atomically. Repeated manifests produce no new work. A malformed or incomplete job exits 2 and leaves previous successful runs intact. Repair or move the failing manifest out of the ready inbox so the scan can continue. Later snapshots must preserve chronological order and catalog pins must descend from the prior pin. Catalog pins, receipt hashes, exact case decisions, and drafts remain available by run number.
+### Recover an interrupted inbox scan
+
+The inbox scan attempts ready manifests in filename order and commits each job separately. Successful scans print a JSON object to stdout. Its `accepted` array lists the runs committed by that invocation. An empty array means the scan succeeded with no new work.
+
+A malformed or incomplete job stops the scan with exit status 2. Stderr identifies the failing manifest and gives the reason. If earlier jobs committed during that scan, stdout still contains their run numbers in `accepted`. If no jobs committed during the scan, stdout is empty. Use `--report RUN` to inspect a committed run and `--queue` to check current outstanding decisions.
+
+The scan leaves manifests in place. Later ready manifests wait behind the failed one, and retrying with the failed manifest still in place hits the same error if the problem persists. Correct the problem or move the failing manifest outside the ready inbox, then rerun the command with the same state database. Previously accepted jobs are skipped. If you set a manifest aside and accept a later snapshot, check snapshot order before returning it to the inbox. Later snapshots must preserve chronological order and catalog pins must descend from the prior pin.
 
 ## Admit reviewed evidence
 
@@ -67,9 +75,9 @@ python3 -B scripts/Review-TokenForgeAppIdBatch.py --state /private/review/issue-
 python3 -B scripts/Review-TokenForgeAppIdBatch.py --state /private/review/issue-151.sqlite --ack APP_ID FINGERPRINT
 ```
 
-`--queue` returns outstanding items and the exact fingerprints the operator can acknowledge. An acknowledgment applies to the displayed decision. A changed finding can require a fresh acknowledgment. `--report` reads the latest stored run, or use `--report RUN` for history. It includes counts, exact-ID evidence references, required evidence and a local draft comment when the run has material decisions. `--ack` changes local review state only.
+`--queue` returns outstanding items in the `attention` array. Copy both `appId` and `fingerprint` from the same item into `--ack`, then rerun `--queue` to confirm that the item cleared. An acknowledgment changes local review state only and applies to the displayed decision. A changed finding can require a fresh acknowledgment. `--report` reads the latest stored run, or use `--report RUN` for history. It includes counts, exact-ID evidence references, required evidence and a local draft comment when the run has material decisions.
 
-For unattended delivery, invoke the inbox command from an existing local job runner. A Linux user timer can run a oneshot service with the same command at startup and every few minutes. Send the service's exit status to normal local monitoring and read `--queue` when the service reports new attention. The inbox scan and SQLite transaction allow safe retries after restart. An empty result is a successful run with no new work. This process reads local evidence and never edits the issue or catalog.
+For unattended delivery, invoke the inbox command from an existing local job runner. A Linux user timer can run a oneshot service with the same command at startup and every few minutes. Send the service's exit status to normal local monitoring and read `--queue` when the service reports new attention. This process reads local evidence and never edits the issue or catalog.
 
 The issue #151 bootstrap uses the saved 107-AppId issue snapshot (SHA-256 `a51fae02887aa5a06359a012dfc4c59dfa3cee33fa5fa7280788c3140808d7e6`) and the catalog pin above. It yields 22 Microsoft-owned catalog entries, 85 unresolved cases, and zero initial attention items. The 13 earlier unresolved cases retain their historical association. The managed identity reported in aggregate remains unassigned until an exact receipt arrives.
 

@@ -40,6 +40,14 @@ Describe 'Release source and existing-version guard' {
   $global:tfReleaseFixture.jobs['2']=@($global:tfReleaseFixture.jobs['2']|Where-Object {$_.name -notlike '*linux-x64*'})
   {& $validator -Repository owner/repo -SourceCommit $commit -Version 1.2.3 -ValidationPlatform Linux -ValidationEvent workflow_dispatch}|Should -Throw '*platform gate*'
  }
+ It 'rejects a <Conclusion> native Linux job even when the workflow succeeded' -ForEach @(
+  @{Conclusion='failure'}
+  @{Conclusion='skipped'}
+ ) {
+  $global:tfReleaseFixture.jobs['1']=@(@{name='test (ubuntu-latest)';conclusion='success'})
+  $global:tfReleaseFixture.jobs['2']=@(@{name='native (ubuntu-latest, linux-x64)';conclusion=$Conclusion})
+  {& $validator -Repository owner/repo -SourceCommit $commit -Version 1.2.3 -ValidationPlatform Linux -ValidationEvent workflow_dispatch}|Should -Throw '*platform gate*'
+ }
  It 'rejects an existing exact version tag without changing it' {
   $global:tfReleaseFixture.tags=@(@{ref='refs/tags/v1.2.3';object=@{sha=$commit}})
   {& $validator -Repository owner/repo -SourceCommit $commit -Version 1.2.3}|Should -Throw '*never overwritten*'

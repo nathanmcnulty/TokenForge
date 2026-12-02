@@ -106,9 +106,62 @@ internal static class SqliteSnapshotChecks
             Sql(source,"DELETE FROM sources;");
             Sql(source,"UPDATE plans SET payload='[]';"); reject(()=>SqliteSnapshot.Save(source,Path.Combine(root,"plan-corrupt.sqlite"),"scopes"));
             check(!File.Exists(Path.Combine(root,"plan-corrupt.sqlite")) && !Directory.EnumerateFiles(root,"*.tmp*").Any());
+            CheckLargeScopeStore(root, check);
             CheckInitialization(root, check, reject);
         }
         finally { Directory.Delete(root,true); }
+    }
+
+    private static void CheckLargeScopeStore(string root, Action<bool> check)
+    {
+        const int rowCount = 66;
+        const int exportLimit = 64 * 1024 * 1024;
+        const string client = "11111111-1111-1111-1111-111111111111";
+        string source = Path.Combine(root, "large-scopes.sqlite");
+        string copy = Path.Combine(root, "large-copy.sqlite");
+        using (var store = new EvidenceStore(source))
+        {
+            var scopes = Enumerable.Range(0, 4096).Select(i => i.ToString("D4") + new string('x', 252)).ToArray();
+            var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            for (int i = 0; i < rowCount; i++)
+            {
+                var row = new
+                {
+                    ClientId = client, ResourceId = "22222222-2222-2222-2222-222222222222",
+                    Outcome = "Failed", TenantFingerprint = new string('a', 64), PrincipalFingerprint = new string('b', 64),
+                    ObservedAt = start.AddSeconds(i).ToString("o"), RequestedScopes = scopes
+                };
+                check(store.Import(JsonSerializer.Serialize(new { SchemaVersion = 1, Observations = new[] { row } }), "synthetic") == 1);
+            }
+            try
+            {
+                _ = store.Export();
+                check(false);
+            }
+            catch (InvalidOperationException error) when (error.Message == "Evidence export exceeds bounds.") { check(true); }
+        }
+
+        var result = SqliteSnapshot.Save(source, copy, "scopes");
+        check(result.Bytes > exportLimit && result.Bytes < 512L * 1024 * 1024);
+        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = copy, Pooling = false }.ToString()))
+        {
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT count(*) FROM observations;";
+            check(Convert.ToInt32(command.ExecuteScalar()) == rowCount);
+            command.CommandText = "UPDATE observations SET client='33333333-3333-3333-3333-333333333333' WHERE rowid=$row;";
+            command.Parameters.AddWithValue("$row", rowCount);
+            check(command.ExecuteNonQuery() == 1);
+        }
+
+        string invalid = Path.Combine(root, "invalid-large-copy.sqlite");
+        try
+        {
+            _ = SqliteSnapshot.Save(copy, invalid, "scopes");
+            check(false);
+        }
+        catch (InvalidOperationException error) when (error.Message == "Invalid stored scope evidence.") { check(true); }
+        check(!File.Exists(invalid) && !Directory.EnumerateFiles(root, "*.tmp*").Any());
     }
 
     private static void CheckInitialization(string root, Action<bool> check, Action<Action> reject)

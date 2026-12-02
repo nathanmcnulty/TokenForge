@@ -177,38 +177,52 @@ public sealed class ApplicationCatalogStore : IDisposable
     private void EnsureWritableFormat(SqliteTransaction tx)
     {
         if(ReadFormatVersion(tx)!=1)return;
-        ValidateLegacyStorage(tx);Execute("PRAGMA user_version=2;",tx);
+        ValidateStorage(tx, 1, upgrading: true, default);Execute("PRAGMA user_version=2;",tx);
     }
     private int ReadFormatVersion(SqliteTransaction tx)
     {
         using var command=Command("PRAGMA application_id;",tx);if(Convert.ToInt32(command.ExecuteScalar())!=0x54464741)throw Invalid();
         command.CommandText="PRAGMA user_version;";int version=Convert.ToInt32(command.ExecuteScalar());if(version is not (1 or 2))throw Invalid();return version;
     }
-    // Validate every domain and historical row under the same writer transaction as
-    // the format marker. Do not assemble an export or impose its whole-document limit.
-    private void ValidateLegacyStorage(SqliteTransaction tx)
+    internal void ValidateSnapshot(CancellationToken cancellation)
     {
-        using(var command=Command("PRAGMA foreign_key_check;",tx))using(var reader=command.ExecuteReader())if(reader.Read())throw Invalid();
+        using var tx = connection.BeginTransaction();
+        ValidateStorage(tx, ReadFormatVersion(tx), upgrading: false, cancellation);
+        tx.Commit();
+    }
+
+    // Both callers validate relationships before walking the typed history.
+    private void ValidateStorage(SqliteTransaction tx, int catalogVersion, bool upgrading, CancellationToken cancellation)
+    {
+        if (upgrading) using(var command=Command("PRAGMA foreign_key_check;",tx))using(var reader=command.ExecuteReader())if(reader.Read())throw Invalid();
         using(var command=Command("SELECT id,first,last FROM catalog_apps;",tx))using(var reader=command.ExecuteReader())while(reader.Read()){
+            cancellation.ThrowIfCancellationRequested();
             GuidValue(reader.GetString(0));var first=DateText(reader.GetString(1));var last=DateText(reader.GetString(2));
             if(first!=reader.GetString(1) || last!=reader.GetString(2) || StringComparer.Ordinal.Compare(first,last)>0)throw Invalid();
         }
         using(var command=Command("SELECT app,origin,payload,first,last,present,hash,digest FROM catalog_records;",tx))using(var reader=command.ExecuteReader())while(reader.Read()){
-            string app=reader.GetString(0),payload=reader.GetString(2);using var shape=Parse(payload);ValidateClaimsVersion(shape.RootElement,app,1);
+            cancellation.ThrowIfCancellationRequested();
+            string app=reader.GetString(0),payload=reader.GetString(2);using var shape=Parse(payload);ValidateClaimsVersion(shape.RootElement,app,catalogVersion);
             var record=ParseRecord(payload,app,reader.GetString(1));CheckIndex(record,reader,3);
         }
         using(var command=Command("SELECT v.app,v.payload,v.id,v.first,v.last,v.hash,r.payload FROM catalog_versions v JOIN catalog_records r ON r.app=v.app AND r.origin=v.origin;",tx))using(var reader=command.ExecuteReader())while(reader.Read()){
+            cancellation.ThrowIfCancellationRequested();
             using var document=Parse(reader.GetString(1));using var current=Parse(reader.GetString(6));var version=document.RootElement;string app=reader.GetString(0),kind=Text(current.RootElement,"Kind");
-            DiscoverySourceClaims.ValidateCatalogAttributes(version.GetProperty("Attributes"),app,kind,1);ValidateVersion(version,kind,app,current.RootElement);
+            DiscoverySourceClaims.ValidateCatalogAttributes(version.GetProperty("Attributes"),app,kind,catalogVersion);ValidateVersion(version,kind,app,current.RootElement);
             HashValue(reader.GetString(2));if(Hash(Canonical(version))!=reader.GetString(5) || Date(version,"FirstSeenAt")!=reader.GetString(3) || Date(version,"LastSeenAt")!=reader.GetString(4))throw Invalid();
         }
-        using(var command=Command("SELECT id FROM catalog_origins;",tx))using(var reader=command.ExecuteReader())while(reader.Read())if(OriginObserved(reader.GetString(0),tx)==null)throw Invalid();
+        using(var command=Command("SELECT id FROM catalog_origins;",tx))using(var reader=command.ExecuteReader())while(reader.Read()){
+            cancellation.ThrowIfCancellationRequested();
+            if(OriginObserved(reader.GetString(0),tx)==null)throw Invalid();
+        }
         using(var command=Command("SELECT id,payload,kind,observed,request FROM catalog_runs;",tx))using(var reader=command.ExecuteReader())while(reader.Read()){
+            cancellation.ThrowIfCancellationRequested();
             using var document=Parse(reader.GetString(1));var run=document.RootElement;ValidateRun(run);
             if(Text(run,"Id")!=reader.GetString(0) || Text(run,"Kind")!=reader.GetString(2) || Date(run,"ObservedAt")!=reader.GetString(3))throw Invalid();
-            if(!reader.IsDBNull(4))HashValue(reader.GetString(4));
+            if(upgrading && !reader.IsDBNull(4))HashValue(reader.GetString(4));
         }
         using(var command=Command("SELECT id,created,updated FROM catalog_info;",tx))using(var reader=command.ExecuteReader())while(reader.Read()){
+            cancellation.ThrowIfCancellationRequested();
             var created=DateText(reader.GetString(1));var updated=DateText(reader.GetString(2));
             if(reader.GetInt32(0)!=1 || created!=reader.GetString(1) || updated!=reader.GetString(2) || StringComparer.Ordinal.Compare(created,updated)>0)throw Invalid();
         }

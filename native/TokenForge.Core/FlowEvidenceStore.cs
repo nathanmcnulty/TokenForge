@@ -135,10 +135,7 @@ public sealed class FlowEvidenceStore : IDisposable
             using var reader = command.ExecuteReader();
             while (reader.Read()) {
                 var payload = reader.GetString(1); Bound(payload); using var doc = Parse(payload); var plan = doc.RootElement;
-                ValidatePlan(reader.GetString(0), plan);
-                var fields = new[] { "TenantFingerprint", "PrincipalFingerprint", "ClientId", "ResourceId" };
-                for (var i = 0; i < fields.Length; i++) if (reader.GetString(i + 2) != Text(plan, fields[i])) throw Invalid();
-                if (reader.GetString(6) != Date(plan, "PlannedAt")) throw Invalid();
+                ValidateStoredPlan(reader, plan);
                 if (tenant != null && (Text(plan, "TenantFingerprint") != tenant || Text(plan, "PrincipalFingerprint") != principal)) throw Invalid();
                 plans.Add(reader.GetString(0), plan.Clone());
             }
@@ -160,8 +157,7 @@ public sealed class FlowEvidenceStore : IDisposable
             using var reader = command.ExecuteReader();
             while (reader.Read()) {
                 var payload = reader.GetString(1); Bound(payload); using var doc = Parse(payload); var row = doc.RootElement;
-                ValidateAttempt(row, reader.GetString(0), plans[reader.GetString(0)]);
-                if (reader.GetString(2) != Text(row, "AttemptKey") || reader.GetString(3) != Date(row, "ObservedAt") || reader.GetString(4) != Text(row, "Outcome") || reader.GetString(5) != Text(row, "AttemptId")) throw Invalid();
+                ValidateStoredAttempt(reader, row, plans[reader.GetString(0)]);
                 attempts.Add(row.Clone());
             }
         }
@@ -169,6 +165,48 @@ public sealed class FlowEvidenceStore : IDisposable
         var json = JsonSerializer.Serialize(new { Format = "TokenForgeFlowEvidence", SchemaVersion = 1, UpdatedAt = DateTimeOffset.UtcNow.ToString("o"), Plans = plans, Attempts = attempts });
         if (Encoding.UTF8.GetByteCount(json) > MaxDocumentBytes) throw new InvalidOperationException("Select a smaller flow export context.");
         return json;
+    }
+
+    internal void ValidateSnapshot(CancellationToken cancellation)
+    {
+        using var transaction = connection.BeginTransaction();
+        using var plans = connection.CreateCommand();
+        plans.Transaction = transaction;
+        plans.CommandText = "SELECT id,payload,tenant,principal,client,resource,planned FROM flow_plans;";
+        using var attempts = connection.CreateCommand();
+        attempts.Transaction = transaction;
+        attempts.CommandText = "SELECT plan,payload,slot,observed,outcome,id FROM flow_attempts WHERE plan=$plan;";
+        Add(attempts, "$plan", null);
+        using (var planReader = plans.ExecuteReader())
+            while (planReader.Read())
+            {
+                cancellation.ThrowIfCancellationRequested();
+                using var plan = Parse(planReader.GetString(1));
+                ValidateStoredPlan(planReader, plan.RootElement);
+                attempts.Parameters["$plan"].Value = planReader.GetString(0);
+                using var reader = attempts.ExecuteReader();
+                while (reader.Read())
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    using var attempt = Parse(reader.GetString(1));
+                    ValidateStoredAttempt(reader, attempt.RootElement, plan.RootElement);
+                }
+            }
+        transaction.Commit();
+    }
+
+    private static void ValidateStoredPlan(SqliteDataReader reader, JsonElement plan)
+    {
+        ValidatePlan(reader.GetString(0), plan);
+        var fields = new[] { "TenantFingerprint", "PrincipalFingerprint", "ClientId", "ResourceId" };
+        for (var i = 0; i < fields.Length; i++) if (reader.GetString(i + 2) != Text(plan, fields[i])) throw Invalid();
+        if (reader.GetString(6) != Date(plan, "PlannedAt")) throw Invalid();
+    }
+
+    private static void ValidateStoredAttempt(SqliteDataReader reader, JsonElement row, JsonElement plan)
+    {
+        ValidateAttempt(row, reader.GetString(0), plan);
+        if (reader.GetString(2) != Text(row, "AttemptKey") || reader.GetString(3) != Date(row, "ObservedAt") || reader.GetString(4) != Text(row, "Outcome") || reader.GetString(5) != Text(row, "AttemptId")) throw Invalid();
     }
 
     private static void Add(SqliteCommand command, string key, object? value) => command.Parameters.AddWithValue(key, value ?? DBNull.Value);

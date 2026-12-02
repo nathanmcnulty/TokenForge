@@ -4,29 +4,97 @@
 
 ## Connect a local MCP client
 
-Use a native TokenForge executable built from this source. Stage
-`applications.json`, `applications.non-verified.json`, and
-`applications.verified-evidence.json` from the same catalog revision in one
-directory. For the walkthrough below, the client stages the three files
-directly from local Git objects.
+Use an extracted native TokenForge executable and a local snapshot. For your
+own catalog, place `applications.json`, `applications.non-verified.json`, and
+`applications.verified-evidence.json` from the same revision in one directory.
+
+### Stage a practice snapshot
+
+To try the connection offline, paste this into a shell in a fresh working
+directory. Python 3 writes three fictional applications and their evidence
+under `Local Catalog`. This example uses a fictional revision label.
+
+```sh
+python3 - "$PWD/Local Catalog" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+snapshot = Path(sys.argv[1])
+snapshot.mkdir()
+applications = {}
+evidence = {}
+for index, name in enumerate(("Example Calendar", "Example Notes", "Sample Tasks"), 1):
+    app_id = f"abcdef00-0000-0000-0000-{index:012d}"
+    applications[app_id] = {
+        "AppId": app_id,
+        "Records": {"Example": {"Attributes": {"SourceClaims": [{"Name": name}]}}},
+    }
+    evidence[app_id] = {"EvidenceSource": "fictional example", "ObservedAtUtc": "2026-01-01"}
+
+for filename, kind, version, entries in (
+    ("applications.json", "TokenForgeApplicationMetadata", 2, applications),
+    ("applications.non-verified.json", "TokenForgeNonVerifiedApplications", 1, {}),
+    ("applications.verified-evidence.json", "TokenForgeVerifiedApplicationEvidence", 1, evidence),
+):
+    (snapshot / filename).write_text(json.dumps({
+        "Format": kind, "SchemaVersion": version, "Applications": entries,
+    }), encoding="utf-8")
+print(snapshot)
+PY
+```
+
+### Configure and browse
 
 Configure a stdio server with this command and argument array, using absolute
-paths to the executable and snapshot directory.
+paths to the executable and snapshot directory. Replace the snapshot path
+with the path printed above. Keep each path, including any spaces, in a single
+JSON string. The client passes the array elements as individual arguments.
 
 ```json
 {
-  "command": "/path/to/tokenforge",
-  "args": ["catalog", "mcp", "--snapshot", "/path/to/snapshot", "--revision", "ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62"]
+  "command": "/path/to/Local Tools/tokenforge",
+  "args": ["catalog", "mcp", "--snapshot", "/path/to/Local Catalog", "--revision", "0123456789abcdef0123456789abcdef01234567"]
 }
 ```
 
 The server loads the snapshot once at startup. Restart it to switch snapshots.
-In the configuration above, the caller supplies the revision label echoed in
-every result. To verify snapshot integrity before serving any requests, append
+For your own snapshot, replace the example revision with its full 40-character
+revision. The server echoes the supplied label in `CatalogRevision`. To verify
+snapshot integrity before serving any requests, append
 `"--trusted-manifest", "/trusted/catalog.json"` to `args` and supply an
 [independently trusted manifest](a1-catalog-search.md#verify-an-offline-snapshot).
 For a framework-dependent build, use the absolute path to `dotnet` as the
 command and prepend the absolute path to `tokenforge.dll` to the arguments.
+
+Connect with your MCP client and list the server's tools (`tools/list`). The
+configuration above exposes `search_applications` and `get_application`.
+Use these arguments with the practice snapshot.
+
+| Goal | Tool | Arguments | Expected result |
+| --- | --- | --- | --- |
+| Browse the catalog | `search_applications` | `{"pageSize":2}` | Two applications, `Count: 3`, `NextOffset: 2` |
+| Browse the next page | `search_applications` | `{"pageSize":2,"offset":2}` | One application, `NextOffset: null` |
+| Find apps with “Example” in the name | `search_applications` | `{"name":"Example","pageSize":1}` | One application, `Count: 2`, `NextOffset: 1` |
+| Find the next name match | `search_applications` | `{"name":"Example","pageSize":1,"offset":1}` | One application, `NextOffset: null` |
+| Inspect the match from page two | `get_application` | `{"appId":"abcdef00-0000-0000-0000-000000000002"}` | One application with that ID |
+
+### Recover from a startup error
+
+If the client disconnects before listing tools, check its server stderr log.
+For a missing snapshot directory or input file, TokenForge exits with status 1,
+writes no stdout, and reports a JSON diagnostic with `Code: OperationFailed`
+and `Reason: MissingCatalogInput`.
+
+Check that the argument after `--snapshot` is the absolute path to the
+directory containing all three files. If you supplied `--trusted-manifest`,
+check that path too. Correct the argument in the client configuration, then
+restart the server and list the tools again. If stderr reports
+`InvalidCatalogInput`, check that the files are valid and from the same
+revision, and that the manifest matches if supplied. Keep stderr separate
+from stdout, which carries the MCP messages.
+
+### Tool reference
 
 - `search_applications` accepts optional `appId`, `name`, `resourceId`,
   `scopes`, `tenancyEvidence`, and `includeNonVerified` filters. Verified

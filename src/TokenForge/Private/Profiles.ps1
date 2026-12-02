@@ -1,5 +1,7 @@
 # Profiles contain configuration only. Credentials live in a process context or an explicit vault.
-$script:ProfileContexts=@{}
+# Context keys are resolved filesystem paths. Preserve Windows path casing semantics.
+$profilePathComparer=if($IsWindows){[StringComparer]::OrdinalIgnoreCase}else{[StringComparer]::Ordinal}
+$script:ProfileContexts=[System.Collections.Hashtable]::new($profilePathComparer)
 function Resolve-TokenForgeProfileRoot {
     param([string]$Root)
     if(-not $Root){$Root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'TokenForge/profiles'}

@@ -33,6 +33,8 @@ function New-TokenForgeProfile {
             if([TokenForge.Core.V0110.PlatformVaultKey]::Backend -eq 'Unsupported'){throw 'OS-backed profiles are currently supported on Windows and Linux; create a Passphrase profile on this platform.'}
             $p.SchemaVersion=2;$p.KeyId=[guid]::NewGuid().ToString('N')
         }
+        $json=ConvertTo-Json -InputObject $p -Depth 100
+        [TokenForge.Core.V0200.ProfilePolicy]::Validate($json,$Name)
         Save-TokenForgeDocument -Document $p -Path $path
         [pscustomobject]$p
     }finally{$lock.Dispose()}

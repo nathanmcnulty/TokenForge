@@ -109,7 +109,8 @@ try
             "checkpoint" => args.Length==10 && args[4]=="--plan" && args[6]=="--client" && args[8]=="--outcome",
             _ => false };
         if(!valid) throw new InvalidOperationException();
-        using var store = new EvidenceStore(args[3],args[1] is "export" or "pending" or "cohort-export",requireExisting:args[1]=="update" && args.Length==7);
+        using var store = new EvidenceStore(args[3], args[1] is "export" or "pending" or "cohort-export",
+            requireExisting: args[1] == "checkpoint" || (args[1] == "update" && args.Length == 7));
         object result;
         switch (args[1])
         {

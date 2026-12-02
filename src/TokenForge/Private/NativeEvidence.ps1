@@ -72,10 +72,14 @@ function Invoke-TokenForgePublishedCatalog {
     try {
         $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog'
         $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth 32 -DateKind String -NoEnumerate -ErrorAction Stop
-        if ($result -isnot [Collections.IDictionary] -or $result['SchemaVersion'] -ne 1 -or
+        if ($result -isnot [Collections.IDictionary] -or
+            $result['SchemaVersion'] -isnot [long] -or $result['SchemaVersion'] -ne 1 -or
             $result['CatalogRevision'] -cne $CatalogRevision.ToLowerInvariant() -or $result['Applications'] -isnot [array] -or
             $result['Count'] -isnot [long] -or $result['Count'] -ne $result['Applications'].Length) {
             throw 'Invalid catalog result.'
+        }
+        foreach ($application in $result['Applications']) {
+            if ($application -isnot [Collections.IDictionary]) { throw 'Invalid catalog result.' }
         }
         $result
     } catch {

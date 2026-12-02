@@ -607,12 +607,12 @@ def main():
     if args.public_fallback_limit is not None and (
             args.public_fallback_limit <= 0 or args.report is None or args.report <= 0):
         parser.error('--public-fallback-limit requires a positive limit and an explicit positive --report RUN')
+    results = []
     try:
         if args.job or args.inbox:
             if args.inbox and not args.inbox.is_dir():
                 raise ValueError('Review inbox is unavailable')
             paths = [args.job] if args.job else sorted(args.inbox.glob('*.job.json'))
-            results = []
             with sqlite3.connect(args.state, timeout=30, isolation_level='IMMEDIATE') as connection:
                 for path in paths:
                     with connection:
@@ -636,6 +636,8 @@ def main():
                     result = public_fallback_batch(result, args.report, args.public_fallback_limit)
         print(json_text(result))
     except (ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired, sqlite3.Error) as error:
+        if args.inbox and results:
+            print(json_text({'accepted': results}))
         print(f'Review failed: {error}', file=sys.stderr)
         return 2
     return 0

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'scripts/Review-TokenForgeAppIdBatch.py'
-A = '0016caef-2ec6-45cb-9731-80a22f0f7d6a'  # Historical unresolved case
+A = '10000000-0000-0000-0000-000000000001'  # Synthetic historical unresolved case
 B = '00000000-0000-0000-0000-000000000002'
 C = '00000000-0000-0000-0000-000000000003'
 NEW_APP = '00000000-0000-4000-8000-000000000004'
@@ -28,6 +29,16 @@ class AppIdBatchReview(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
+        scripts = self.path / 'scripts'
+        scripts.mkdir()
+        self.tool = Path(shutil.copyfile(TOOL, scripts / TOOL.name))
+        for name in ('tokenforge_offline_catalog.py', 'tokenforge_public_membership.py'):
+            shutil.copyfile(TOOL.parent / name, scripts / name)
+        docs = self.path / 'docs'
+        docs.mkdir()
+        write_json(docs / 'discovery-coverage-issue-151.json', {
+            'issue': 151, 'candidates': [{'appId': A, 'ownershipReview': None}],
+        })
         self.repo = self.path / 'catalog'
         self.repo.mkdir()
         self.git('init', '--quiet')
@@ -99,9 +110,13 @@ class AppIdBatchReview(unittest.TestCase):
         write_json(manifest, job)
         return manifest
 
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, '-B', str(self.tool), '--state', str(self.state),
+                               '--repo', str(self.repo), '--allowed-signers', str(self.signers),
+                               *map(str, args)], capture_output=True, text=True)
+
     def invoke(self, *args, exit_code=0):
-        process = subprocess.run([sys.executable, '-B', str(TOOL), '--state', str(self.state),
-                                  '--repo', str(self.repo), '--allowed-signers', str(self.signers), *map(str, args)], capture_output=True, text=True)
+        process = self.run_cli(*args)
         self.assertEqual(process.returncode, exit_code, process.stderr)
         if exit_code:
             self.assertEqual(process.stdout, '')
@@ -382,8 +397,35 @@ class AppIdBatchReview(unittest.TestCase):
         self.assertIn('capture membership disagrees', self.invoke('--job', manifest, exit_code=2))
         self.assertEqual(self.invoke('--report')['catalogCommit'], self.base)
 
+    def test_inbox_reports_committed_run_when_later_job_fails(self):
+        self.job('03', 3)
+        invalid = self.path / '02.job.json'
+        write_json(invalid, {})
+
+        partial = self.run_cli('--inbox', self.path)
+        self.assertEqual(partial.returncode, 2)
+        self.assertEqual(partial.stderr, 'Review failed: Unsupported review job\n')
+        accepted = json.loads(partial.stdout)['accepted']
+        self.assertEqual([(item['status'], item['run']) for item in accepted], [('reviewed', 1)])
+        run = accepted[0]['run']
+        report = self.invoke('--report', run)
+        self.assertEqual(report['snapshotSha256'], json.loads(self.first.read_text())['snapshot']['sha256'])
+        self.assertEqual(self.invoke('--report'), report)
+
+        self.assertEqual(self.invoke('--inbox', self.path, exit_code=2), partial.stderr)
+        self.assertEqual(self.invoke('--job', self.first), {'status': 'unchanged', 'run': run, 'changes': 0})
+        self.invoke('--report', run + 1, exit_code=2)
+        with sqlite3.connect(self.state) as connection:
+            self.assertEqual(connection.execute('SELECT digest, sequence FROM accepted_jobs').fetchall(),
+                             [(hashlib.sha256(self.first.read_bytes()).hexdigest(), run)])
+
+        invalid.unlink()
+        self.assertEqual([item['run'] for item in self.invoke('--inbox', self.path)['accepted']], [run + 1])
+        self.assertEqual(self.invoke('--report', run), report)
+        self.assertEqual(self.invoke('--inbox', self.path), {'accepted': []})
+
     def test_concurrent_inbox_invocations_accept_one_generation(self):
-        args = [sys.executable, '-B', str(TOOL), '--state', str(self.state), '--repo', str(self.repo),
+        args = [sys.executable, '-B', str(self.tool), '--state', str(self.state), '--repo', str(self.repo),
                 '--inbox', str(self.path)]
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
             second = subprocess.run(args, capture_output=True, text=True, timeout=15)

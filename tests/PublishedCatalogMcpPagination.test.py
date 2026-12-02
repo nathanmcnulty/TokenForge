@@ -8,13 +8,14 @@ import sys
 import tempfile
 
 MCP = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogMcp.test.py")))
-REVISION = "0" * 40
+REVISION = MCP["CATALOG"]["SYNTHETIC_REVISION"]
 
 
 @contextmanager
 def catalog(directory):
     def command(operation):
-        return [*sys.argv[1:], "catalog", operation, "--snapshot", str(directory), "--revision", REVISION]
+        return [*sys.argv[1:], "catalog", operation, "--snapshot", str(directory),
+                "--revision", REVISION.upper()]
 
     with subprocess.Popen(command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0) as process:

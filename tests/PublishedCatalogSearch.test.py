@@ -15,7 +15,7 @@ FILES = {
 APP = "12345678-0000-0000-0000-000000000001"
 RESOURCE = "12345678-0000-0000-0000-000000000002"
 OTHER = "12345678-0000-0000-0000-000000000003"
-SYNTHETIC_REVISION = "0" * 40
+SYNTHETIC_REVISION = "0123456789abcdef0123456789abcdef01234567"
 SYNTHETIC_NON_VERIFIED = "abcdef00-0000-0000-0000-000000000004"
 FILTER_OPTIONS = {"appId": "--id", "name": "--name", "resourceId": "--resource",
                   "tenancyEvidence": "--tenancy-evidence"}
@@ -188,7 +188,7 @@ def check_synthetic(executable):
         data = contract_fixture(Path(directory))
 
         def command(operation):
-            return [*executable, "catalog", operation, "--snapshot", directory, "--revision", data["revision"]]
+            return [*executable, "catalog", operation, "--snapshot", directory, "--revision", data["revision"].upper()]
 
         for operation, cases in (("search", data["searches"]), ("get", data["details"])):
             for case in cases:

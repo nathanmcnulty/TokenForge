@@ -214,8 +214,12 @@ def assemble_output(output, revision, linux, module):
         # Closed files are visible as a complete set after promotion. This
         # protects against process termination; power-loss durability needs fsync.
         promote_output(staging, output)
-    except BaseException:
-        shutil.rmtree(staging)
+    except BaseException as error:
+        try:
+            shutil.rmtree(staging)
+        except BaseException as cleanup_error:
+            error.add_note(f'Failed to remove staging directory {staging.name!r}: '
+                           f'{type(cleanup_error).__name__}: {str(cleanup_error)[:200]}')
         raise
     return summary, results
 

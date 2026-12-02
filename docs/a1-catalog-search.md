@@ -36,6 +36,37 @@ fixture entries. The first lookup exits 0 with `"Count": 0` and
 A search with no matches returns the same empty result. The second lookup
 includes both partitions and returns the one exact match.
 
+### Try the bundled fictional snapshot
+
+Copy `examples/offline-catalog/snapshot` from a trusted checkout of this
+repository to your offline machine to practice without a download. The native
+package does not include this snapshot. Its all-zero revision is a fixture label, not a
+published catalog pin; this example uses caller-labelled mode and does not
+verify provenance. Set `TF` to the installed executable and `snapshot` to the copied directory:
+
+```sh
+TF=/absolute/installed/VERSION-linux-x64/tokenforge
+snapshot=/absolute/path/to/snapshot
+revision=0000000000000000000000000000000000000000
+"$TF" catalog search --snapshot "$snapshot" --revision "$revision" --name 'Paper Lantern Archive'
+"$TF" catalog get --snapshot "$snapshot" --revision "$revision" --id 00000000-0000-4000-8000-000000000001
+```
+
+Both return one fictional entry. Try a different name to see an ordinary miss:
+exit 0, `"Count": 0` and `"Applications": []`. Broaden the search or check
+whether the entry is in the non-verified partition. An empty result is not an
+input failure.
+
+For a real snapshot, obtain its revision and trusted manifest independently as
+described below. A full but incorrect revision paired with a trusted manifest,
+or a missing snapshot directory, can both exit 1 with the same generic
+`OperationFailed` JSON. Check that the directory contains all three named files;
+then compare the requested revision with the independently trusted manifest's
+`CatalogRevision` and verify its file hashes. Restore missing inputs or use the
+correct trusted revision and retry. Do not change the manifest to make a mismatch
+pass. A malformed revision instead reports the required 40-character format.
+JSON remains the command output; these recovery instructions are separate.
+
 ## Plan
 
 1. Read the three local snapshot files, aligning verification evidence by exact AppId.

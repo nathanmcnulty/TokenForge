@@ -39,6 +39,16 @@ Replace the example paths, `VERSION`, and `TRUSTED_EXPECTED_SHA256` before runni
 
 A checksum `FAILED` result for an archive that was read means its bytes differ from the trusted hash. Check that you selected the matching version, architecture, and hash. Replace the failed file at the same path with a fresh copy of that exact archive from the trusted source, keep the trusted expected hash, and rerun the entire block. After extraction succeeds, continue with the package checks in the [operator runbook](goal6-operator-runbook.md#verify-and-install-the-complete-package).
 
+To try an offline lookup after the package checks, [copy the fictional snapshot and run the search and exact-ID examples](a1-catalog-search.md#try-the-bundled-fictional-snapshot). When setting `TF` and `snapshot`, quote each absolute path if it contains spaces.
+
+### Interpreting an offline lookup
+
+Both `catalog search` and `catalog get` exit 0 for zero matches and return JSON with `Count: 0`, an empty `Applications` array, and `CatalogRevision`. To check whether the snapshot is empty, run `catalog search` against the same snapshot with no filters and with `--include-non-verified`. If that count is zero, select a populated snapshot for the lookup or keep the empty result if you expected an empty snapshot. If it returns entries, check your filters, exact AppId, or partition.
+
+Without `--trusted-manifest`, `CatalogRevision` repeats the revision supplied by the caller in lowercase. With `--trusted-manifest`, the CLI checks the requested revision and all three snapshot file hashes against the supplied manifest before returning results. Obtain that manifest independently from a trusted source. The result has the same fields in both modes, so retain the invocation or verification record if you need to distinguish them.
+
+Missing files, invalid snapshot contents, and a wrong revision paired with a trusted manifest exit 1 with JSON on stderr and no result on stdout. Restore missing inputs, or check the file contents and hashes against the trusted manifest and use its revision. Keep the trusted manifest intact when correcting a mismatch.
+
 For an explicitly published release that includes [GitHub build provenance](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations), verification can be performed separately with a current GitHub CLI:
 
 ```sh

@@ -197,6 +197,46 @@ def check_synthetic(executable):
     print("Synthetic CLI catalog contract passed")
 
 
+def check_empty_catalog(executable):
+    with tempfile.TemporaryDirectory(prefix="catalog journey ") as directory:
+        snapshot = Path(directory) / "empty snapshot"
+        snapshot.mkdir()
+        for filename, (kind, version) in FILES.items():
+            (snapshot / filename).write_text(json.dumps({
+                "Format": kind, "SchemaVersion": version, "Applications": {},
+            }), encoding="utf-8")
+        manifest = Path(directory) / "trusted manifest.json"
+        manifest.write_text(json.dumps({
+            "SchemaVersion": 1,
+            "CatalogRevision": SYNTHETIC_REVISION,
+            "Files": {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in FILES},
+        }), encoding="utf-8")
+        expected = {"SchemaVersion": 1, "CatalogRevision": SYNTHETIC_REVISION, "Count": 0, "Applications": []}
+
+        def query(path, operation, *options):
+            result = run_bounded(f"catalog {operation}", [
+                *executable, "catalog", operation, "--snapshot", str(path),
+                "--revision", SYNTHETIC_REVISION.upper(), *options,
+            ], capture_output=True, text=True)
+            assert (result.returncode, result.stderr) == (0, ""), result
+            return json.loads(result.stdout)
+
+        for operation, options in (("search", ["--include-non-verified"]), ("get", ["--id", APP])):
+            assert query(snapshot, operation, *options) == expected
+            assert query(snapshot, operation, *options, "--trusted-manifest", str(manifest)) == expected
+
+        populated = Path(directory) / "populated snapshot"
+        populated.mkdir()
+        fixture(populated)
+        assert query(populated, "search", "--name", "No such synthetic application") == expected
+        assert query(populated, "get", "--id", OTHER) == expected
+        assert query(populated, "search", "--include-non-verified")["Count"] == 1
+        match = query(populated, "get", "--id", APP)
+        assert match["CatalogRevision"] == SYNTHETIC_REVISION and match["Count"] == 1
+        assert [row["AppId"] for row in match["Applications"]] == [APP]
+    print("Synthetic CLI empty snapshot, miss, exact match and provenance contract passed")
+
+
 def check_input_errors(executable):
     with tempfile.TemporaryDirectory(prefix="synthetic-private-path-") as directory:
         snapshot = Path(directory) / "snapshot"
@@ -404,6 +444,7 @@ if __name__ == "__main__":
     if not executable:
         raise SystemExit("Usage: python3 tests/PublishedCatalogSearch.test.py [--synthetic-only] <tokenforge command...>")
     check_synthetic(executable)
+    check_empty_catalog(executable)
     check_input_errors(executable)
     if not synthetic_only:
         with tempfile.TemporaryDirectory() as directory:

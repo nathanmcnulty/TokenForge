@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -72,26 +73,13 @@ public static class OAuthBrowserAuthorization
                             if(length>=4 && header[length-4]==13 && header[length-3]==10 && header[length-2]==13 && header[length-1]==10){ended=true;break;}
                         }
                     }
-                    Dictionary<string,string>? values=ascii && ended?Parse(Encoding.ASCII.GetString(header,0,length),port,state):null;
-                    bool valid=values!=null;
-                    string body=valid?"Sign-in callback received. You can close this tab.":"Invalid sign-in callback.";
-                    byte[] reply=Encoding.ASCII.GetBytes("HTTP/1.1 "+(valid?"200 OK":"400 Bad Request")+"\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: "+body.Length+"\r\n\r\n"+body);
-                    stream.WriteAsync(reply.AsMemory(),connection.Token).AsTask().GetAwaiter().GetResult();stream.FlushAsync(connection.Token).GetAwaiter().GetResult();
-                    if(!valid)continue;
-                    deadline.Token.ThrowIfCancellationRequested();
-                    if(values!.TryGetValue("error",out var error))
-                    {
-                        string reason=noConsent && error is "consent_required" or "interaction_required" or "login_required" or "account_selection_required"?
-                            "Silent browser authorization requires an existing session and authorization; no interactive fallback performed.":"Browser authorization was declined. Identity response details suppressed.";
-                        var codes=Regex.Matches(values.GetValueOrDefault("error_description") ?? "",@"\bAADSTS[0-9]{4,9}\b").Cast<Match>().Select(m=>m.Value).Distinct(StringComparer.Ordinal).OrderBy(x=>x,StringComparer.Ordinal).Take(5).ToArray();
-                        if(codes.Contains("AADSTS50011",StringComparer.Ordinal))reason="Identity request failed ("+string.Join(", ",codes)+"). Entra rejected the redirect URI; published metadata may differ from the current app registration. Response details suppressed.";
-                        else if(codes.Length>0)reason+=" Identity error codes: "+string.Join(", ",codes)+".";
-                        throw new BrowserDeclined(reason);
-                    }
-                    return new BrowserAuthorization(values["code"],verifier,redirect);
+                    string? callback = ascii && ended ? Encoding.ASCII.GetString(header, 0, length) : null;
+                    var result = CompleteCallback(stream, callback, port, state, verifier, redirect,
+                        noConsent, connection.Token, deadline.Token);
+                    if (result != null) return result;
                 }
                 catch(OperationCanceledException){if(deadline.IsCancellationRequested)throw;}
-                catch(System.IO.IOException){deadline.Token.ThrowIfCancellationRequested();}
+                catch(IOException){deadline.Token.ThrowIfCancellationRequested();}
                 catch(SocketException){deadline.Token.ThrowIfCancellationRequested();}
                 finally{CryptographicOperations.ZeroMemory(header);CryptographicOperations.ZeroMemory(buffer);}
             }
@@ -101,6 +89,38 @@ public static class OAuthBrowserAuthorization
         catch{throw new InvalidOperationException("Browser authorization failed. Details suppressed.");}
         finally{listener.Stop();if(random!=null)CryptographicOperations.ZeroMemory(random);if(challengeBytes!=null)CryptographicOperations.ZeroMemory(challengeBytes);}
     }
+    private static BrowserAuthorization? CompleteCallback(Stream stream, string? header, int port,
+        string state, string verifier, string redirect, bool noConsent, CancellationToken connection,
+        CancellationToken deadline)
+    {
+        var values = header == null ? null : Parse(header, port, state);
+        bool valid=values!=null;
+        string body=valid?"Sign-in callback received. You can close this tab.":"Invalid sign-in callback.";
+        byte[] reply=Encoding.ASCII.GetBytes("HTTP/1.1 "+(valid?"200 OK":"400 Bad Request")+"\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: "+body.Length+"\r\n\r\n"+body);
+        try
+        {
+            stream.WriteAsync(reply.AsMemory(), connection).AsTask().GetAwaiter().GetResult();
+            stream.FlushAsync(connection).GetAwaiter().GetResult();
+        }
+        // A failed reply must not discard a validated outcome. The overall deadline still applies.
+        catch (IOException) when (valid) { }
+        catch (SocketException) when (valid) { }
+        catch (OperationCanceledException) when (valid && connection.IsCancellationRequested) { }
+
+        if (values == null) return null;
+        deadline.ThrowIfCancellationRequested();
+        if(values.TryGetValue("error",out var error))
+        {
+            string reason=noConsent && error is "consent_required" or "interaction_required" or "login_required" or "account_selection_required"?
+                "Silent browser authorization requires an existing session and authorization; no interactive fallback performed.":"Browser authorization was declined. Identity response details suppressed.";
+            var codes=Regex.Matches(values.GetValueOrDefault("error_description") ?? "",@"\bAADSTS[0-9]{4,9}\b").Cast<Match>().Select(m=>m.Value).Distinct(StringComparer.Ordinal).OrderBy(x=>x,StringComparer.Ordinal).Take(5).ToArray();
+            if(codes.Contains("AADSTS50011",StringComparer.Ordinal))reason="Identity request failed ("+string.Join(", ",codes)+"). Entra rejected the redirect URI; published metadata may differ from the current app registration. Response details suppressed.";
+            else if(codes.Length>0)reason+=" Identity error codes: "+string.Join(", ",codes)+".";
+            throw new BrowserDeclined(reason);
+        }
+        return new BrowserAuthorization(values["code"],verifier,redirect);
+    }
+
     private sealed class BrowserDeclined:Exception{internal BrowserDeclined(string message):base(message){}}
     private static Dictionary<string,string>? Parse(string header,int port,string state)
     {

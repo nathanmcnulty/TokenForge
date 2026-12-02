@@ -120,9 +120,7 @@ public sealed class EvidenceStore : IDisposable
             while (reader.Read())
             {
                 var payload=reader.GetString(6);Bound(payload);
-                using var document = JsonDocument.Parse(payload);
-                var clean = CleanObservation(document.RootElement);
-                if(Hash(JsonSerializer.Serialize(clean))!=reader.GetString(0) || (string?)clean["TenantFingerprint"]!=(reader.IsDBNull(1)?null:reader.GetString(1)) || (string?)clean["PrincipalFingerprint"]!=(reader.IsDBNull(2)?null:reader.GetString(2)) || (string?)clean["ClientId"]!=reader.GetString(3) || (string?)clean["ResourceId"]!=reader.GetString(4) || (string?)clean["ObservedAt"]!=reader.GetString(5)) throw new InvalidOperationException("Invalid stored scope evidence.");
+                var clean = ReadObservation(reader, payload);
                 if (publicOnly)
                 {
                     var projected = new Dictionary<string, object?>(StringComparer.Ordinal);
@@ -144,13 +142,57 @@ public sealed class EvidenceStore : IDisposable
         {
             using var command = connection.CreateCommand(); command.Transaction = transaction; command.CommandText=latest ? "WITH ranked AS (SELECT *,json_extract(payload,'$.TenantFingerprint') AS tenant,json_extract(payload,'$.AppId') AS app,ROW_NUMBER() OVER(PARTITION BY json_extract(payload,'$.TenantFingerprint'),json_extract(payload,'$.AppId') ORDER BY json_extract(payload,'$.AttemptedAt') DESC,rowid DESC) AS rank FROM registration_attempts WHERE ($tenant IS NULL OR json_extract(payload,'$.TenantFingerprint')=$tenant)), cleanup AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY json_extract(payload,'$.TenantFingerprint'),json_extract(payload,'$.AppId') ORDER BY json_extract(payload,'$.AttemptedAt') DESC,rowid DESC) AS rank FROM registration_attempts WHERE ($tenant IS NULL OR json_extract(payload,'$.TenantFingerprint')=$tenant) AND json_extract(payload,'$.Outcome') IN ('CleanupRequired','CleanupResolved')) SELECT CASE WHEN json_extract(c.payload,'$.Outcome')='CleanupRequired' THEN c.id ELSE r.id END,CASE WHEN json_extract(c.payload,'$.Outcome')='CleanupRequired' THEN c.payload ELSE r.payload END FROM ranked r LEFT JOIN cleanup c ON c.rank=1 AND json_extract(c.payload,'$.TenantFingerprint') IS r.tenant AND json_extract(c.payload,'$.AppId')=r.app WHERE r.rank=1 ORDER BY json_extract(r.payload,'$.AttemptedAt'),r.id;" : "SELECT id,payload FROM registration_attempts WHERE ($tenant IS NULL OR json_extract(payload,'$.TenantFingerprint')=$tenant) ORDER BY json_extract(payload,'$.AttemptedAt'),rowid;";
             Add(command,"$tenant",tenant);
-            using var reader = command.ExecuteReader(); while (reader.Read()){var payload=reader.GetString(1);Bound(payload);using var document=JsonDocument.Parse(payload);var clean=CleanRegistration(document.RootElement);if(Hash(JsonSerializer.Serialize(clean))!=reader.GetString(0))throw new InvalidOperationException("Invalid stored registration evidence.");attempts.Add(JsonSerializer.SerializeToElement(clean));}
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var payload = reader.GetString(1); Bound(payload);
+                attempts.Add(JsonSerializer.SerializeToElement(ReadRegistration(reader, payload)));
+            }
         }
         transaction.Commit();
         var result=JsonSerializer.Serialize(new { SchemaVersion = 1, UpdatedAt = DateTimeOffset.UtcNow.ToString("o"), Observations = rows, RegistrationAttempts = attempts });
         if(Encoding.UTF8.GetByteCount(result)>64*1024*1024)throw new InvalidOperationException("Evidence export exceeds bounds.");
         return result;
     }
+    internal void ValidateSnapshot(CancellationToken cancellation)
+    {
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT id,tenant,principal,client,resource,observed,payload FROM observations;";
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+            {
+                cancellation.ThrowIfCancellationRequested();
+                _ = ReadObservation(reader, reader.GetString(6));
+            }
+        command.CommandText = "SELECT id,payload FROM registration_attempts;";
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+            {
+                cancellation.ThrowIfCancellationRequested();
+                _ = ReadRegistration(reader, reader.GetString(1));
+            }
+        transaction.Commit();
+    }
+
+    private static SortedDictionary<string, object?> ReadObservation(SqliteDataReader reader, string payload)
+    {
+        using var document = JsonDocument.Parse(payload);
+        var clean = CleanObservation(document.RootElement);
+        if(Hash(JsonSerializer.Serialize(clean))!=reader.GetString(0) || (string?)clean["TenantFingerprint"]!=(reader.IsDBNull(1)?null:reader.GetString(1)) || (string?)clean["PrincipalFingerprint"]!=(reader.IsDBNull(2)?null:reader.GetString(2)) || (string?)clean["ClientId"]!=reader.GetString(3) || (string?)clean["ResourceId"]!=reader.GetString(4) || (string?)clean["ObservedAt"]!=reader.GetString(5)) throw new InvalidOperationException("Invalid stored scope evidence.");
+        return clean;
+    }
+
+    private static SortedDictionary<string, object?> ReadRegistration(SqliteDataReader reader, string payload)
+    {
+        using var document = JsonDocument.Parse(payload);
+        var clean = CleanRegistration(document.RootElement);
+        if (Hash(JsonSerializer.Serialize(clean)) != reader.GetString(0))
+            throw new InvalidOperationException("Invalid stored registration evidence.");
+        return clean;
+    }
+
     public string Plan(IEnumerable<string> clients, int batchSize)
     {
         if (batchSize < 1 || batchSize > 1000) throw new InvalidOperationException("Invalid chunk size.");
@@ -208,14 +250,28 @@ public sealed class EvidenceStore : IDisposable
     }
     public string Pending(string plan)
     {
-        var (members, size, _) = ReadPlan(plan); var memberSet=members.ToHashSet(StringComparer.Ordinal);var completed = new HashSet<string>();
+        var (members, size, _) = ReadPlan(plan);
+        var completed = new HashSet<string>(StringComparer.Ordinal);
+        ReadCheckpoints(plan, members, completed, default);
+        return JsonSerializer.Serialize(members.Select((client, index) => new { ClientId = client, Chunk = index / size, Completed = completed.Contains(client) }).Where(x=>!x.Completed));
+    }
+
+    internal void ValidateSnapshotPlan(string plan, CancellationToken cancellation)
+    {
+        var (members, _, _) = ReadPlan(plan);
+        ReadCheckpoints(plan, members, null, cancellation);
+    }
+
+    private void ReadCheckpoints(string plan, string[] members, HashSet<string>? completed, CancellationToken cancellation)
+    {
+        var memberSet = members.ToHashSet(StringComparer.Ordinal);
         using var command = connection.CreateCommand(); command.CommandText = "SELECT client,outcome,completed FROM checkpoints WHERE plan=$plan;"; Add(command, "$plan", plan);
         using var reader = command.ExecuteReader(); while (reader.Read()){
+            cancellation.ThrowIfCancellationRequested();
             var client=reader.GetString(0);var outcome=reader.GetString(1);var date=reader.GetString(2);
             if(!memberSet.Contains(client) || outcome is not ("Succeeded" or "Failed" or "NoRedirect" or "Disabled" or "MissingRegistration" or "OwnerMismatch" or "BrokerRequired" or "ContextMismatch" or "OpaqueToken" or "NoDelegatedScp") || Date(JsonSerializer.SerializeToElement(date))!=date)throw new InvalidOperationException("Invalid stored checkpoint.");
-            completed.Add(client);
+            completed?.Add(client);
         }
-        return JsonSerializer.Serialize(members.Select((client, index) => new { ClientId = client, Chunk = index / size, Completed = completed.Contains(client) }).Where(x=>!x.Completed));
     }
     public void Complete(string plan, string client, string outcome)
     {

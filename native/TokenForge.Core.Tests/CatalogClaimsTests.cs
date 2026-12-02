@@ -52,6 +52,13 @@ static class CatalogClaimsTests
     var literal=DiscoverySourceClaims.ReadCatalog(store.Export());var literalJson=JsonSerializer.Serialize(literal);
     check(literalJson.Contains("2026-01-01T00:00:00\\u002B02:00") || literalJson.Contains("2026-01-01T00:00:00+02:00"));
    }
+   if(OperatingSystem.IsLinux()){
+    string snapshot=Path.Combine(root,"v2-copy.sqlite");
+    check(SqliteSnapshot.Save(path,snapshot,"applications").StoreVersion==2);
+    using var original=new ApplicationCatalogStore(path,true);
+    using var restored=new ApplicationCatalogStore(snapshot,true);
+    check(JsonNode.DeepEquals(JsonNode.Parse(original.Export()),JsonNode.Parse(restored.Export())));
+   }
    string legacyPath=Path.Combine(root,"legacy.sqlite"),legacyExport;
    using(var store=new ApplicationCatalogStore(legacyPath)){
     store.Update(Update(legacy:true).ToJsonString());store.Update(Update("Legacy Changed",legacy:true,date:"2026-01-02T00:00:00Z").ToJsonString());
@@ -106,6 +113,11 @@ static class CatalogClaimsTests
    using(var raw=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=badPath,Pooling=false}.ToString())){
     raw.Open();using var command=raw.CreateCommand();command.CommandText="SELECT payload FROM catalog_versions LIMIT 1;";var previous=JsonNode.Parse((string)command.ExecuteScalar()!)!;
     previous["Attributes"]!["AccessToken"]="synthetic";command.CommandText="UPDATE catalog_versions SET payload=$payload,hash=$hash;";command.Parameters.AddWithValue("$payload",previous.ToJsonString());command.Parameters.AddWithValue("$hash",Hash(previous.ToJsonString()));command.ExecuteNonQuery();
+   }
+   if(OperatingSystem.IsLinux()){
+    string invalid=Path.Combine(root,"bad-history-copy.sqlite");
+    reject(()=>SqliteSnapshot.Save(badPath,invalid,"applications"));
+    check(!File.Exists(invalid));
    }
    string invalidBefore=Bytes(badPath);reject(()=>{using var failed=new ApplicationCatalogStore(badPath);failed.Update(Update(legacy:true).ToJsonString());});check(Bytes(badPath)==invalidBefore);
    using(var raw=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=badPath,Pooling=false}.ToString())){raw.Open();using var command=raw.CreateCommand();command.CommandText="PRAGMA user_version;";check(Convert.ToInt32(command.ExecuteScalar())==1);}

@@ -72,6 +72,15 @@ static class FlowEvidenceTests
                 check(!store.Export().Contains("synthetic-secret"));
             }
             using(var reopened=new FlowEvidenceStore(path,true)) check(JsonDocument.Parse(reopened.Export()).RootElement.GetProperty("Attempts").GetArrayLength()==2);
+            string snapshot = Path.Combine(root, "flows-copy.sqlite");
+            string invalid = Path.Combine(root, "flows-invalid.sqlite");
+            if (OperatingSystem.IsLinux())
+            {
+                check(SqliteSnapshot.Save(path, snapshot, "flows").StoreVersion == 1);
+                using var restored = new FlowEvidenceStore(snapshot, readOnly: true);
+                using var export = JsonDocument.Parse(restored.Export());
+                check(export.RootElement.GetProperty("Attempts").GetArrayLength() == 2);
+            }
             using(var wrong=new EvidenceStore(Path.Combine(root,"other.sqlite"))) { }
             reject(()=>{using var wrong=new FlowEvidenceStore(Path.Combine(root,"other.sqlite"));});
             using(var raw=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString()))
@@ -82,6 +91,11 @@ static class FlowEvidenceTests
                 command.Parameters["$tenant"].Value=tenant;command.ExecuteNonQuery();command.Parameters.Clear();
                 command.CommandText="UPDATE flow_attempts SET observed=$date;";command.Parameters.AddWithValue("$date",DateTimeOffset.UtcNow.ToString("o"));command.ExecuteNonQuery();
                 using(var indexed=new FlowEvidenceStore(path,true)) reject(()=>indexed.Export());
+                if (OperatingSystem.IsLinux())
+                {
+                    reject(() => SqliteSnapshot.Save(path, invalid, "flows"));
+                    check(!File.Exists(invalid));
+                }
                 command.Parameters.Clear();command.CommandText="UPDATE flow_attempts SET payload=$payload;";command.Parameters.AddWithValue("$payload","{\"AccessToken\":\"synthetic-secret\"}");command.ExecuteNonQuery();
             }
             using(var damaged=new FlowEvidenceStore(path,true)) reject(()=>damaged.Export());

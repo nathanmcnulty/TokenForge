@@ -54,29 +54,39 @@ public static class SqliteSnapshot
             }
             cancellation.ThrowIfCancellationRequested();
             if (new FileInfo(temporary).Length > MaxBytes) throw new InvalidOperationException();
-            // Validate typed histories using existing read-only consumers before publication.
-            // Auxiliary plan/checkpoint tables are copied in full by SQLite, not reconstructed
-            // from the portable scope export.
+            // Validate the backed-up rows before publication.
             switch (domain)
             {
                 case "scopes":
                     using (var store = new EvidenceStore(temporary, readOnly: true))
                     using (var copy = Open(temporary, true))
                     {
-                        _ = store.Export();
+                        store.ValidateSnapshot(cancellation);
                         using var command = copy.CreateCommand();
                         command.CommandText = "SELECT count(*),coalesce(sum(length(payload)),0) FROM plans;";
                         using (var reader = command.ExecuteReader())
-                        { reader.Read(); if (reader.GetInt64(0) > 10000 || reader.GetInt64(1) > 64L * 1024 * 1024) throw new InvalidOperationException(); }
+                        {
+                            reader.Read();
+                            if (reader.GetInt64(0) > 10000 || reader.GetInt64(1) > 64L * 1024 * 1024)
+                                throw new InvalidOperationException();
+                        }
                         command.CommandText = "SELECT id FROM plans;";
-                        var ids = new List<string>(); using (var reader = command.ExecuteReader()) while (reader.Read()) ids.Add(reader.GetString(0));
-                        foreach (var id in ids) { cancellation.ThrowIfCancellationRequested(); _ = store.Pending(id); }
-                        command.CommandText = "SELECT 1 FROM checkpoints c LEFT JOIN plans p ON p.id=c.plan WHERE p.id IS NULL UNION ALL SELECT 1 FROM sources s LEFT JOIN observations o ON o.id=s.observation_id WHERE o.id IS NULL LIMIT 1;";
-                        if (command.ExecuteScalar() is not null) throw new InvalidOperationException();
+                        using var plans = command.ExecuteReader();
+                        while (plans.Read())
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            store.ValidateSnapshotPlan(plans.GetString(0), cancellation);
+                        }
                     }
                     break;
-                case "flows": using (var store = new FlowEvidenceStore(temporary, readOnly: true)) { _ = store.Export(); } break;
-                case "applications": using (var store = new ApplicationCatalogStore(temporary, readOnly: true)) { _ = store.Export(); } break;
+                case "flows":
+                    using (var store = new FlowEvidenceStore(temporary, readOnly: true))
+                        store.ValidateSnapshot(cancellation);
+                    break;
+                case "applications":
+                    using (var store = new ApplicationCatalogStore(temporary, readOnly: true))
+                        store.ValidateSnapshot(cancellation);
+                    break;
             }
             using (var file = new FileStream(temporary, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) file.Flush(true);
             string hash; using (var input = File.OpenRead(temporary)) hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();

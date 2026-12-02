@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,6 +9,81 @@ using TokenForge.Core.V0180;
 
 static class BrowserAuthorizationTests
 {
+    public static void RunReplyFailureChecks(Action<bool> check)
+    {
+        const int port = 12345;
+        const string redirect = "http://localhost:12345/";
+        var complete = typeof(OAuthBrowserAuthorization).GetMethod("CompleteCallback",
+            BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        BrowserAuthorization? Complete(Stream reply, string query, CancellationToken connection = default,
+            CancellationToken deadline = default)
+        {
+            string header = $"GET /?{query} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n";
+            try
+            {
+                return (BrowserAuthorization?)complete.Invoke(null,
+                    [reply, header, port, "synthetic-state", "synthetic-verifier", redirect, true, connection, deadline]);
+            }
+            catch (TargetInvocationException e) when (e.InnerException != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw();
+                throw;
+            }
+        }
+
+        const string success = "state=synthetic-state&code=synthetic-code";
+        foreach (bool failOnFlush in new[] { false, true })
+        {
+            using var reply = new FailingReplyStream(failOnFlush);
+            using var result = Complete(reply, success);
+            check(result != null && result.RedirectUri == redirect &&
+                new NetworkCredential("", result.Code).Password == "synthetic-code" &&
+                new NetworkCredential("", result.Verifier).Password == "synthetic-verifier");
+
+            try
+            {
+                using var declined = Complete(reply,
+                    "state=synthetic-state&error=access_denied&error_description=synthetic-detail%20AADSTS53003");
+                throw new Exception("Expected a validated decline.");
+            }
+            catch (Exception e) when (e.GetType().Name == "BrowserDeclined")
+            {
+                check(e.Message == "Browser authorization was declined. Identity response details suppressed. Identity error codes: AADSTS53003.");
+            }
+        }
+
+        using var failingWrite = new FailingReplyStream(false);
+        using var connection = new CancellationTokenSource();
+        connection.Cancel();
+        using var afterConnectionTimeout = Complete(failingWrite, success, connection.Token);
+        check(afterConnectionTimeout != null);
+
+        using var overallDeadline = new CancellationTokenSource();
+        overallDeadline.Cancel();
+        try
+        {
+            using var expired = Complete(failingWrite, success, connection.Token, overallDeadline.Token);
+            throw new Exception("Expected overall cancellation.");
+        }
+        catch (OperationCanceledException e)
+        {
+            check(e.CancellationToken == overallDeadline.Token);
+        }
+    }
+
+    private sealed class FailingReplyStream(bool failOnFlush) : MemoryStream
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return failOnFlush ? ValueTask.CompletedTask : ValueTask.FromException(new IOException("Synthetic write failure."));
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) =>
+            Task.FromException(new IOException("Synthetic flush failure."));
+    }
+
     static OAuthRequest Plan() => new() {ClientId="11111111-1111-1111-1111-111111111111",ResourceId="00000003-0000-0000-c000-000000000000",ResourceUri="https://graph.microsoft.com",RedirectUri="http://localhost",Scopes=["User.Read"],OAuthScopes=["https://graph.microsoft.com/User.Read"]};
     static string Send(int port,string target,string? headers=null)
     {
@@ -17,6 +93,7 @@ static class BrowserAuthorizationTests
     }
     public static void Run(Action<bool> check,Action<Action> reject)
     {
+        RunReplyFailureChecks(check);
         var readBody=typeof(ProfileTokenApi).GetMethod("ReadIdentityBody",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
         using(var listener=new TcpListener(IPAddress.Loopback,0)){
             listener.Start();int p=((IPEndPoint)listener.LocalEndpoint).Port;

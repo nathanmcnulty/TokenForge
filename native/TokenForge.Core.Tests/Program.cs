@@ -17,6 +17,12 @@ if(args.Length==1 && args[0]=="--snapshot-only"){SqliteSnapshotChecks.Run(Check,
 if(args.Length==1 && args[0]=="--collector-only"){FlowEvidenceTests.Run(Check,Reject);count+=ResearchCohortTests.Run();Console.WriteLine($"{count} collector checks passed.");return 0;}
 if(args.Length==1 && args[0]=="--discovery-claims-only"){DiscoverySourceClaimChecks.Run(Check,Reject);Console.WriteLine($"{count} source-claim checks passed.");return 0;}
 if(args.Length==1 && args[0]=="--catalog-claims-only"){CatalogClaimsTests.Run(Check,Reject);Console.WriteLine($"{count} catalog-claim checks passed.");return 0;}
+if (args.Length == 1 && args[0] == "--browser-reply-only")
+{
+    BrowserAuthorizationTests.RunReplyFailureChecks(Check);
+    Console.WriteLine($"{count} browser reply checks passed.");
+    return 0;
+}
 SqliteSnapshotChecks.Run(Check,Reject);
 DiscoverySourceClaimChecks.Run(Check,Reject);
 CatalogClaimsTests.Run(Check,Reject);

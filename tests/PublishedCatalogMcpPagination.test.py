@@ -31,6 +31,52 @@ def catalog(directory):
                 process.wait()
 
 
+def check_compact(client, full, arguments, names):
+    compact = client.result("search_applications", dict(arguments, projection="compact"))
+    assert compact == {
+        **full,
+        "Applications": [
+            {**{key: value for key, value in row.items() if key != "MatchingEvidence"}, "MatchedNames": matched}
+            for row, matched in zip(full["Applications"], names, strict=True)
+        ],
+    }
+    return compact
+
+
+def check_discovery(client, fixture):
+    arguments = {"name": "synthetic app"}
+    full = client.result("search_applications", arguments)
+    assert client.result("search_applications", dict(arguments, projection="full")) == full
+    compact = check_compact(client, full, arguments, [["Synthetic App"], ["Synthetic App"]])
+    selected, = (row for row in compact["Applications"]
+                 if row["VerificationEvidence"]["OwnerOutsideTargetTenant"])
+    get = {"appId": selected["AppId"]}
+    detail = client.result("get_application", get)
+    MCP["check_expected"](detail, fixture["details"][0], fixture["revision"])
+    names = [claim["Claim"]["Name"] for record in detail["Applications"][0]["MatchingEvidence"]
+             for claim in record["Claims"]]
+    assert names == ["Synthetic App", "Alternate Name"]
+
+    arguments = {"includeNonVerified": True, "pageSize": 2}
+    first = client.result("search_applications", arguments)
+    check_compact(client, first, arguments, [["Alternate Name", "Synthetic App"]] * 2)
+    second_arguments = dict(arguments, offset=first["NextOffset"])
+    second = client.result("search_applications", second_arguments)
+    check_compact(client, second, second_arguments, [[], []])
+    assert second["NextOffset"] is None
+    app, = (row for row in second["Applications"] if row["Partition"] == "NonVerified")
+    result = client.result("get_application", {"appId": app["AppId"], "includeNonVerified": True})
+    MCP["check_expected"](result, fixture["details"][2], fixture["revision"])
+    empty_arguments = dict(arguments, offset=2147483647)
+    empty = client.result("search_applications", empty_arguments)
+    check_compact(client, empty, empty_arguments, [])
+
+    permission = fixture["searches"][5]
+    full = client.result("search_applications", permission["arguments"])
+    MCP["check_expected"](full, permission, fixture["revision"])
+    check_compact(client, full, permission["arguments"], [["Synthetic App"]])
+
+
 def check_projection(directory):
     # LastSeenAt is read during evidence projection. A non-string value makes
     # projection fail for that row, while the row still qualifies for counting.
@@ -83,6 +129,7 @@ def main():
         with catalog(directory) as (command, client):
             for size in (1, 2):
                 MCP["check_queries"](command, client, fixture, page_size=size)
+            check_discovery(client, fixture)
     with tempfile.TemporaryDirectory() as directory:
         check_projection(Path(directory))
 

@@ -32,7 +32,8 @@ internal static class NativeCatalogMcpServer
                 "tenancyEvidence":{"enum":["owner-outside-target-tenant","owner-not-outside-target-tenant","unknown"]},
                 "includeNonVerified":{"type":"boolean","default":false},
                 "pageSize":{"type":"integer","minimum":1,"maximum":100,"default":25},
-                "offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0}
+                "offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0},
+                "projection":{"enum":["full","compact"],"default":"full","description":"Compact discovery returns matched names and verification fields in place of MatchingEvidence. Use get_application with the selected AppId and the same includeNonVerified setting for full application evidence. Use full search when you need evidence specific to the filters."}
               }
             }
           },
@@ -73,7 +74,7 @@ internal static class NativeCatalogMcpServer
 
     private sealed record SearchArguments(string? AppId, string? Name, string? ResourceId,
         string[]? Scopes, string? TenancyEvidence, bool IncludeNonVerified = false,
-        int PageSize = DefaultPageSize, int Offset = 0);
+        int PageSize = DefaultPageSize, int Offset = 0, string Projection = "full");
 
     private sealed record GetArguments(string AppId, bool IncludeNonVerified = false);
 
@@ -224,6 +225,8 @@ internal static class NativeCatalogMcpServer
             throw new InvalidOperationException("name must be non-blank and at most 4096 characters.");
         if (args.Scopes?.Any(scope => !ValidFilter(scope)) == true)
             throw new InvalidOperationException("Each scope must be non-blank and at most 4096 characters.");
+        if (args.Projection is not ("full" or "compact"))
+            throw new InvalidOperationException("projection must be full or compact.");
 
         var result = catalog.Search(new PublishedCatalogQuery(
             args.AppId == null ? null : ParseId(args.AppId, "appId"),
@@ -238,9 +241,20 @@ internal static class NativeCatalogMcpServer
         {
             result.SchemaVersion, result.CatalogRevision, result.Count,
             Offset = args.Offset, PageSize = args.PageSize, NextOffset = nextOffset,
-            result.Applications
+            Applications = args.Projection == "compact"
+                ? CompactApplications(result.Applications) : (object)result.Applications
         };
     }
+
+    private static object CompactApplications(IReadOnlyList<PublishedCatalogMatch> applications) =>
+        applications.Select(row => new
+        {
+            row.AppId, row.Partition, row.VerificationEvidence, row.Disposition, row.Reason, row.UnknownFields,
+            MatchedNames = row.MatchingEvidence.SelectMany(record => record.Claims)
+                .Select(claim => claim.Claim.TryGetValue("Name", out var name) && name.ValueKind == JsonValueKind.String
+                    ? name.GetString() : null)
+                .OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+        }).ToArray();
 
     private static PublishedCatalogResult Get(PublishedCatalog catalog, GetArguments args) =>
         catalog.GetApplication(ParseId(args.AppId, "appId"), args.IncludeNonVerified);

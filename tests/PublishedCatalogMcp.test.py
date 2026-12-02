@@ -94,7 +94,9 @@ def initialize_client(client):
     assert initialize["protocolVersion"] == "2025-11-25"
     assert "tools" in initialize["capabilities"]
     client.send("notifications/initialized", notification=True)
-    tools = client.send("tools/list")["result"]["tools"]
+    listing = client.send("tools/list")["result"]
+    assert "nextCursor" not in listing
+    tools = listing["tools"]
     assert {tool["name"] for tool in tools} == {"search_applications", "get_application"}
     assert all(tool["inputSchema"]["type"] == "object" for tool in tools)
     assert all(tool["annotations"]["readOnlyHint"] and not tool["annotations"]["openWorldHint"] for tool in tools)
@@ -264,13 +266,30 @@ def check_protocol(executable, snapshot, revision):
     for result in (detail, plan):
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
 
+    search = next(tool for tool in tools["tools"] if tool["name"] == "search_applications")
+    projection = search["inputSchema"]["properties"]["projection"]
+    assert projection["enum"] == ["full", "compact"] and projection["default"] == "full"
+    compact = {"name": search["name"], "arguments": {"projection": "compact"}}
+    modern = exchange("MCP projection arguments", [
+        request("initialize", 1, params={"protocolVersion": "2025-11-25"}),
+        initialized,
+        request("tools/call", 2, params=compact),
+        *(request("tools/call", index, params=dict(compact, arguments={"projection": value}))
+          for index, value in enumerate(("COMPACT", "", True, None), start=3)),
+    ])
+    assert all(response["error"]["code"] == -32602 for response in modern[2:])
+    compact_result = modern[1]["result"]
+    assert json.loads(compact_result["content"][0]["text"]) == compact_result["structuredContent"]
+
     legacy = exchange("MCP legacy protocol batch", [
         request("initialize", 1, params={"protocolVersion": "2025-03-26"}),
         initialized,
         request("tools/call", 2, params=lookup),
+        request("tools/call", 3, params=compact),
     ])
     assert legacy[0]["result"]["protocolVersion"] == "2025-03-26"
     assert legacy[1]["result"] == {"content": detail["content"]}
+    assert legacy[2]["result"] == {"content": compact_result["content"]}
     print("Synthetic MCP: error codes, ID correlation, notification silence, recovery, and legacy payloads passed")
 
 

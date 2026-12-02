@@ -1,4 +1,5 @@
 """Walk a fresh stdio MCP connection and compare it with the native CLI."""
+from concurrent.futures import Future
 import json
 import os
 from pathlib import Path
@@ -6,17 +7,36 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 
 FIXTURE = Path(__file__).with_name("fixtures") / "a2-catalog-mcp.json"
 CATALOG = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
 cli = CATALOG["cli"]
+run_bounded = CATALOG["run_bounded"]
 FILES = CATALOG["FILES"]
 
 
 class Client:
-    def __init__(self, process):
+    def __init__(self, process, *, timeout=10):
+        # Callers supply unbuffered binary pipes so reads return available bytes.
         self.process = process
+        self.timeout = timeout
         self.request_id = 0
+        self.pending = bytearray()
+
+    def _exchange(self, payload, label, notification):
+        remaining = memoryview(payload)
+        while remaining:
+            remaining = remaining[self.process.stdin.write(remaining):]
+        if notification:
+            return None
+        while (end := self.pending.find(b"\n")) < 0:
+            chunk = self.process.stdout.read(65536)
+            assert chunk, f"Server closed stdout before completing {label}"
+            self.pending.extend(chunk)
+        response = json.loads(self.pending[:end])
+        del self.pending[:end + 1]
+        return response
 
     def send(self, method, params=None, *, notification=False):
         message = {"jsonrpc": "2.0", "method": method}
@@ -25,13 +45,30 @@ class Client:
         if not notification:
             self.request_id += 1
             message["id"] = self.request_id
-        self.process.stdin.write(json.dumps(message) + "\n")
-        self.process.stdin.flush()
+        label = f"MCP {method}"
+        if method == "tools/call":
+            label += f" ({params['name']})"
+        payload = (json.dumps(message) + "\n").encode("utf-8")
+        result = Future()
+
+        def exchange():
+            try:
+                result.set_result(self._exchange(payload, label, notification))
+            except BaseException as error:
+                result.set_exception(error)
+
+        # Anonymous pipes are blocking on Windows. Keep both halves of the
+        # exchange on one worker and enforce a single deadline from this thread.
+        worker = Thread(target=exchange, daemon=True)
+        worker.start()
+        worker.join(self.timeout)
+        if worker.is_alive():
+            self.process.kill()
+            self.process.wait()
+            raise TimeoutError(f"{label} timed out after {self.timeout:g}s")
+        response = result.result()
         if notification:
             return
-        line = self.process.stdout.readline()
-        assert line, f"Server closed stdout during {method}"
-        response = json.loads(line)
         assert response["jsonrpc"] == "2.0" and response["id"] == self.request_id, response
         return response
 
@@ -140,12 +177,12 @@ def check_protocol(executable, snapshot, revision):
     def command(operation):
         return [*executable, "catalog", operation, "--snapshot", str(snapshot), "--revision", revision]
 
-    def exchange(messages):
+    def exchange(label, messages):
         server = command("mcp") + ["--authorized-client-id", client_id]
         stdin = "\n".join(message if isinstance(message, str) else json.dumps(message)
                           for message in messages) + "\n"
-        process = subprocess.run(server, input=stdin, capture_output=True, text=True,
-                                 encoding="utf-8", timeout=10, check=True)
+        process = run_bounded(label, server, input=stdin, capture_output=True, text=True,
+                              encoding="utf-8", timeout=10, check=True)
         assert not process.stderr, process.stderr
         responses = [json.loads(line) for line in process.stdout.splitlines()]
         assert all(response["jsonrpc"] == "2.0" for response in responses)
@@ -177,7 +214,7 @@ def check_protocol(executable, snapshot, revision):
         (request("initialize", 43, params={"protocolVersion": 42}), 43, -32602),
         (request("tools/list", 44), 44, -32601),
     ]
-    responses = exchange([
+    responses = exchange("MCP protocol batch", [
         *(message for message, _, _ in errors),
         initialized,
         request("initialize", 45, params={"protocolVersion": "2025-11-25"}),
@@ -227,7 +264,7 @@ def check_protocol(executable, snapshot, revision):
     for result in (detail, plan):
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
 
-    legacy = exchange([
+    legacy = exchange("MCP legacy protocol batch", [
         request("initialize", 1, params={"protocolVersion": "2025-03-26"}),
         initialized,
         request("tools/call", 2, params=lookup),
@@ -242,7 +279,7 @@ def check_snapshot(executable, directory, fixture, *, published, trust_options=(
         return [*executable, "catalog", operation, "--snapshot", directory, "--revision", fixture["revision"], *trust_options]
 
     with subprocess.Popen(command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          text=True, encoding="utf-8") as process:
+                          bufsize=0) as process:
         try:
             client = Client(process)
             initialize_client(client)
@@ -250,10 +287,14 @@ def check_snapshot(executable, directory, fixture, *, published, trust_options=(
             if published:
                 check_published_protocol(client)
             process.stdin.close()
-            assert process.wait(timeout=5) == 0
+            try:
+                assert process.wait(timeout=5) == 0
+            except subprocess.TimeoutExpired:
+                raise TimeoutError("MCP shutdown timed out after 5s") from None
         finally:
             if process.poll() is None:
                 process.kill()
+            process.wait()
 
 
 def main():
@@ -275,8 +316,9 @@ def main():
     git_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     with tempfile.TemporaryDirectory() as directory:
         for filename in FILES:
-            data = subprocess.check_output(
-                ["git", "--no-replace-objects", "show", f"{revision}:{filename}"], env=git_env)
+            data = run_bounded(f"read pinned catalog blob {filename}",
+                               ["git", "--no-replace-objects", "show", f"{revision}:{filename}"],
+                               env=git_env, stdout=subprocess.PIPE, check=True).stdout
             (Path(directory) / filename).write_bytes(data)
 
         check_snapshot(executable, directory, fixture, published=True)

@@ -29,8 +29,8 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run(command, **options):
-    return subprocess.run(command, capture_output=True, text=True, timeout=120, **options)
+def run(label, command, **options):
+    return CONTRACT["run_bounded"](label, command, capture_output=True, text=True, timeout=120, **options)
 
 
 def check_rows(rows, fixture):
@@ -87,10 +87,12 @@ def qualify(args, work):
     }), encoding="utf-8")
 
     venv = work / "venv"
-    subprocess.run([sys.executable, "-I", "-m", "venv", venv], cwd=cwd, check=True, timeout=120)
+    CONTRACT["run_bounded"]("create Python qualification venv",
+                            [sys.executable, "-I", "-m", "venv", venv], cwd=cwd, check=True, timeout=120)
     python = venv / "bin/python"
-    subprocess.run([python, *PYTHON["PIP"], "install", "--no-index", "--no-deps", args.wheel],
-                   cwd=cwd, check=True, timeout=120)
+    CONTRACT["run_bounded"]("install qualification wheel",
+                            [python, *PYTHON["PIP"], "install", "--no-index", "--no-deps", args.wheel],
+                            cwd=cwd, check=True, timeout=120)
 
     shutil.copyfile(TESTS.parent / "global.json", work / "global.json")
     feed = work / "feed"
@@ -108,13 +110,13 @@ def qualify(args, work):
     os.chdir(cwd)
     try:
         versions = {
-            "native": json.loads(run([exe, "--version"], check=True).stdout)["Version"],
-            "powershell": run(["pwsh", "-NoProfile", "-NonInteractive", "-Command",
+            "native": json.loads(run("native version", [exe, "--version"], check=True).stdout)["Version"],
+            "powershell": run("PowerShell version", ["pwsh", "-NoProfile", "-NonInteractive", "-Command",
                                '$PSVersionTable.PSVersion.ToString(); [Environment]::Version.ToString()'],
                               check=True).stdout.splitlines(),
-            "python": run([python, "-I", "--version"], check=True).stdout.strip(),
-            "dotnetSdk": run(["dotnet", "--version"], check=True).stdout.strip(),
-            "dotnetRuntimes": run(["dotnet", "--list-runtimes"], check=True).stdout.splitlines(),
+            "python": run("Python version", [python, "-I", "--version"], check=True).stdout.strip(),
+            "dotnetSdk": run(".NET SDK version", ["dotnet", "--version"], check=True).stdout.strip(),
+            "dotnetRuntimes": run(".NET runtime inventory", ["dotnet", "--list-runtimes"], check=True).stdout.splitlines(),
         }
         print(json.dumps({"runtimes": versions, "catalogResultSchema": 1, "trustedManifestSchema": 1,
                           "snapshotSchemas": CONTRACT["FILES"], "mcpProtocol": "2025-11-25"}), flush=True)
@@ -138,7 +140,7 @@ def qualify(args, work):
                     stream.write(b"\n")
                 for operation, options in (("search", []), ("get", ["--id", fixture["details"][0]["ids"][0]]),
                                            ("mcp", [])):
-                    result = run(command(operation) + options, input="")
+                    result = run(f"catalog {operation} refusal", command(operation) + options, input="")
                     assert result.returncode == 1 and not result.stdout, result
                     error = json.loads(result.stderr)
                     assert error["Code"] == "OperationFailed", error
@@ -149,11 +151,12 @@ def qualify(args, work):
                 # This walkthrough also checks the CLI envelope against every fixture case.
                 MCP["check_snapshot"]([exe], snapshot, fixture, published=False, trust_options=trust_options)
 
-            ps = run(ps_command, check=True)
+            ps = run(f"PowerShell catalog {mode}", ps_command, check=True)
             assert not ps.stderr, ps.stderr
-            run([python, "-I", TESTS / Path(__file__).name, "--installed", exe, snapshot, contract_path, trusted, mode],
+            run(f"installed Python catalog {mode}",
+                [python, "-I", TESTS / Path(__file__).name, "--installed", exe, snapshot, contract_path, trusted, mode],
                 check=True)
-            nuget = run(nuget_command, input=json.dumps(fixture), check=True)
+            nuget = run(f"NuGet catalog {mode}", nuget_command, input=json.dumps(fixture), check=True)
             actual = json.loads(nuget.stdout)
             if mode == "refusal":
                 assert not ps.stdout and actual["Type"] == "InvalidDataException", actual

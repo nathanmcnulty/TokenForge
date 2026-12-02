@@ -26,7 +26,7 @@ def main():
         for configured in (False, True):
             options = ["--authorized-client-id", CLIENT] if configured else []
             with subprocess.Popen(server + options, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True, encoding="utf-8") as process:
+                                  stderr=subprocess.PIPE, bufsize=0) as process:
                 rpc = a2["Client"](process)
                 rpc.send("initialize", {"protocolVersion": "2025-11-25"})
                 rpc.send("notifications/initialized", notification=True)

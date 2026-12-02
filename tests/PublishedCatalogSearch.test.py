@@ -21,11 +21,19 @@ FILTER_OPTIONS = {"appId": "--id", "name": "--name", "resourceId": "--resource",
                   "tenancyEvidence": "--tenancy-evidence"}
 
 
+def run_bounded(label, command, *, timeout=15, **options):
+    try:
+        return subprocess.run(command, timeout=timeout, **options)
+    except subprocess.TimeoutExpired:
+        # subprocess.run kills and reaps the child before raising.
+        raise TimeoutError(f"{label} timed out after {timeout:g}s") from None
+
+
 def run(snapshot, operation, *options, revision=PIN):
-    return subprocess.check_output([
+    return run_bounded(f"catalog {operation}", [
         *sys.argv[1:], "catalog", operation, "--snapshot", str(snapshot),
         "--revision", revision, *options,
-    ])
+    ], stdout=subprocess.PIPE, check=True).stdout
 
 
 def search(snapshot, *options):
@@ -59,7 +67,7 @@ def fixture(snapshot, *claim_grants, owner_outside=True):
         }), encoding="utf-8")
 
 
-def cli(command, operation, arguments):
+def cli(command, operation, arguments, *, timeout=15):
     options = []
     for key, value in arguments.items():
         if key == "scopes":
@@ -70,7 +78,9 @@ def cli(command, operation, arguments):
                 options.append("--include-non-verified")
         else:
             options.extend([FILTER_OPTIONS[key], value])
-    return json.loads(subprocess.check_output(command(operation) + options))
+    result = run_bounded(f"catalog {operation}", command(operation) + options, timeout=timeout,
+                         stdout=subprocess.PIPE, check=True)
+    return json.loads(result.stdout)
 
 
 def contract_fixture(snapshot):
@@ -188,9 +198,9 @@ def check_synthetic(executable):
 
 def check_help(snapshot):
     def invoke(*args, input=None):
-        return subprocess.run(
-            [*sys.argv[1:], *args], input=input or "", text=True,
-            capture_output=True, timeout=15,
+        return run_bounded(
+            "CLI " + (" ".join(args[:2] if args[:1] == ("catalog",) else args[:1]) or "(no arguments)"),
+            [*sys.argv[1:], *args], input=input or "", text=True, capture_output=True,
         )
 
     def help_text(*args):
@@ -260,8 +270,9 @@ def check():
     with tempfile.TemporaryDirectory() as directory:
         snapshot = Path(directory)
         for file in FILES:
-            data = subprocess.check_output(
-                ["git", "--no-replace-objects", "show", f"{PIN}:{file}"], env=git_env)
+            data = run_bounded(f"read pinned catalog blob {file}",
+                               ["git", "--no-replace-objects", "show", f"{PIN}:{file}"],
+                               env=git_env, stdout=subprocess.PIPE, check=True).stdout
             (snapshot / file).write_bytes(data)
 
         expected = json.loads((snapshot / "applications.verified-evidence.json").read_bytes())["Applications"]

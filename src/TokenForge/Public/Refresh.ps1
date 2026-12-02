@@ -9,16 +9,26 @@ function ConvertTo-TokenForgeRefreshHistory {
  $history=if($PSBoundParameters.ContainsKey('HistoryJson')){$HistoryJson}else{[NullString]::Value}
  [TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([TokenForge.Core.AdminWorkflows]::CaptureRefreshEvidence($PlanJson,$SnapshotJson,$history))
 }
+function Resolve-TokenForgeRefreshPath {
+ param([string]$Path)
+ $provider=$null;$drive=$null
+ $fullPath=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path,[ref]$provider,[ref]$drive)
+ if($provider.Name -ne 'FileSystem'){throw 'Refresh state requires a filesystem path.'}
+ $fullPath
+}
+function Read-TokenForgeRefreshStatus {
+ param([string]$PlanJson,[string]$FullPath)
+ $run=[TokenForge.Core.AdminWorkflows]::OpenExistingRefreshRun($PlanJson,$FullPath)
+ try{[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson($run.Status())}finally{$run.Dispose()}
+}
 function Get-TokenForgeRefreshStatus {
  [CmdletBinding()]param([Parameter(Mandatory)][string]$PlanJson,[Parameter(Mandatory)][string]$StatePath)
- if(-not(Test-Path -LiteralPath $StatePath -PathType Leaf)){throw 'Saved refresh state is required.'}
- $run=[TokenForge.Core.AdminWorkflows]::OpenRefreshRun($PlanJson,$StatePath)
- try{[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson($run.Status())}finally{$run.Dispose()}
+ Read-TokenForgeRefreshStatus $PlanJson (Resolve-TokenForgeRefreshPath $StatePath)
 }
 function Export-TokenForgeRefreshHistory {
  [CmdletBinding()]param([Parameter(Mandatory)][string]$PlanJson,[Parameter(Mandatory)][string]$StatePath,[string]$HistoryJson)
- if(-not(Test-Path -LiteralPath $StatePath -PathType Leaf)){throw 'Saved refresh state is required.'}
- $run=[TokenForge.Core.AdminWorkflows]::OpenRefreshRun($PlanJson,$StatePath)
+ $fullPath=Resolve-TokenForgeRefreshPath $StatePath
+ $run=[TokenForge.Core.AdminWorkflows]::OpenExistingRefreshRun($PlanJson,$fullPath)
  try{
   $history=if($PSBoundParameters.ContainsKey('HistoryJson')){$HistoryJson}else{[NullString]::Value}
   [TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson($run.ProjectHistory($history))
@@ -27,9 +37,10 @@ function Export-TokenForgeRefreshHistory {
 function Invoke-TokenForgeRefresh {
  [CmdletBinding()]param([Parameter(Mandatory)][string]$PlanJson,[Parameter(Mandatory)][string]$AccountStateDirectory,[securestring]$EstsAuth,[ValidateSet('ESTSAUTH','ESTSAUTHPERSISTENT')][string]$CookieName='ESTSAUTH',[Threading.CancellationToken]$CancellationToken=[Threading.CancellationToken]::None,[switch]$OperationCheck)
  $plan=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([TokenForge.Core.AdminWorkflows]::ValidateRefresh($PlanJson))
- $path=Join-Path $AccountStateDirectory refresh-run.json
+ $AccountStateDirectory=Resolve-TokenForgeRefreshPath $AccountStateDirectory
+ $path=[IO.Path]::Combine($AccountStateDirectory,'refresh-run.json')
  foreach($row in @($plan.Candidates|Where-Object Selected)){
-  if(Test-Path -LiteralPath $path){$status=Get-TokenForgeRefreshStatus -PlanJson $PlanJson -StatePath $path;$request=@($status.Requests|Where-Object RequestId -CEQ $row.RequestId)[0];if($request.Status -ceq 'Complete'){continue};if($request.Status -cin @('InFlightUnknown','Interrupted')){return $status}}
+  if([IO.File]::Exists($path)){$status=Read-TokenForgeRefreshStatus $PlanJson $path;$request=@($status.Requests|Where-Object RequestId -CEQ $row.RequestId)[0];if($request.Status -ceq 'Complete'){continue};if($request.Status -cin @('InFlightUnknown','Interrupted')){return $status}}
   $result=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([TokenForge.Core.AdminWorkflows]::AcquireRefresh($PlanJson,$AccountStateDirectory,$row.RequestId,$EstsAuth,$CookieName,$CancellationToken,$null,$null,$null,$OperationCheck.IsPresent))
   $result
   if(-not $EstsAuth -or ($result.Contains('Run') -and $result.Run.InFlightUnknownCount -gt 0)){return}
@@ -37,5 +48,6 @@ function Invoke-TokenForgeRefresh {
 }
 function Move-TokenForgeRefreshPlan {
  [CmdletBinding()]param([Parameter(Mandatory)][string]$PlanJson,[Parameter(Mandatory)][string]$AccountStateDirectory)
+ $AccountStateDirectory=Resolve-TokenForgeRefreshPath $AccountStateDirectory
  $null=[TokenForge.Core.AdminWorkflows]::AdvanceRefreshRun($PlanJson,$AccountStateDirectory)
 }

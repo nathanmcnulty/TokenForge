@@ -15,6 +15,18 @@ Describe 'Goal 4 native and PowerShell offline contracts' -Skip:(-not $hasNative
   $out=& $env:TOKENFORGE_TEST_NATIVE refresh plan --input-path $bad --json 2>&1;$LASTEXITCODE|Should -Be 1;($out -join "`n")|Should -Not -Match 'synthetic-secret'
   $null=& $env:TOKENFORGE_TEST_NATIVE refresh plan --input-path $bad --input-path $bad --json 2>&1;$LASTEXITCODE|Should -Be 1
  }
+ It 'refuses status and projection for an absent journal' {
+  $planPath=Join-Path $root plan.json
+  $statePath=Join-Path $root missing.json
+  [IO.File]::WriteAllText($planPath,((Plan-Refresh (New-RefreshInput))|ConvertTo-Json -Depth 100 -Compress))
+  [IO.File]::SetUnixFileMode($planPath,[IO.UnixFileMode]384)
+  foreach($command in @('status','project')){
+   $out=& $env:TOKENFORGE_TEST_NATIVE refresh $command --plan-path $planPath --state-path $statePath --json 2>&1
+   $LASTEXITCODE|Should -Be 1
+   ($out -join "`n")|Should -Match 'OperationFailed'
+   Test-Path -LiteralPath $statePath|Should -BeFalse
+  }
+ }
  It 'validates history for a native zero-terminal projection (<Case>)' -ForEach @(
   @{Case='Malformed';Valid=$false},@{Case='Wrong schema';Valid=$false},@{Case='Empty valid';Valid=$true},@{Case='Saved valid';Valid=$true}
  ) {

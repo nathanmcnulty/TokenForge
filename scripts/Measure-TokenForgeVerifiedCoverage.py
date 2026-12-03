@@ -13,7 +13,8 @@ import subprocess
 from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, decode
 
 
-CHUNK_PATH = re.compile(r'scopes/chunk-[0-9]{4,6}\.json')
+WEEKLY_SCOPE_PATH = re.compile(r'scopes/chunk-[0-9]{4,6}\.json')
+SUPPLEMENTAL_SCOPE_PATH = re.compile(r'observations/scopes-[0-9a-f]{12}\.json')
 RECEIPT_PATHS = {'coverage-shallow.json': 'Shallow', 'coverage-deep.json': 'Deep'}
 CATALOG_PATHS = ('applications.json', 'applications.non-verified.json', 'applications.verified-evidence.json')
 DISCLAIMER = 'Observed scopes are session/tenant dependent, not universal consent or guaranteed API access.'
@@ -136,9 +137,12 @@ def receipt(document, mode):
 
 def build_report(catalog, scope_chunks, coverage_receipts):
     files = regular_files(catalog)
-    inventory = {path for path in files if CHUNK_PATH.fullmatch(path)}
+    weekly_paths = {path for path in files if WEEKLY_SCOPE_PATH.fullmatch(path)}
+    supplemental_paths = {path for path in files if SUPPLEMENTAL_SCOPE_PATH.fullmatch(path)}
+    inventory = weekly_paths | supplemental_paths
     if len(scope_chunks) != len(set(scope_chunks)) or set(scope_chunks) - inventory:
-        raise ValueError('Select distinct committed scope paths of the form scopes/chunk-NNNN.json')
+        raise ValueError('Select distinct committed weekly (scopes/chunk-NNNN.json) or supplemental '
+                         '(observations/scopes-<hash12>.json) scope paths')
     if len(coverage_receipts) != len(set(coverage_receipts)) or set(coverage_receipts) - (RECEIPT_PATHS.keys() & files):
         raise ValueError('Select distinct committed shallow or deep aggregate receipt paths')
     if set(CATALOG_PATHS) - files:
@@ -196,6 +200,8 @@ def build_report(catalog, scope_chunks, coverage_receipts):
         'scopeExports': {
             'selection': selection,
             'availablePaths': sorted(inventory),
+            'availableWeeklyPaths': sorted(weekly_paths),
+            'availableSupplementalPaths': sorted(supplemental_paths),
             'sources': sources,
             'missingRecordStatus': 'absentFromSuppliedPublishedExports' if selection == 'complete' else 'unknown',
             'disclaimer': DISCLAIMER,
@@ -216,7 +222,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog-repo', type=Path, default=Path('.'))
     parser.add_argument('--catalog-commit', required=True, help='Full pinned catalog commit SHA')
-    parser.add_argument('--scope-chunk', action='append', default=[], help='Committed scope path (repeatable)')
+    parser.add_argument('--scope-chunk', action='append', default=[],
+                        help='Committed weekly scope chunk (scopes/chunk-NNNN.json) or supplemental scope export '
+                             '(observations/scopes-<hash12>.json), repeatable. Select all pinned scope exports '
+                             'for complete coverage.')
     parser.add_argument('--coverage-receipt', action='append', default=[], choices=sorted(RECEIPT_PATHS),
                         help='Committed aggregate receipt path (repeatable)')
     args = parser.parse_args()

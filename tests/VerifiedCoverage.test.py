@@ -16,6 +16,8 @@ EXCLUDED = '33333333-3333-3333-3333-333333333333'
 UNKNOWN = '44444444-4444-4444-4444-444444444444'
 FIRST = 'scopes/chunk-0000.json'
 SECOND = 'scopes/chunk-0001.json'
+SUPPLEMENTAL = 'observations/scopes-012345abcdef.json'
+FLOW = 'observations/flows-012345abcdef.json'
 SHALLOW = 'coverage-shallow.json'
 DEEP = 'coverage-deep.json'
 WHEN = '2026-10-12T01:23:38.4266724+00:00'
@@ -150,6 +152,31 @@ class VerifiedCoverageTests(unittest.TestCase):
             self.assertEqual(scopes['matchedObservationCount'], count)
         self.assertEqual(empty['scopeExports']['observations'], [])
         self.assertEqual(list(empty['aggregateReceipts']), ['shallow'])
+
+    def test_weekly_and_supplemental_selection(self):
+        supplemental_row = observation(RESOURCE, CLIENT)
+        self.write(SUPPLEMENTAL, chunk(supplemental_row))
+        self.write(FLOW, {'Unexpected': 'flow data'})
+        link = 'observations/scopes-abcdef012345.json'
+        (self.repo / link).symlink_to(Path(SUPPLEMENTAL).name)
+        self.commit()
+
+        weekly = json.loads(self.run_cli(FIRST, SECOND).stdout)['scopeExports']
+        self.assertEqual(weekly['availablePaths'], [SUPPLEMENTAL, FIRST, SECOND])
+        self.assertEqual(weekly['availableWeeklyPaths'], [FIRST, SECOND])
+        self.assertEqual(weekly['availableSupplementalPaths'], [SUPPLEMENTAL])
+        self.assertEqual(weekly['selection'], 'partial')
+        self.assertEqual(weekly['missingRecordStatus'], 'unknown')
+        self.assertEqual(weekly['observedVerifiedClientCount'], 1)
+        self.assertEqual([source['path'] for source in weekly['sources']], [FIRST, SECOND])
+
+        complete = json.loads(self.run_cli(FIRST, SECOND, SUPPLEMENTAL).stdout)['scopeExports']
+        self.assertEqual(complete['selection'], 'complete')
+        self.assertEqual(complete['missingRecordStatus'], 'absentFromSuppliedPublishedExports')
+        self.assertEqual(complete['observedVerifiedClientCount'], 2)
+        self.assertIn({**supplemental_row, 'SourcePath': SUPPLEMENTAL}, complete['observations'])
+        for path in (FLOW, link):
+            self.run_cli(path, ok=False)
 
     def test_empty_inventory_and_selected_empty_export(self):
         for path in (FIRST, SECOND):

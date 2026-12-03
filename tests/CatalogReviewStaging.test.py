@@ -25,6 +25,7 @@ class CatalogReviewStaging(unittest.TestCase):
     git = ReviewFixture.git
     job = ReviewFixture.job
     invoke = ReviewFixture.invoke
+    run_cli = ReviewFixture.run_cli
 
     def setUp(self):
         self.ReviewFixture.setUp(self)
@@ -147,6 +148,76 @@ class CatalogReviewStaging(unittest.TestCase):
         self.assertEqual(ledger[NEW]['ReviewedEvidenceIds'], report['cases'][NEW]['activeEvidenceIds'])
         attrs = verified[NEW]['Records']['Discovery///']['Attributes']
         self.assertFalse({'Name', 'OwnerTenantId', 'Grants'} & attrs.keys())
+
+    def test_private_intake_replay_pins_signed_owner_run(self):
+        self.tool = SCRIPTS / self.tool.name
+        self.state = self.path / 'offline-replay.sqlite'
+        owner = self.evidence(NEW, 'MicrosoftOwner', 'AuthoritativeMicrosoftRecord', 'a')
+        conflicting = self.evidence(NEW, 'NonMicrosoftOwner', 'ServicePrincipalOwner', 'b')
+        job = self.job('offline-owner', 2, apps=(NEW,), records=[owner])
+        later_job = self.job('offline-conflict', 3, apps=(NEW,), records=[conflicting])
+        self.key.unlink()
+
+        def cli(script, *args):
+            return subprocess.check_output([sys.executable, '-B', SCRIPTS / script, *args])
+
+        sample = ROOT / 'tests/fixtures/sentinel-signin/aggregate.json'
+        aggregate = json.loads(sample.read_bytes())
+        aggregate['Tables'] = [dict(aggregate['Tables'][0], Rows=[
+            {'Field': 'AppId', 'Identifier': NEW, 'Count': 2},
+            {'Field': 'ResourceId', 'Identifier': UNRESOLVED, 'Count': 1},
+        ])]
+        source = self.path / 'aggregate.json'
+        write_json(source, aggregate)
+        pin = ('--catalog-repo', self.repo, '--catalog-commit', self.base)
+        retained = self.path / 'sentinel.report.json'
+        retained.write_bytes(cli('Import-TokenForgeSentinelSignInAggregate.py', *pin, source))
+
+        def intake():
+            return cli('Import-TokenForgeSignInGapReports.py', *pin, '--since', aggregate['Since'],
+                       '--until', aggregate['UntilExclusive'], retained)
+
+        def replay_stage(output):
+            self.stage('--run', str(run), '--app-id', NEW, '--output-review', output)
+            summary = output.read_bytes()
+            staged = json.loads(summary)
+            self.assertEqual(staged['stagedAppIds'], [NEW])
+            self.assertEqual(staged['expectedParent'], self.base)
+            candidate = staged['candidate']
+            self.assertEqual(self.git('rev-list', '--parents', '-n', '1', candidate),
+                             candidate + ' ' + self.base)
+            review = cli('Publish-TokenForgePublicCatalog.py', '--repo', self.repo,
+                         '--expected-parent', self.base, '--candidate', candidate)
+            self.assertEqual(hashlib.sha256(review).hexdigest(), staged['reviewSha256'])
+            return summary, review
+
+        refs = self.git('show-ref')
+        batch = intake()
+        pending, = json.loads(batch)['Cases']
+        self.assertEqual((pending['AppId'], pending['Disposition']), (NEW, 'Pending'))
+        observation, = pending['Observations']
+        self.assertEqual(observation['ReportSha256'], hashlib.sha256(retained.read_bytes()).hexdigest())
+        resource, = json.loads(batch)['ObservedResources']
+        self.assertEqual(resource['Identifier'], UNRESOLVED)
+
+        run = self.invoke('--job', job)['run']
+        numbered_report = cli(self.tool.name, '--state', self.state, '--report', str(run))
+        numbered = json.loads(numbered_report)
+        self.assertEqual(numbered['catalogCommit'], self.base)
+        case = numbered['cases'][NEW]
+        self.assertEqual(case['reviewState'], 'MicrosoftOwner')
+        binding, = case['activeEvidenceIds']
+        self.assertEqual(numbered['reviewedEvidence'][binding]['receiptSha256'], owner['receiptSha256'])
+        staged = replay_stage(self.path / 'initial-stage.json')
+
+        self.assertGreater(self.invoke('--job', later_job)['run'], run)
+        self.stage('--app-id', NEW, error='Conflict')
+        self.assertEqual(intake(), batch)
+        self.assertEqual(self.invoke('--job', job), {'status': 'unchanged', 'run': run, 'changes': 0})
+        self.assertEqual(cli(self.tool.name, '--state', self.state, '--report', str(run)),
+                         numbered_report)
+        self.assertEqual(replay_stage(self.path / 'replayed-stage.json'), staged)
+        self.assertEqual(self.git('show-ref'), refs)
 
     def test_ineligible_selections_and_parent_mismatch(self):
         refs = self.git('show-ref')

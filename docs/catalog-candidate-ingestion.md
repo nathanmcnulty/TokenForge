@@ -220,6 +220,101 @@ pins exit 1 before writing JSON. Shell redirection can still create an empty
 file on failure. Accept the batch only after a successful exit. The command
 reads local files and writes the proposed cases to stdout for private review.
 
+## Replay private intake through local candidate staging
+
+Run on Linux from the TokenForge source checkout with Python, Git and
+`ssh-keygen` available. Use the retained report bytes, the full catalog commit
+as both the intake pin and expected parent, and a checkout containing the
+required catalog Git objects. Keep the reports, outputs and review database
+in private local storage. This procedure uses local inputs and a trusted
+OpenSSH allowed-signers file with public keys. The operator needs no private
+key or live authentication.
+
+1. Run [private intake](#prepare-a-private-sign-in-gap-intake-batch) and
+   require exit 0. Select the exact client AppId from `Cases` and keep its
+   observation links to the report digests in `Inputs`. Intake counts,
+   resource identifiers and public claims can inform review. Promotion
+   requires active, unconflicted Microsoft ownership evidence for that
+   exact AppId.
+2. Use a retained [review job and signed evidence](appid-batch-review.md#admit-reviewed-evidence)
+   for the same catalog commit. The job must include the pinned issue snapshot,
+   matching source captures, and the reviewed JSON and detached signature
+   descriptors. Confirm the issue row and signed owner record each name the
+   exact AppId. Keep the allowed-signers file under separate trusted custody.
+   Submit the saved job with `--job` and record the returned `run` as a positive
+   integer. A previously accepted job returns `unchanged` with its original
+   run number. Use the same trusted state for replay.
+3. Read `--report RUN`. Check its `catalogCommit`, the exact case in `cases`,
+   and its `activeEvidenceIds` against the retained signed owner record and
+   source receipt. Verify the active finding is `MicrosoftOwner`. Keep that
+   run number for staging even if a newer review arrives. The reviewer checks
+   the signed attestation. The issuer is responsible for the underlying
+   exact-ID owner binding and its corroboration.
+
+Set `data_checkout`, `catalog_commit`, `state`, `allowed_signers`, `job` and
+`app_id` to the local inputs. Set `out` to an existing private directory with
+fresh output filenames. Stop on a failed command and keep its diagnostic.
+
+```bash
+(
+  set -eu
+  umask 077
+  set -o noclobber
+  python3 -B scripts/Review-TokenForgeAppIdBatch.py \
+    --repo "$data_checkout" --state "$state" --allowed-signers "$allowed_signers" \
+    --job "$job" > "$out/accepted.json"
+  run=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["run"])' < "$out/accepted.json")
+  python3 -B scripts/Review-TokenForgeAppIdBatch.py \
+    --state "$state" --report "$run" > "$out/numbered-review.json"
+)
+```
+
+After checking the numbered report, set `run` to the recorded run number and
+stage just the reviewed AppId. The publication helper invocation below
+only renders the local review because it supplies no approval digest.
+
+```bash
+(
+  set -eu
+  umask 077
+  set -o noclobber
+  python3 -B scripts/Stage-TokenForgePublicCatalogUpdate.py \
+    --repo "$data_checkout" --state "$state" --run "$run" \
+    --expected-parent "$catalog_commit" --app-id "$app_id" \
+    --output-review "$out/staging.json"
+  candidate=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["candidate"])' < "$out/staging.json")
+  python3 -B scripts/Publish-TokenForgePublicCatalog.py \
+    --repo "$data_checkout" --expected-parent "$catalog_commit" \
+    --candidate "$candidate" > "$out/candidate-review.json"
+  digest=$(sha256sum < "$out/candidate-review.json")
+  expected=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["reviewSha256"])' < "$out/staging.json")
+  test "${digest%% *}" = "$expected"
+  printf '%s\n' "$expected"
+)
+```
+
+Record the run, expected parent, AppId, candidate ID and matching review
+SHA-256 with the retained inputs. Inspect the exact changes in the review.
+Rerun with fresh output paths and the same report bytes, interval, catalog
+pin, job, run and AppId. Compare the intake bytes, numbered report bytes,
+candidate ID and review digest. The candidate is an unreferenced local Git
+object. Staging leaves Git refs, HEAD, index and working tree as they were.
+Review admission writes local SQLite state.
+
+Record the exit status and stderr when there is no stage. Intake can refuse an
+invalid report or mismatched pin. Review admission can refuse invalid
+signatures, pinned inputs or snapshot ordering. Staging rejects an unavailable
+run, wrong expected parent, an AppId missing from that run, or an ineligible
+case. Ineligibility can reflect unresolved or inconclusive evidence, a
+non-Microsoft owner, managed identity, conflicting findings or conflicting
+declared audiences. An already-matching eligible case can yield
+`No semantic catalog changes`. With `--all-eligible`, a successful summary
+lists per-AppId `skipped` reasons, while a run with no changes reports them on
+stderr. Keep the candidate review digest when a review was generated and
+verified. For a no-stage outcome, record that the candidate review digest
+is unavailable. A failed command can leave an empty redirected file, so
+check the exit status before using or hashing any output.
+
 ## Generate the private analyst backlog
 
 Run the offline public replay with `--backlog-evidence` and save its JSON

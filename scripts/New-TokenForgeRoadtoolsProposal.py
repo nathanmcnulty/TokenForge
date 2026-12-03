@@ -4,6 +4,7 @@
 import argparse
 import difflib
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -83,6 +84,45 @@ def read_baseline(args):
     return baseline
 
 
+def validate_source_url(url):
+    error = "expected a public HTTPS source URL without credentials, query, or fragment"
+    require(not re.search(r"[\s\x00-\x1f\x7f\\?#]", url), error)
+    try:
+        parsed = urlsplit(url)
+    except ValueError as error:
+        raise Rejected("invalid HTTPS authority") from error
+    require(parsed.scheme == "https", error)
+    authority = re.fullmatch(r"(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::[0-9]+)?", parsed.netloc)
+    require(authority, "invalid HTTPS authority")
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise Rejected("invalid HTTPS port") from error
+    require(port != 0, "invalid HTTPS port")
+
+    host = parsed.hostname.removesuffix(".")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split(".")
+        require(len(labels) > 1 and len(host) <= 253 and all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in labels
+        ), "invalid or nonpublic HTTPS hostname")
+        # Reject legacy numeric IPv4 spellings accepted by some URL consumers.
+        require(not re.fullmatch(r"[0-9]+|0x[0-9a-f]*", labels[-1]),
+                "invalid or nonpublic HTTPS hostname")
+        require(labels[-1] not in {"localhost", "local", "localdomain", "internal",
+                                  "lan", "corp", "home", "invalid", "test", "example", "onion", "alt"}
+                and labels[-2:] != ["home", "arpa"], "nonpublic HTTPS hostname")
+    else:
+        if isinstance(address, ipaddress.IPv6Address):
+            require(not address.is_site_local, "nonpublic HTTPS IP address")
+            address = address.ipv4_mapped or address
+        require(address.is_global and not address.is_multicast and not address.is_reserved,
+                "nonpublic HTTPS IP address")
+
+
 def read_evidence(args, subject):
     require(args.evidence and args.evidence_bytes, "exact-claim evidence and retained bytes are required")
     record = load_record(args.evidence)
@@ -92,10 +132,7 @@ def read_evidence(args, subject):
             "evidence must attest independent public provenance")
     url = record.get("source_url")
     require(isinstance(url, str) and url == url.strip(), "public evidence source URL is required")
-    parsed = urlsplit(url)
-    require(parsed.scheme == "https" and parsed.hostname and parsed.username is None
-            and parsed.password is None and not parsed.query and not parsed.fragment,
-            "expected a public HTTPS source URL without credentials, query, or fragment")
+    validate_source_url(url)
     decoded_url = unquote(url).casefold()
     require("roadtools" not in decoded_url and "firstpartyscopes" not in decoded_url,
             "ROADtools-derived evidence is circular")

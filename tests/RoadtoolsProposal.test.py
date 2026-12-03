@@ -44,7 +44,7 @@ class RoadtoolsProposal(unittest.TestCase):
         self.claim = {
             "kind": "public-exact-app-resource-scope",
             "derivation": "independent-public-source",
-            "source_url": "https://example.test/public-claim",
+            "source_url": "https://example.org/public-claim",
             "subject": {"app_id": APP, "resource_id": RESOURCE, "scope": SCOPE},
             "sha256": sha256(self.retained.read_bytes()),
             "reviewer": "fixture evidence reviewer",
@@ -129,6 +129,41 @@ class RoadtoolsProposal(unittest.TestCase):
                 self.claim = original | change
                 self.rejected(reason)
         self.rejected("retained bytes are required", evidence=None)
+
+    def test_rejects_malformed_or_nonpublic_source_urls(self):
+        for url, reason in [
+            ("https://127.0.0.1/claim", "nonpublic HTTPS IP address"),
+            ("https://example.org:invalid/claim", "invalid HTTPS authority"),
+            ("https://example.org:65536/claim", "invalid HTTPS port"),
+            ("https://example.org:0/claim", "invalid HTTPS port"),
+            ("https://example.org:/claim", "invalid HTTPS authority"),
+            ("https://[2606:4700::1111]extra/claim", "invalid HTTPS authority"),
+            ("https://[::ffff:127.0.0.1]/claim", "nonpublic HTTPS IP address"),
+            ("https://[fe80::1]/claim", "nonpublic HTTPS IP address"),
+            ("https://224.0.0.1/claim", "nonpublic HTTPS IP address"),
+            ("https://127.1/claim", "nonpublic HTTPS hostname"),
+            ("https://0x7f000001/claim", "nonpublic HTTPS hostname"),
+            ("https://api.Localhost./claim", "nonpublic HTTPS hostname"),
+            ("https://api.home.arpa/claim", "nonpublic HTTPS hostname"),
+            ("https://api.internal/claim", "nonpublic HTTPS hostname"),
+            ("https://intranet/claim", "nonpublic HTTPS hostname"),
+            ("https://example.org\t/claim", "expected a public HTTPS source URL"),
+        ]:
+            with self.subTest(url=url):
+                self.claim["source_url"] = url
+                self.rejected(reason)
+
+    def test_accepts_public_source_authority_syntax_offline(self):
+        for url in ("https://example.org.:443/claim", "https://[2606:4700::1111]/claim"):
+            with self.subTest(url=url):
+                self.claim["source_url"] = url
+                self.assertEqual(self.invoke()["evidence"]["source_url"], url)
+
+    def test_cli_syntax_error_uses_stderr_and_exit_two(self):
+        process = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True)
+        self.assertEqual(process.returncode, 2)
+        self.assertEqual(process.stdout, b"")
+        self.assertIn(b"required", process.stderr)
 
     def test_rejects_invalid_baseline_and_scope(self):
         self.rejected("full lowercase commit", commit=self.commit[:12])

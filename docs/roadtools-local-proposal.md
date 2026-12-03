@@ -9,13 +9,13 @@ python3 scripts/New-TokenForgeRoadtoolsProposal.py \
   --evidence claim.json --evidence-bytes retained-public-source.txt > proposal.json
 ```
 
-The evidence reviewer must verify that the retained public source directly corroborates the exact app, resource, and scope together and is independent of ROADtools. Resource permission definitions alone and observed token scopes are insufficient. Keep the retained bytes with the review record. The script checks the supplied attestation and content hash. The reviewer is responsible for the source's identity, independence, and meaning.
+The evidence reviewer must verify that the retained public source directly corroborates the exact app, resource, and scope together and is independent of ROADtools. Resource permission definitions alone and observed token scopes are insufficient. Keep the retained bytes with the review record. The script checks the supplied attestation and content hash. The reviewer is responsible for verifying public accessibility and the source's identity, independence, and meaning. URL validation is offline and syntactic. It checks HTTPS authority and port syntax, rejects recognizable local or nonpublic hostnames and IP literals, and performs no DNS lookups or network requests. A hostname that passes these checks may still resolve to a private address or be inaccessible to the public.
 
 ```json
 {
   "kind": "public-exact-app-resource-scope",
   "derivation": "independent-public-source",
-  "source_url": "https://example.test/public-claim",
+  "source_url": "https://example.org/public-claim",
   "subject": {
     "app_id": "11111111-1111-1111-1111-111111111111",
     "resource_id": "22222222-2222-2222-2222-222222222222",
@@ -29,4 +29,4 @@ The evidence reviewer must verify that the retained public source directly corro
 
 The JSON output embeds the unified diff, its SHA-256 over the UTF-8 diff bytes, and commit, baseline, and evidence provenance. A proposal with `approval: null` is pending review. After reviewing the diff, put the output's exact `binding` object in a separate decision file alongside `"decision": "approve"` and `"reviewer": "<proposal reviewer's name>"`. Rerun the same command with `--approval decision.json` to verify the binding and include the decision in the output.
 
-Missing or rejected evidence, stale approval, and invalid inputs return exit 1 with a JSON `no-proposal` reason. The command reads local Git objects and files and writes its review record to stdout. It works offline and leaves the Git repository untouched.
+After argument parsing succeeds, missing or rejected evidence, stale approval, and invalid proposal inputs return exit 1 with a JSON `no-proposal` reason on stdout. Command-line syntax errors such as missing required flags or unknown options return exit 2 with an argparse diagnostic on stderr and empty stdout. The command reads local Git objects and files and writes its review record to stdout. It works offline and leaves the Git repository untouched.

@@ -1,0 +1,101 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'Replay-TokenForgeGrantConsentAudit.py'
+CLIENT = '00000000-0000-4000-8000-000000000001'
+RESOURCE = '00000000-0000-4000-8000-000000000002'
+GRANT = 'Add delegated permission grant'
+CONSENT = 'Consent to application'
+
+
+def event(**overrides):
+    return {
+        'Activity': GRANT, 'ObservedAt': '2026-12-01T08:00:00Z', 'Result': 'success',
+        'ClientAppId': CLIENT, 'ResourceAppId': RESOURCE,
+        'GrantedScopes': ['Tasks.Read', 'tasks.read'], **overrides,
+    }
+
+
+def document(*events):
+    return {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 1, 'Events': events}
+
+
+class GrantConsentAuditReplayTests(unittest.TestCase):
+    def invoke(self, data):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'private.json'
+            raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+            source.write_bytes(raw)
+            result = subprocess.run([sys.executable, '-B', str(SCRIPT), str(source)],
+                                    capture_output=True, check=False)
+            self.assertEqual(source.read_bytes(), raw)
+            return result
+
+    def test_reviewed_events_and_stable_replay(self):
+        rows = [
+            event(),
+            event(ObservedAt='2026-12-01T08:00:00.0+00:00',
+                  GrantedScopes=['tasks.read', 'Tasks.Read']),
+            event(Activity=CONSENT, ObservedAt='2026-12-01T08:00:00.0000001Z'),
+            event(Activity=CONSENT, ResourceAppId=None),
+            event(Result='failure'),
+            event(Result='unknown'),
+        ]
+        report = self.invoke(document(*rows))
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertEqual(report.stdout, self.invoke(document(*reversed(rows))).stdout)
+        output = json.loads(report.stdout)
+        self.assertEqual(output['Evidence'], 'OperatorReviewedTenantGrantAudit')
+        self.assertEqual(output['SourceWindowCoverage'], 'Unknown')
+        self.assertEqual(output['CountsByActivity'], {
+            GRANT: {'Resolved': 1, 'Duplicate': 1, 'NotSuccessful': 1, 'UnknownResult': 1},
+            CONSENT: {'Resolved': 1, 'Unresolved': 1},
+        })
+        first, second = output['Observations']
+        self.assertEqual(first, {
+            'Activity': GRANT, 'ObservedAt': '2026-12-01T08:00:00.0000000Z',
+            'ClientAppId': CLIENT, 'ResourceAppId': RESOURCE,
+            'GrantedScopes': ['Tasks.Read', 'tasks.read'],
+        })
+        self.assertEqual(second['ObservedAt'], '2026-12-01T08:00:00.0000001Z')
+        self.assertEqual(second['Activity'], CONSENT)
+
+    def test_empty_and_unresolved(self):
+        for rows in ([], [event(ClientAppId=None, GrantedScopes=None)]):
+            with self.subTest(rows=rows):
+                output = self.invoke(document(*rows))
+                self.assertEqual(output.returncode, 0, output.stderr)
+                self.assertEqual(json.loads(output.stdout)['Observations'], [])
+
+    def test_rejects_malformed_or_non_minimized_input_without_partial_output(self):
+        for invalid in (
+            event(InitiatedBy='private@example.test'),
+            event(ClientAppId='00000000-0000-0000-0000-000000000000'),
+            event(ResourceAppId=[]),
+            event(GrantedScopes=['Tasks.Read', 'Tasks.Read']),
+            event(GrantedScopes=['Tasks.Read Mail.Read']),
+            event(ObservedAt='2026-02-30T00:00:00Z'),
+            event(ObservedAt='2026-12-01T08:00:00-01:00'),
+            event(Activity='Add app role assignment to service principal'),
+        ):
+            with self.subTest(invalid=invalid):
+                output = self.invoke(document(event(), invalid))
+                self.assertEqual(output.returncode, 1)
+                self.assertEqual(output.stdout, b'')
+                self.assertNotIn(b'private@example.test', output.stderr)
+
+    def test_rejects_bad_envelopes(self):
+        for invalid in (b'{"Events":[],"Events":[]}', b'\xff', b' ' * (1024 * 1024 + 1),
+                        document(*([event()] * 5001)), document() | {'SchemaVersion': True}):
+            output = self.invoke(invalid)
+            self.assertEqual(output.returncode, 1)
+            self.assertEqual(output.stdout, b'')
+
+
+if __name__ == '__main__':
+    unittest.main()

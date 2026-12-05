@@ -162,7 +162,7 @@ def stage(args):
     dispositions_before = Counter(row['Disposition'] for row in excluded.values())
     cases = report['cases']
     bindings = report['reviewedEvidence']
-    assessed = reviewer.assess(cases, bindings, set(), (verified, excluded, ledger, {}, {}), {})
+    assessed = reviewer.assess(cases, bindings, set(), (verified, excluded, ledger, {}), {})
     app_ids = sorted(set(args.app_id or cases))
     when = max(parse_time(report['issueUpdatedAt']),
                datetime.fromtimestamp(int(base._read('show', '-s', '--format=%ct', base.commit)), timezone.utc))

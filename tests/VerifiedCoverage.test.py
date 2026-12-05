@@ -1,0 +1,247 @@
+"""CLI coverage against isolated, committed public catalog fixtures."""
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/Measure-TokenForgeVerifiedCoverage.py'
+CLIENT = '11111111-1111-1111-1111-111111111111'
+RESOURCE = '22222222-2222-2222-2222-222222222222'
+EXCLUDED = '33333333-3333-3333-3333-333333333333'
+UNKNOWN = '44444444-4444-4444-4444-444444444444'
+FIRST = 'scopes/chunk-0000.json'
+SECOND = 'scopes/chunk-0001.json'
+SUPPLEMENTAL = 'observations/scopes-012345abcdef.json'
+FLOW = 'observations/flows-012345abcdef.json'
+SHALLOW = 'coverage-shallow.json'
+DEEP = 'coverage-deep.json'
+WHEN = '2026-10-12T01:23:38.4266724+00:00'
+
+
+def observation(client=CLIENT, resource=RESOURCE, **changes):
+    return {
+        'ClientId': client, 'ResourceId': resource, 'ObservedAt': WHEN,
+        'Scopes': ['Example.Read', 'openid'], 'Evidence': 'AnonymousTenantTokenObservation',
+        'SignatureValidated': False, **changes,
+    }
+
+
+def chunk(*rows):
+    return {
+        'SchemaVersion': 1, 'Observations': list(rows),
+        'Disclaimer': 'Observed scopes are session/tenant dependent, not universal consent or guaranteed API access.',
+    }
+
+
+def receipt(mode, pairs):
+    return {
+        'SchemaVersion': 3, 'Week': '2026-W42', 'Mode': mode, 'GeneratedAt': WHEN,
+        'ResourceIds': [RESOURCE], 'SelectedPairs': pairs, 'AssessedPairs': pairs, 'SuccessfulPairs': 1,
+        'SourceCatalogApplications': 12, 'SelectedApplications': 3, 'PublishedCallbackCandidates': 4,
+        'DeepSelectionHistoryApplications': None, 'NeverDeepSelectedCallbackCandidates': None,
+        'PublishedApplications': 3, 'AssessedApplications': 3, 'SuccessfulApplications': 1,
+        'TotalBatches': 2, 'CompletedBatches': 2, 'PendingBatches': 0, 'ExhaustedBatches': 0, 'Complete': True,
+        'OldestCompletedAssessmentAt': WHEN, 'LatestCompletedAssessmentAt': WHEN,
+        'OldestPendingHours': 0, 'MedianBatchSeconds': 5.25, 'P95BatchSeconds': 8,
+        'EstimatedRemainingRunnerSeconds': 0, 'Evidence': 'AssessedForOneAccountNotUniversalSupport',
+        'SuccessfulScopeFreshness': 'InspectAnonymousObservationDates',
+    }
+
+
+class VerifiedCoverageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.repo = Path(temp.name)
+        self.git('init', '-q')
+        self.write('applications.json', {
+            'Format': 'TokenForgeApplicationMetadata', 'SchemaVersion': 2,
+            'Applications': {CLIENT: {}, RESOURCE: {}},
+        })
+        self.write('applications.non-verified.json', {
+            'Format': 'TokenForgeNonVerifiedApplications', 'SchemaVersion': 1,
+            'Applications': {EXCLUDED: {}},
+        })
+        self.write_evidence(CLIENT, RESOURCE)
+        self.write(FIRST, chunk(observation(), observation(EXCLUDED), observation(CLIENT, UNKNOWN)))
+        self.write(SECOND, chunk(observation(ObservedAt='2026-10-13T00:00:00Z', SignatureValidated=True),
+                                 observation(EXCLUDED, UNKNOWN)))
+        self.write(SHALLOW, receipt('Shallow', 3))
+        self.write(DEEP, receipt('Deep', 6))
+        self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.repo), *args]).decode().strip()
+
+    def write(self, path, document):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(document), encoding='utf-8')
+
+    def write_evidence(self, *ids):
+        self.write('applications.verified-evidence.json', {
+            'Format': 'TokenForgeVerifiedApplicationEvidence', 'SchemaVersion': 1,
+            'Applications': {app_id: {} for app_id in ids},
+        })
+
+    def commit(self):
+        self.git('add', '-A')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Public fixture')
+        self.pin = self.git('rev-parse', 'HEAD')
+
+    def run_cli(self, *chunks, receipts=(), pin=None, ok=True):
+        command = [sys.executable, str(SCRIPT), '--catalog-repo', str(self.repo),
+                   '--catalog-commit', pin if pin is not None else self.pin]
+        for path in chunks:
+            command.extend(('--scope-chunk', path))
+        for path in receipts:
+            command.extend(('--coverage-receipt', path))
+        run = subprocess.run(command, text=True, capture_output=True)
+        if ok:
+            self.assertEqual(run.returncode, 0, run.stderr)
+        else:
+            self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(run.stdout, '')
+            self.assertNotIn('Traceback', run.stderr)
+        return run
+
+    def test_complete_is_pinned_and_deterministic(self):
+        expected_digest = hashlib.sha256((self.repo / FIRST).read_bytes()).hexdigest()
+        pinned = self.pin
+        self.write(FIRST, {'Private': 'uncommitted or newer content'})
+        self.write('scopes/chunk-0002.json', chunk())
+        self.commit()
+        first = self.run_cli(SECOND, FIRST, receipts=(DEEP, SHALLOW), pin=pinned).stdout
+        self.assertEqual(first, self.run_cli(FIRST, SECOND, receipts=(SHALLOW, DEEP), pin=pinned).stdout)
+        report = json.loads(first)
+        self.assertEqual(report['catalog']['commit'], pinned)
+        self.assertEqual(report['catalog']['verifiedIds'], [CLIENT, RESOURCE])
+        self.assertEqual(report['catalog']['verifiedIdCount'], 2)
+        scopes = report['scopeExports']
+        self.assertEqual(scopes['selection'], 'complete')
+        self.assertEqual(scopes['availablePaths'], [FIRST, SECOND])
+        self.assertEqual(scopes['sources'][0], {'path': FIRST, 'sha256': expected_digest})
+        self.assertEqual(scopes['missingRecordStatus'], 'absentFromSuppliedPublishedExports')
+        self.assertEqual(scopes['selectedObservationCount'], 5)
+        self.assertEqual(scopes['matchedObservationCount'], 2)
+        self.assertEqual(scopes['excludedObservationCount'], 3)
+        self.assertEqual(set(scopes['excludedObservationsByEndpoint'].values()), {1})
+        for unit in ('Client', 'Resource', 'ClientResourcePair'):
+            self.assertEqual(scopes[f'observedVerified{unit}Count'], 1)
+        self.assertEqual(scopes['observations'][0], {**observation(), 'SourcePath': FIRST})
+        self.assertIs(scopes['observations'][1]['SignatureValidated'], True)
+        self.assertNotIn(EXCLUDED, first)
+        self.assertNotIn(UNKNOWN, first)
+        self.assertEqual(report['aggregateReceipts']['shallow']['aggregate'], receipt('Shallow', 3))
+        self.assertEqual(report['aggregateReceipts']['deep']['aggregate'], receipt('Deep', 6))
+
+    def test_partial_and_no_selection(self):
+        partial = json.loads(self.run_cli(FIRST).stdout)
+        empty = json.loads(self.run_cli(receipts=(SHALLOW,)).stdout)
+        for report, selection, count in ((partial, 'partial', 1), (empty, 'none', 0)):
+            scopes = report['scopeExports']
+            self.assertEqual(scopes['selection'], selection)
+            self.assertEqual(scopes['availablePaths'], [FIRST, SECOND])
+            self.assertEqual(scopes['missingRecordStatus'], 'unknown')
+            self.assertEqual(scopes['matchedObservationCount'], count)
+        self.assertEqual(empty['scopeExports']['observations'], [])
+        self.assertEqual(list(empty['aggregateReceipts']), ['shallow'])
+
+    def test_weekly_and_supplemental_selection(self):
+        supplemental_row = observation(RESOURCE, CLIENT)
+        self.write(SUPPLEMENTAL, chunk(supplemental_row))
+        self.write(FLOW, {'Unexpected': 'flow data'})
+        link = 'observations/scopes-abcdef012345.json'
+        (self.repo / link).symlink_to(Path(SUPPLEMENTAL).name)
+        self.commit()
+
+        weekly = json.loads(self.run_cli(FIRST, SECOND).stdout)['scopeExports']
+        self.assertEqual(weekly['availablePaths'], [SUPPLEMENTAL, FIRST, SECOND])
+        self.assertEqual(weekly['availableWeeklyPaths'], [FIRST, SECOND])
+        self.assertEqual(weekly['availableSupplementalPaths'], [SUPPLEMENTAL])
+        self.assertEqual(weekly['selection'], 'partial')
+        self.assertEqual(weekly['missingRecordStatus'], 'unknown')
+        self.assertEqual(weekly['observedVerifiedClientCount'], 1)
+        self.assertEqual([source['path'] for source in weekly['sources']], [FIRST, SECOND])
+
+        complete = json.loads(self.run_cli(FIRST, SECOND, SUPPLEMENTAL).stdout)['scopeExports']
+        self.assertEqual(complete['selection'], 'complete')
+        self.assertEqual(complete['missingRecordStatus'], 'absentFromSuppliedPublishedExports')
+        self.assertEqual(complete['observedVerifiedClientCount'], 2)
+        self.assertIn({**supplemental_row, 'SourcePath': SUPPLEMENTAL}, complete['observations'])
+        for path in (FLOW, link):
+            self.run_cli(path, ok=False)
+
+    def test_empty_inventory_and_selected_empty_export(self):
+        for path in (FIRST, SECOND):
+            (self.repo / path).unlink()
+        self.commit()
+        empty = json.loads(self.run_cli().stdout)['scopeExports']
+        self.assertEqual((empty['selection'], empty['availablePaths']), ('none', []))
+        self.write(FIRST, chunk())
+        self.commit()
+        selected = json.loads(self.run_cli(FIRST).stdout)['scopeExports']
+        self.assertEqual((selected['selection'], selected['selectedObservationCount']), ('complete', 0))
+
+    def test_invalid_paths_and_duplicate_selections(self):
+        link = 'scopes/chunk-0002.json'
+        (self.repo / link).symlink_to('chunk-0000.json')
+        self.commit()
+        for paths in ((FIRST, FIRST), ('./' + FIRST,), ('scopes/../' + FIRST,), ('/' + FIRST,),
+                      (link,), ('scopes/chunk-9999.json',), ('observations/scopes-extra.json',)):
+            with self.subTest(paths=paths):
+                self.run_cli(*paths, ok=False)
+        self.run_cli(receipts=(DEEP, DEEP), ok=False)
+        self.run_cli(pin=self.pin[:7], ok=False)
+
+    def test_evidence_membership_requires_exact_keys(self):
+        for ids in ((CLIENT,), (CLIENT, RESOURCE, EXCLUDED), (CLIENT, EXCLUDED)):
+            with self.subTest(ids=ids):
+                self.write_evidence(*ids)
+                self.commit()
+                self.assertIn('membership', self.run_cli(ok=False).stderr)
+
+    def test_corrupt_scope_documents(self):
+        cases = ({'Observations': []}, {**chunk(), 'SchemaVersion': True},
+                 {**chunk(), 'Observations': {}}, {**chunk(), 'Unexpected': 'value'},
+                 chunk(observation(ObservedAt='2026-02-30T00:00:00Z')),
+                 chunk(observation(ObservedAt='2026-10-12T01:23:38-04:00')),
+                 chunk(observation(ObservedAt='2026-10-12')),
+                 chunk(observation(ClientId='not-an-id')), chunk(observation(ResourceId='not-an-id')),
+                 chunk(observation(Scopes=['bad scope'])), chunk(observation(Scopes=['dup', 'dup'])),
+                 chunk(observation(Scopes='openid')), chunk(observation(SignatureValidated=1)),
+                 chunk(observation(TenantId='unexpected')))
+        for document in cases:
+            with self.subTest(document=document):
+                self.write(FIRST, document)
+                self.commit()
+                self.assertIn(FIRST, self.run_cli(FIRST, ok=False).stderr)
+        (self.repo / FIRST).write_text('{"SchemaVersion":1,"SchemaVersion":1}', encoding='utf-8')
+        self.commit()
+        self.run_cli(FIRST, ok=False)
+
+    def test_duplicate_observation_across_chunks(self):
+        duplicate = observation(ObservedAt='2026-10-12T01:23:38.4266724Z',
+                                Scopes=['openid', 'Example.Read'], SignatureValidated=True)
+        self.write(SECOND, chunk(duplicate))
+        self.commit()
+        self.assertIn('Duplicate public observation', self.run_cli(FIRST, SECOND, ok=False).stderr)
+
+    def test_corrupt_receipts(self):
+        for updates in ({'Extra': 1}, {'Mode': 'Shallow'}, {'Week': '2026-W99'},
+                        {'GeneratedAt': '2026-13-01T00:00:00Z'}, {'SelectedPairs': True},
+                        {'MedianBatchSeconds': float('nan')}, {'ResourceIds': [RESOURCE, RESOURCE]}):
+            with self.subTest(updates=updates):
+                self.write(DEEP, {**receipt('Deep', 6), **updates})
+                self.commit()
+                self.assertIn(DEEP, self.run_cli(receipts=(DEEP,), ok=False).stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

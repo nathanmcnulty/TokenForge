@@ -13,11 +13,15 @@ from tokenforge_offline_catalog import app_id_is_canonical, decode
 
 FORMAT = 'TokenForgeGrantConsentAuditInput'
 ACTIVITIES = ('Add delegated permission grant', 'Consent to application')
-FIELDS = {'Activity', 'ObservedAt', 'Result', 'ClientAppId', 'ResourceAppId', 'GrantedScopes'}
+REMOVE = 'Remove delegated permission grant'
+COMMON_FIELDS = {'Activity', 'ObservedAt', 'Result', 'ClientAppId', 'ResourceAppId'}
+FIELDS_V1 = COMMON_FIELDS | {'GrantedScopes'}
+FIELDS_V2 = COMMON_FIELDS | {'GrantId', 'ScopesBefore', 'ScopesAfter'}
 MAX_BYTES = 1024 * 1024
 MAX_EVENTS = 5000
 UTC = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,7}))?(?:Z|\+00:00)')
 SCOPE = re.compile(r'[A-Za-z0-9_.-]{1,256}')
+GRANT_ID = re.compile(r'[A-Za-z0-9_./+=-]{1,256}')
 
 
 def observed_at(value):
@@ -28,8 +32,19 @@ def observed_at(value):
     return match[1] + '.' + (match[2] or '').ljust(7, '0') + 'Z'
 
 
-def normalize_event(row):
-    if not isinstance(row, dict) or row.keys() != FIELDS or row['Activity'] not in ACTIVITIES:
+def normalize_scopes(scopes, minimum):
+    if scopes is None:
+        return None
+    if (not isinstance(scopes, list) or not minimum <= len(scopes) <= 256
+            or not all(isinstance(scope, str) and SCOPE.fullmatch(scope) for scope in scopes)
+            or len(set(scopes)) != len(scopes)):
+        raise ValueError('Invalid granted scope list')
+    return tuple(sorted(scopes))
+
+
+def normalize_event(row, version, activities):
+    fields = FIELDS_V1 if version == 1 else FIELDS_V2
+    if not isinstance(row, dict) or row.keys() != fields or row['Activity'] not in activities:
         raise ValueError('Unexpected audit event fields or activity')
     timestamp = observed_at(row['ObservedAt'])
     result = row['Result']
@@ -40,52 +55,71 @@ def normalize_event(row):
     for app_id in (client, resource):
         if app_id is not None and not app_id_is_canonical(app_id):
             raise ValueError('Expected a canonical nonzero application GUID or null')
-    scopes = row['GrantedScopes']
-    if scopes is not None:
-        if (not isinstance(scopes, list) or not 1 <= len(scopes) <= 256
-                or not all(isinstance(scope, str) and SCOPE.fullmatch(scope) for scope in scopes)
-                or len(set(scopes)) != len(scopes)):
-            raise ValueError('Invalid granted scope list')
-    return timestamp, result, client, resource, scopes
+    observation = {'ObservedAt': timestamp, 'Activity': row['Activity'],
+                   'ClientAppId': client, 'ResourceAppId': resource}
+    if version == 1:
+        observation['GrantedScopes'] = normalize_scopes(row['GrantedScopes'], minimum=1)
+    else:
+        grant_id = row['GrantId']
+        if grant_id is not None and (not isinstance(grant_id, str) or not GRANT_ID.fullmatch(grant_id)):
+            raise ValueError('Invalid grant identifier')
+        before = normalize_scopes(row['ScopesBefore'], minimum=0)
+        after = normalize_scopes(row['ScopesAfter'], minimum=0)
+        observation.update(GrantId=grant_id, ScopesBefore=before, ScopesAfter=after,
+                           AddedScopes=None, RemovedScopes=None)
+        if before is not None and after is not None:
+            observation['AddedScopes'] = sorted(set(after).difference(before))
+            observation['RemovedScopes'] = sorted(set(before).difference(after))
+    return result, observation
 
 
 def replay(document):
     if (not isinstance(document, dict) or document.keys() != {'Format', 'SchemaVersion', 'Events'}
             or document['Format'] != FORMAT or type(document['SchemaVersion']) is not int
-            or document['SchemaVersion'] != 1):
+            or document['SchemaVersion'] not in (1, 2)):
         raise ValueError('Unsupported minimized grant audit input')
     rows = document['Events']
     if not isinstance(rows, list) or len(rows) > MAX_EVENTS:
         raise ValueError('Invalid or oversized audit event collection')
 
-    counts = {activity: Counter() for activity in ACTIVITIES}
-    observations = set()
+    version = document['SchemaVersion']
+    activities = ACTIVITIES if version == 1 else (*ACTIVITIES, REMOVE)
+    counts = {activity: Counter() for activity in activities}
+    observations = []
+    seen_v1 = set()
     for index, row in enumerate(rows, 1):
         try:
-            timestamp, result, client, resource, scopes = normalize_event(row)
+            result, observation = normalize_event(row, version, activities)
         except ValueError as exc:
             raise ValueError(f'Event {index}: {exc}') from None
         activity = row['Activity']
         if result != 'success':
             counts[activity]['UnknownResult' if result == 'unknown' else 'NotSuccessful'] += 1
-        elif client is None or resource is None or scopes is None:
+        elif (observation['ClientAppId'] is None or observation['ResourceAppId'] is None
+              or (version == 1 and observation['GrantedScopes'] is None)):
             counts[activity]['Unresolved'] += 1
         else:
-            observation = (timestamp, activity, client, resource, tuple(sorted(scopes)))
-            counts[activity]['Duplicate' if observation in observations else 'Resolved'] += 1
-            observations.add(observation)
+            if version == 1:
+                key = tuple(observation.values())
+                if key in seen_v1:
+                    counts[activity]['Duplicate'] += 1
+                    continue
+                seen_v1.add(key)
+            counts[activity]['Resolved'] += 1
+            observations.append(observation)
+
+    if version == 1:
+        observations.sort(key=lambda observation: tuple(observation.values()))
+    else:
+        observations.sort(key=lambda observation: json.dumps(list(observation.values())))
 
     return {
         'Format': 'TokenForgeGrantConsentAuditReplay',
-        'SchemaVersion': 1,
+        'SchemaVersion': version,
         'Evidence': 'OperatorReviewedTenantGrantAudit',
         'SourceWindowCoverage': 'Unknown',
-        'CountsByActivity': {activity: dict(counts[activity]) for activity in ACTIVITIES},
-        'Observations': [
-            {'ObservedAt': time, 'Activity': activity, 'ClientAppId': client,
-             'ResourceAppId': resource, 'GrantedScopes': scopes}
-            for time, activity, client, resource, scopes in sorted(observations)
-        ],
+        'CountsByActivity': {activity: dict(counts[activity]) for activity in activities},
+        'Observations': observations,
     }
 
 

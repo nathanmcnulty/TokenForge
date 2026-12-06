@@ -11,6 +11,7 @@ CLIENT = '00000000-0000-4000-8000-000000000001'
 RESOURCE = '00000000-0000-4000-8000-000000000002'
 GRANT = 'Add delegated permission grant'
 CONSENT = 'Consent to application'
+REMOVE = 'Remove delegated permission grant'
 
 
 def event(**overrides):
@@ -21,8 +22,15 @@ def event(**overrides):
     }
 
 
-def document(*events):
-    return {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 1, 'Events': events}
+def change(**overrides):
+    row = event()
+    del row['GrantedScopes']
+    return {**row, 'Activity': REMOVE, 'GrantId': 'synthetic-grant-1',
+            'ScopesBefore': None, 'ScopesAfter': None, **overrides}
+
+
+def document(*events, version=1):
+    return {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': version, 'Events': events}
 
 
 class GrantConsentAuditReplayTests(unittest.TestCase):
@@ -64,6 +72,81 @@ class GrantConsentAuditReplayTests(unittest.TestCase):
         })
         self.assertEqual(second['ObservedAt'], '2026-12-01T08:00:00.0000001Z')
         self.assertEqual(second['Activity'], CONSENT)
+
+    def test_v2_case_sensitive_changes_and_distinct_grants(self):
+        rows = [
+            change(ScopesBefore=['Tasks.Read', 'Mail.Read'], ScopesAfter=['tasks.read', 'Mail.Read']),
+            change(GrantId='synthetic-grant-2', ScopesBefore=['Other.Read'], ScopesAfter=[]),
+            change(Activity=GRANT, ScopesBefore=[], ScopesAfter=['Files.Read']),
+            change(Activity=CONSENT, ScopesBefore=['Mail.Read'], ScopesAfter=['Mail.Read']),
+            change(ScopesBefore=['Mail.Read', 'Tasks.Read'], ScopesAfter=['Mail.Read', 'tasks.read']),
+        ]
+        report = self.invoke(document(*rows, version=2))
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertEqual(report.stdout, self.invoke(document(*reversed(rows), version=2)).stdout)
+        output = json.loads(report.stdout)
+        self.assertEqual(output['SchemaVersion'], 2)
+        self.assertEqual(output['CountsByActivity'], {
+            GRANT: {'Resolved': 1}, CONSENT: {'Resolved': 1}, REMOVE: {'Resolved': 3},
+        })
+        added, consent, first, repeated, second = output['Observations']
+        self.assertEqual(added['AddedScopes'], ['Files.Read'])
+        self.assertEqual(added['RemovedScopes'], [])
+        self.assertEqual(consent['AddedScopes'], [])
+        self.assertEqual(consent['RemovedScopes'], [])
+        self.assertEqual(first, {
+            'Activity': REMOVE, 'ObservedAt': '2026-12-01T08:00:00.0000000Z',
+            'ClientAppId': CLIENT, 'ResourceAppId': RESOURCE, 'GrantId': 'synthetic-grant-1',
+            'ScopesBefore': ['Mail.Read', 'Tasks.Read'], 'ScopesAfter': ['Mail.Read', 'tasks.read'],
+            'AddedScopes': ['tasks.read'], 'RemovedScopes': ['Tasks.Read'],
+        })
+        self.assertEqual(repeated, first)
+        self.assertEqual(second['GrantId'], 'synthetic-grant-2')
+        self.assertEqual(second['ScopesAfter'], [])
+        self.assertEqual(second['RemovedScopes'], ['Other.Read'])
+
+    def test_v2_unknown_scopes_missing_endpoints_and_unsuccessful_events(self):
+        rows = [
+            change(GrantId=None, ScopesAfter=[]),
+            change(Activity=CONSENT, ScopesAfter=['Files.Read']),
+            change(ObservedAt='2026-12-02T08:00:00Z', ScopesBefore=['Mail.Read']),
+            change(ClientAppId=None, ScopesBefore=['Tasks.Read'], ScopesAfter=[]),
+            change(Result='failure'), change(Result='timeout'), change(Result='unknown'),
+        ]
+        report = self.invoke(document(*rows, version=2))
+        self.assertEqual(report.returncode, 0, report.stderr)
+        output = json.loads(report.stdout)
+        self.assertEqual(output['CountsByActivity'][REMOVE], {
+            'Resolved': 2, 'Unresolved': 1, 'NotSuccessful': 2, 'UnknownResult': 1,
+        })
+        consent, removal, later = output['Observations']
+        self.assertEqual(consent['ScopesAfter'], ['Files.Read'])
+        self.assertEqual(removal['ScopesAfter'], [])
+        self.assertIsNone(removal['GrantId'])
+        self.assertIsNone(removal['ScopesBefore'])
+        self.assertEqual(later['ScopesBefore'], ['Mail.Read'])
+        self.assertIsNone(later['ScopesAfter'])
+        for observation in output['Observations']:
+            self.assertIsNone(observation['AddedScopes'])
+            self.assertIsNone(observation['RemovedScopes'])
+
+    def test_schema_specific_fields_and_activities(self):
+        for version, row in (
+            (1, event(Activity=REMOVE)),
+            (1, event(GrantedScopes=[])),
+            (1, change()),
+            (2, event()),
+            (2, change(ScopesBefore=['Mail.Read', 'Mail.Read'])),
+            (2, change(ScopesAfter='')),
+            (2, change(GrantId='private@example.test')),
+            (2, change(ActorId='private@example.test')),
+            (2, change(ObservedAt=None)),
+        ):
+            with self.subTest(version=version, row=row):
+                report = self.invoke(document(row, version=version))
+                self.assertEqual(report.returncode, 1)
+                self.assertEqual(report.stdout, b'')
+                self.assertNotIn(b'private@example.test', report.stderr)
 
     def test_empty_and_unresolved(self):
         for rows in ([], [event(ClientAppId=None, GrantedScopes=None)]):

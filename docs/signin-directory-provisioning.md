@@ -29,29 +29,32 @@ The companion validates every explicit continuation and rejects an SDK response 
 ## Replay delegated grant and consent audits
 
 Use a private, minimized JSON file for one tenant. Review each retained
-`Add delegated permission grant` or `Consent to application` event and copy
-its UTC timestamp, result, and the exact client AppId, resource AppId, and
-delegated scope values only when the event and corroborating evidence bind
-them to that specific grant. An OAuth2 permission grant's `clientId` and
+`Add delegated permission grant`, `Consent to application`, or (in schema
+v2) `Remove delegated permission grant` event. Record its UTC timestamp and
+result. Record exact client and resource AppIds and scope evidence only when
+they can be attributed to that event and grant. An OAuth2 permission grant's `clientId` and
 `resourceId` can identify service-principal objects. Resolve them against
 independently retained directory evidence before entering their application
 IDs. Use `null` for each ambiguous or missing field. Keep actor IDs, principal
 object IDs, raw modified properties, and tokens out of the file. [Permission audit activities](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-perms-audit-logs) · [Delegated grant schema](https://learn.microsoft.com/en-us/graph/api/resources/oauth2permissiongrant?view=graph-rest-1.0)
 
-This is a fictional input.
+This fictional schema v2 input records a removal with one verified scope
+removed and one retained.
 
 ```json
 {
   "Format": "TokenForgeGrantConsentAuditInput",
-  "SchemaVersion": 1,
+  "SchemaVersion": 2,
   "Events": [
     {
-      "Activity": "Add delegated permission grant",
+      "Activity": "Remove delegated permission grant",
       "ObservedAt": "2026-12-01T08:00:00Z",
       "Result": "success",
       "ClientAppId": "00000000-0000-4000-8000-000000000001",
       "ResourceAppId": "00000000-0000-4000-8000-000000000002",
-      "GrantedScopes": ["Tasks.Read"]
+      "GrantId": "synthetic-grant-1",
+      "ScopesBefore": ["Mail.Read", "Tasks.Read"],
+      "ScopesAfter": ["Mail.Read"]
     }
   ]
 }
@@ -62,17 +65,32 @@ This is a fictional input.
 ```
 
 The replay accepts up to 5,000 events and 1 MiB of JSON. Results use
-`success`, `failure`, `timeout`, or `unknown`. Successful rows with all
-three grant fields produce dated observations. The report counts unresolved
-rows and unsuccessful results by activity without projecting their fields.
-Equivalent observations within a replay coalesce by timestamp, activity,
-app pair, and case-sensitive scope set. Separate activity types remain separate
-observations, including when they may describe the same underlying change.
+`success`, `failure`, `timeout`, or `unknown`. The report counts unresolved
+rows and unsuccessful results by activity and omits their fields.
+
+- **Schema v1** uses `GrantedScopes` in place of `GrantId`, `ScopesBefore`,
+  and `ScopesAfter`. Only add and consent activities are accepted. Successful
+  rows require both AppIds and a nonempty scope set to produce a dated
+  observation. Equivalent observations coalesce by timestamp, activity,
+  AppId pair, and case-sensitive scope set.
+- **Schema v2** produces a dated observation for every successful event with
+  both AppIds, including a removal whose scopes are unknown. Use the exact
+  opaque grant identifier in `GrantId` when established, or `null` when
+  unavailable. Enter the complete scope set on each side only when retained
+  evidence corroborates that side of this event for the same grant. Use
+  `null` for an unknown set and `[]` for a verified empty set. Both sets
+  must be known for case-sensitive `AddedScopes` and `RemovedScopes`
+  differences. Otherwise both differences are `null`. An empty after set
+  establishes only the scope evidence, leaving whole-grant revocation
+  undetermined. A consent label alone leaves scope additions unknown.
+  Each row is replayed independently. App pairs, grant IDs, and timestamps
+  never cause scope evidence to be carried across rows or grants.
+
 Malformed input exits 1 without a report. Check the exit code before using
 the redirected output.
 
 The report stays private. It describes historical grant evidence supplied by
 the operator with unknown source-window coverage. Current consent, provider
 retention, and issued token `scp` cannot be established from this replay.
-Raw Graph or Sentinel export formats still need validation with retained
-examples before an adapter can normalize them.
+Raw Graph or Sentinel export qualification remains contingent on sanctioned,
+retained examples. The replay tests use synthetic minimized input.

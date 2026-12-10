@@ -2,7 +2,7 @@
 """Replay minimized, operator-reviewed Entra grant and consent audit evidence."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 import json
 from pathlib import Path
@@ -12,6 +12,9 @@ from tokenforge_offline_catalog import app_id_is_canonical, decode
 
 
 FORMAT = 'TokenForgeGrantConsentAuditInput'
+SNAPSHOT_FORMAT = 'TokenForgeCurrentGrantSnapshot'
+SNAPSHOT_FIELDS = {'Format', 'SchemaVersion', 'ObservedAt', 'Coverage', 'Grants'}
+GRANT_FIELDS = {'GrantId', 'ClientAppId', 'ResourceAppId', 'Scopes'}
 ACTIVITIES = ('Add delegated permission grant', 'Consent to application')
 REMOVE = 'Remove delegated permission grant'
 COMMON_FIELDS = {'Activity', 'ObservedAt', 'Result', 'ClientAppId', 'ResourceAppId'}
@@ -123,24 +126,119 @@ def replay(document):
     }
 
 
+def normalize_snapshot(document):
+    if (not isinstance(document, dict) or document.keys() != SNAPSHOT_FIELDS
+            or document['Format'] != SNAPSHOT_FORMAT or type(document['SchemaVersion']) is not int
+            or document['SchemaVersion'] != 1 or document['Coverage'] not in ('complete', 'partial', 'unknown')):
+        raise ValueError('Unsupported minimized grant snapshot input')
+    rows = document['Grants']
+    if not isinstance(rows, list) or len(rows) > MAX_EVENTS:
+        raise ValueError('Invalid or oversized snapshot grant collection')
+    timestamp = observed_at(document['ObservedAt'])
+    grants = []
+    for index, row in enumerate(rows, 1):
+        if (not isinstance(row, dict) or row.keys() != GRANT_FIELDS
+                or (row['GrantId'] is not None and (not isinstance(row['GrantId'], str)
+                    or not GRANT_ID.fullmatch(row['GrantId'])))
+                or any(row[field] is not None and not app_id_is_canonical(row[field])
+                       for field in ('ClientAppId', 'ResourceAppId'))):
+            raise ValueError(f'Snapshot grant {index}: Invalid grant fields or identity')
+        grants.append({**row, 'Scopes': normalize_scopes(row['Scopes'], minimum=0)})
+    grants.sort(key=lambda row: json.dumps(row, sort_keys=True))
+    return {'ObservedAt': timestamp, 'Coverage': document['Coverage'], 'Grants': grants}
+
+
+def app_pair(row):
+    return row['ClientAppId'], row['ResourceAppId']
+
+
+def by_grant_id(rows):
+    grouped = defaultdict(list)
+    for row in rows:
+        if row['GrantId'] is not None:
+            grouped[row['GrantId']].append(row)
+    return grouped
+
+
+def compare_grant(history, current, snapshot_at, unresolved_history):
+    pairs = {app_pair(row) for row in (*history, *current)}
+    if len({pair for pair in pairs if None not in pair}) > 1:
+        return {'Status': 'ConflictingIdentity'}
+    if unresolved_history or any(None in pair for pair in pairs):
+        return {'Status': 'UnresolvedIdentity'}
+    if not history:
+        return {'Status': 'NoObservedHistory'}
+    latest = max(row['ObservedAt'] for row in history)
+    comparison = {'LatestAuditObservedAt': latest}
+    if latest >= snapshot_at:
+        status = 'SnapshotNotLaterThanAudit'
+    elif not current:
+        status = 'NotListedInSnapshot'
+    else:
+        after = {row['ScopesAfter'] for row in history if row['ObservedAt'] == latest}
+        scopes = {row['Scopes'] for row in current}
+        if len(after) > 1 or len(scopes) > 1:
+            status = 'ConflictingScopeEvidence'
+        elif None in after or None in scopes:
+            status = 'UnknownScopes'
+        else:
+            status = 'ScopesMatch' if after == scopes else 'ScopesDiffer'
+    return {**comparison, 'Status': status}
+
+
+def reconcile(audit, audit_input, snapshot):
+    history = by_grant_id(audit['Observations'])
+    current = by_grant_id(snapshot['Grants'])
+    unresolved = {row['GrantId'] for row in audit_input['Events']
+                  if row['Result'] == 'success' and None in app_pair(row) and row['GrantId'] is not None}
+    comparisons = [
+        {'GrantId': grant_id, **compare_grant(history.get(grant_id, []), current.get(grant_id, []),
+                                             snapshot['ObservedAt'], grant_id in unresolved)}
+        for grant_id in sorted(history.keys() | current.keys() | unresolved)
+    ]
+    return {
+        'Format': 'TokenForgeGrantConsentAuditReconciliation',
+        'SchemaVersion': 1,
+        'TenantContract': 'OperatorAttestedSameTenant',
+        'AuditReplay': audit,
+        'CurrentSnapshot': snapshot,
+        'Comparisons': comparisons,
+    }
+
+
+def read_input(path, label):
+    try:
+        if not path.is_file():
+            raise ValueError('Input must be a regular file')
+        with path.open('rb') as source:
+            raw = source.read(MAX_BYTES + 1)
+    except OSError:
+        raise ValueError(f'Unable to read {label.lower()} input') from None
+    if len(raw) > MAX_BYTES:
+        raise ValueError(f'{label} input exceeds 1 MiB')
+    try:
+        return decode(raw.decode('utf-8'))
+    except (ValueError, RecursionError):
+        raise ValueError(f'Invalid {label.lower()} input JSON') from None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path, help='Private minimized JSON for one tenant')
+    parser.add_argument('--snapshot', type=Path, help='Private minimized current grant snapshot for v2 replay')
+    parser.add_argument('--same-tenant', action='store_true',
+                        help='Attest that both files describe the same tenant')
     args = parser.parse_args()
     try:
-        if not args.input.is_file():
-            raise ValueError('Input must be a regular file')
-        with args.input.open('rb') as source:
-            raw = source.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            raise ValueError('Audit input exceeds 1 MiB')
-        try:
-            document = decode(raw.decode('utf-8'))
-        except (ValueError, RecursionError):
-            raise ValueError('Invalid audit input JSON') from None
+        if args.same_tenant != (args.snapshot is not None):
+            raise ValueError('--snapshot and --same-tenant must be supplied together')
+        document = read_input(args.input, 'Audit')
         result = replay(document)
-    except OSError:
-        parser.exit(1, 'error: Unable to read audit input\n')
+        if args.snapshot is not None:
+            if result['SchemaVersion'] != 2:
+                raise ValueError('Snapshot reconciliation requires schema v2 audit input')
+            snapshot = normalize_snapshot(read_input(args.snapshot, 'Snapshot'))
+            result = reconcile(result, document, snapshot)
     except ValueError as exc:
         parser.exit(1, f'error: {exc}\n')
     print(json.dumps(result, indent=2, sort_keys=True))

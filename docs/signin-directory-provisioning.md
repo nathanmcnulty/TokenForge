@@ -94,3 +94,65 @@ the operator with unknown source-window coverage. Current consent, provider
 retention, and issued token `scp` cannot be established from this replay.
 Raw Graph or Sentinel export qualification remains contingent on sanctioned,
 retained examples. The replay tests use synthetic minimized input.
+
+### Compare with a supplied grant snapshot
+
+For v2 replay, add `--snapshot` and `--same-tenant` to compare against a
+separately retained, read-only inventory of current delegated grants. By
+passing `--same-tenant`, the operator attests that both files describe the
+same tenant and use the same exact grant identifiers and resolved application
+IDs. The tool neither verifies tenant membership nor collects inventory.
+Record the UTC observation time of the supplied snapshot. Use `complete`
+only when coverage of the tenant's delegated grant inventory is established,
+`partial` for a known subset, and `unknown` when coverage is unestablished.
+
+```json
+{
+  "Format": "TokenForgeCurrentGrantSnapshot",
+  "SchemaVersion": 1,
+  "ObservedAt": "2026-12-02T08:00:00Z",
+  "Coverage": "partial",
+  "Grants": [
+    {
+      "GrantId": "synthetic-grant-1",
+      "ClientAppId": "00000000-0000-4000-8000-000000000001",
+      "ResourceAppId": "00000000-0000-4000-8000-000000000002",
+      "Scopes": ["Mail.Read"]
+    }
+  ]
+}
+```
+
+```sh
+(umask 077; python3 -B scripts/Replay-TokenForgeGrantConsentAudit.py retained-grants.json --snapshot current-grants.json --same-tenant > grant-comparison.json)
+```
+
+The snapshot accepts up to 5,000 rows and 1 MiB of JSON. Use only the fields
+shown. Use `null` for unknown identity fields or an unknown scope set, and
+`[]` for a verified empty scope set. Scope names and grant identifiers are
+case-sensitive. Keep the inputs and the resulting report private.
+
+The report embeds the original `AuditReplay`, the separately observed
+`CurrentSnapshot`, and dated comparisons for identifiable grants. A
+`ScopesMatch` or `ScopesDiffer` compares the latest successful audit
+observation's `ScopesAfter` against the supplied snapshot's `Scopes`. Both
+must be known and the snapshot must be strictly later. Earlier audit sets
+are never carried forward over a later unknown set. Equal-time audit rows
+must agree on the after set, and repeated snapshot rows must agree on the
+snapshot set. Disagreement yields `ConflictingScopeEvidence`.
+
+Comparisons require the exact GrantId and both exact AppIds. Reuse of a
+GrantId with conflicting AppId pairs yields `ConflictingIdentity`. A known
+GrantId with unresolved endpoints in a successful audit event or snapshot
+row yields `UnresolvedIdentity` unless a conflict already exists. Rows
+without GrantIds cannot be correlated, even when their AppIds match.
+`NoObservedHistory` means the supplied replay has no successful observation
+for the listed grant. `NotListedInSnapshot` means the identifier did not
+appear in the supplied inventory. Coverage describes the operator's inventory
+claim, so a partial or unknown inventory cannot establish absence, and
+nonlisting even in a complete inventory does not establish revocation.
+
+Scope agreement does not establish current consent from history, and scope
+differences do not explain how or why state changed. This implementation is
+qualified only with synthetic minimized inputs. A raw export adapter and
+qualification with real evidence depend on approved retained inputs.

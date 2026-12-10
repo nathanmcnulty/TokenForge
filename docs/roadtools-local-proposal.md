@@ -6,11 +6,10 @@ Use an existing local Git repository containing the reviewed full upstream commi
 python3 scripts/New-TokenForgeRoadtoolsProposal.py \
   --repo /local/ROADtools --commit "$COMMIT" --baseline-sha256 "$BASELINE_SHA256" \
   --app-id "$APP_ID" --resource-id "$RESOURCE_ID" --scope "$SCOPE" \
-  --evidence claim.json --evidence-bytes retained-public-source.txt \
-  --corroboration second-claim.json --corroboration-bytes second-public-source.txt > proposal.json
+  --evidence claim.json --evidence-bytes retained-public-source.txt > proposal.json
 ```
 
-Use the same attestation format for both claims. Each must independently support the exact app, resource, and case-sensitive scope together. The evidence reviewer must verify that both sources are public, independent of ROADtools and each other, and directly support the reported claim. Mirrors, citations of the same underlying claim, resource permission definitions alone, and observed token scopes are insufficient. Keep both retained sources with their attestations. The script checks each attestation, reviewer acceptance, and SHA-256, and requires distinct supplied URLs and distinct retained bytes. Those checks leave source independence and interpretation to the reviewer. URL validation checks HTTPS syntax and rejects recognizable local or nonpublic hostnames and IP literals without DNS lookups or network requests.
+The evidence reviewer must verify that the retained public source directly corroborates the exact app, resource, and scope together and is independent of ROADtools. Resource permission definitions alone and observed token scopes are insufficient. Keep the retained bytes with the review record. The script checks the supplied attestation and content hash. The reviewer is responsible for verifying public accessibility and the source's identity, independence, and meaning. URL validation is offline and syntactic. It checks HTTPS authority and port syntax, rejects recognizable local or nonpublic hostnames and IP literals, and performs no DNS lookups or network requests. A hostname that passes these checks may still resolve to a private address or be inaccessible to the public.
 
 ```json
 {
@@ -28,12 +27,12 @@ Use the same attestation format for both claims. Each must independently support
 }
 ```
 
-Read the JSON `preflight` field for the result.
+The JSON `preflight` field reports one of these results.
 
-- `already-in-upstream` means the exact value is present in the verified pinned catalog. You can omit the evidence flags for this check. The command returns exit 1 with `status: "no-proposal"`.
-- `insufficient-or-ambiguous-evidence` means the exact value is absent but the supplied evidence is missing or failed validation. The command returns exit 1 with `status: "no-proposal"` and a reason.
-- `eligible-local-draft` means the exact value is absent and both attestations passed validation. The command returns exit 0 with `status: "proposal"`, the unified diff, and a binding covering the pinned commit, catalog blob hash, both source hashes and attestations, and the UTF-8 diff hash.
+- `already-in-upstream` means the exact scope is present in the verified pinned catalog. You can omit both evidence flags for this check. The command returns exit 1 with `status: "no-proposal"`.
+- `insufficient-or-ambiguous-evidence` means the exact scope is absent and the evidence is missing or failed validation. The command returns exit 1 with `status: "no-proposal"` and a reason.
+- `eligible-local-draft` means the exact scope is absent and the single independently sourced claim passed validation, including reviewer acceptance. The command returns exit 0 with `status: "proposal"`, the unified diff, and a binding covering the pinned commit, catalog blob hash, retained source hash, attestation hash, and UTF-8 diff hash.
 
-A proposal with `approval: null` is pending review. After reviewing the diff, put the output's exact `binding` object in a separate decision file alongside `"decision": "approve"` and `"reviewer": "<proposal reviewer's name>"`. Rerun the same command with `--approval decision.json` to verify the binding and include the decision in the output. Decisions recorded before corroboration was added need a fresh review against the new binding.
+A proposal with `approval: null` is pending review. After reviewing the diff, put the output's exact `binding` object in a separate decision file alongside `"decision": "approve"` and `"reviewer": "<proposal reviewer's name>"`. Rerun the same command with `--approval decision.json` to verify the binding and include the decision in the output. Existing single-claim approvals remain valid when the binding matches.
 
-Stale approval and invalid baseline or subject inputs return exit 1 with a JSON `no-proposal` reason. Command-line syntax errors return exit 2 with an argparse diagnostic on stderr and empty stdout. The command reads local Git objects and files and writes its review record to stdout. It works offline and leaves the Git repository untouched.
+Stale approval and invalid baseline or subject inputs return exit 1 with a JSON `no-proposal` reason. Command-line syntax errors such as missing required flags or unknown options return exit 2 with an argparse diagnostic on stderr and empty stdout. The command reads local Git objects and files and writes its review record to stdout. It works offline and leaves the Git repository untouched.

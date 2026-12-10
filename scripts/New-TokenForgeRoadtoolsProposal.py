@@ -123,9 +123,9 @@ def validate_source_url(url):
                 "nonpublic HTTPS IP address")
 
 
-def read_evidence(attestation, retained_path, subject):
-    require(attestation and retained_path, "exact-claim evidence and retained bytes are required")
-    record = load_record(attestation)
+def read_evidence(args, subject):
+    require(args.evidence and args.evidence_bytes, "exact-claim evidence and retained bytes are required")
+    record = load_record(args.evidence)
     require(record.get("kind") == "public-exact-app-resource-scope",
             "evidence must be a public exact app/resource/scope claim")
     require(record.get("derivation") == "independent-public-source",
@@ -137,7 +137,7 @@ def read_evidence(attestation, retained_path, subject):
     require("roadtools" not in decoded_url and "firstpartyscopes" not in decoded_url,
             "ROADtools-derived evidence is circular")
     require(record.get("subject") == subject, "evidence subject mismatch")
-    retained = retained_path.read_bytes()
+    retained = args.evidence_bytes.read_bytes()
     require(retained and record.get("sha256") == digest(retained), "retained evidence SHA-256 mismatch")
     reviewer = record.get("reviewer")
     require(record.get("decision") == "accept" and isinstance(reviewer, str) and reviewer.strip(),
@@ -231,11 +231,7 @@ def make_proposal(args):
                 "subject": subject}
 
     try:
-        evidence = read_evidence(args.evidence, args.evidence_bytes, subject)
-        corroboration = read_evidence(args.corroboration, args.corroboration_bytes, subject)
-        require(evidence["source_url"] != corroboration["source_url"] and
-                evidence["sha256"] != corroboration["sha256"],
-                "corroboration requires a distinct source URL and distinct retained bytes")
+        evidence = read_evidence(args, subject)
     except (OSError, ValueError, RecursionError) as error:
         return {"status": "no-proposal", "preflight": "insufficient-or-ambiguous-evidence",
                 "reason": str(error), "baseline": baseline_record, "subject": subject}
@@ -245,9 +241,6 @@ def make_proposal(args):
     binding = {"commit": args.commit, "baseline_sha256": args.baseline_sha256,
                "evidence_sha256": evidence["sha256"],
                "evidence_attestation_sha256": digest(json.dumps(evidence, sort_keys=True).encode("utf-8")),
-               "corroboration_sha256": corroboration["sha256"],
-               "corroboration_attestation_sha256": digest(
-                   json.dumps(corroboration, sort_keys=True).encode("utf-8")),
                "diff_sha256": digest(diff.encode("utf-8"))}
 
     approval = None
@@ -259,7 +252,7 @@ def make_proposal(args):
         require(decision.get("binding") == binding, "proposal approval binding mismatch")
         approval = {"decision": "approve", "reviewer": reviewer}
     return {"status": "proposal", "preflight": "eligible-local-draft", "baseline": baseline_record,
-            "evidence": evidence, "corroboration": corroboration,
+            "evidence": evidence,
             "binding": binding, "approval": approval, "diff": diff}
 
 
@@ -268,7 +261,7 @@ def main():
     parser.add_argument("--repo", type=Path, required=True)
     for flag in ("commit", "baseline-sha256", "app-id", "resource-id", "scope"):
         parser.add_argument(f"--{flag}", required=True)
-    for flag in ("evidence", "evidence-bytes", "corroboration", "corroboration-bytes", "approval"):
+    for flag in ("evidence", "evidence-bytes", "approval"):
         parser.add_argument(f"--{flag}", type=Path)
     args = parser.parse_args()
     try:

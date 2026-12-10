@@ -148,6 +148,37 @@ to 128 MiB and the manifest to 16 KiB. Omitting the manifest selects the
 existing caller-labelled mode. Both modes use the same result schema, and the
 application partition labelled `Verified` describes application observations.
 
+## Look up dated anonymous scope evidence
+
+Use a previously published TokenForge anonymous scope export
+(`Export-TokenForgeScopeDatabase` schema 1). Obtain an independently trusted
+manifest that attests to both the catalog revision and the published export.
+Use the manifest above with `SchemaVersion` set to 2 and a fourth top-level
+property, `PublicScopeExportSha256`, containing the SHA-256 of the export's exact
+bytes. The three `Files` entries stay the same. Protect the manifest and obtain
+it separately from the payloads. Use only exports whose public provenance has
+been established. A matching hash checks integrity against that manifest.
+
+```sh
+tokenforge catalog get --snapshot ./snapshot --revision "$revision" \
+  --trusted-manifest /trusted/catalog-with-scopes.json --public-scope-export ./scopes.json \
+  --id "$appId" --resource "$resourceId"
+```
+
+Use the same startup options with `catalog mcp`, omitting `--id` and `--resource`.
+Call the newly available `get_scope_evidence` tool with `appId` and `resourceId`.
+Both interfaces return a schema 1 result with the exact IDs, catalog revision,
+export digest, `PublishedClaims` and `AnonymousObservations`. Each observation
+retains its own scopes and UTC timestamp. Published claims follow the usual
+catalog partition rules (`--include-non-verified` or `includeNonVerified`).
+Observations match by exact pair even when no published claim matches. Empty
+results mean the selected inputs contain no matching evidence. Consent,
+token availability and API access remain unknown for the reader's context.
+
+The export is limited to 64 MiB. Startup checks the digest and validates every
+row before serving results. Omit the export and use a version 1 manifest or
+caller-labelled mode for existing application lookups and tool discovery.
+
 ## .NET catalog API
 
 Add the `TokenForge.Catalog` package from your local candidate feed to a

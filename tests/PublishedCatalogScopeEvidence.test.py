@@ -95,6 +95,9 @@ def check(directory, command):
 
     rejected(run("get", *exact, with_export=False))
     rejected(run("get", "--id", APP))
+    invalid_option = run("mcp", "--id", APP, data=handshake)
+    rejected(invalid_option)
+    assert "--public-scope-export" in json.loads(invalid_option.stderr)["Message"], invalid_option
     rejected(run("mcp", revision="f" * 40, data=handshake))
     export.write_bytes(export.read_bytes() + b" ")
     rejected(run("get", *exact))

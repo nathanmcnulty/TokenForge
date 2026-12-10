@@ -26,7 +26,7 @@ internal static class NativePublishedCatalogCommand
         {
             string option = args[i];
             if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export"))
-                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest and --authorized-client-id.");
+                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, and --public-scope-export.");
             if (!seen.Add(option) && option != "--scope")
                 throw new NativeCatalogArgumentException("An option may only be specified once, except --scope.");
             if (option == "--include-non-verified")

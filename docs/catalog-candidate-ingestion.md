@@ -127,6 +127,38 @@ git diff --check
 
 Observed 18 candidate-import and six discovery-coverage passes, with zero skips or failures. The B1-pinned replay returned zero items for unchanged stamps. A synthetic newer resources capture derived from the retained B1 bytes produced three items across two new-to-catalog AppIds and one changed claim. One AppId reopened the existing issue #151 case. Replaying with accepted state produced zero items. A missing capture and a projector-triggered SIGTERM each exited 2 with coverage gaps and unknown review counts. The synthetic capture establishes replay behavior. Current upstream revisions, provider coverage and ownership for unresolved candidates still require separate evidence.
 
+## Compare two published catalog revisions
+
+Run the summary against two full commit IDs whose Git objects are available locally.
+
+```sh
+python3 scripts/Summarize-TokenForgeCatalogRevision.py \
+  --catalog-repo "$data_checkout" \
+  --baseline-commit "$previous_catalog_commit" \
+  --current-commit "$current_catalog_commit"
+```
+
+A verified promotion moves an exact AppId from the baseline non-verified
+partition into the current verified partition. The summary also lists verified
+AppIds absent from both baseline partitions. Both lists retain the published
+ownership evidence, including review evidence IDs and observation dates when
+present. Published claim changes list added and removed `SourceClaims` across
+both partitions. The unresolved list includes current published `Pending` and
+`Unresolved` dispositions and issue #151 unresolved cases at its exact
+post-review pin.
+
+By default the summary reads all regular weekly and supplemental scope exports
+at each pin. Repeat `--baseline-scope-chunk` or `--current-scope-chunk` to select
+a subset on either side. Each inventory reports its available paths, selected
+file hashes, and status. Only two complete inventories establish which
+observations are newly published. With a missing or partial inventory the
+list is JSON `null`. An empty list means the complete comparison found no new
+observations. Observation identity uses the client, resource, UTC instant and
+scope set. The output retains the current row's original date, evidence,
+signature status and source path. Publication of an observation does not
+establish when the underlying scopes first became available.
+
+
 ## Replay local Entra sign-in data
 
 ```powershell

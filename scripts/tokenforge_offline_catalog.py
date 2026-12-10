@@ -1,8 +1,10 @@
 """Read an exact TokenForge catalog commit without Git transport."""
 
+from datetime import datetime
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import uuid
@@ -95,3 +97,77 @@ def claims_for(claims, url):
 
 def claims_digest(claims):
     return hashlib.sha256(canonical([claim.decode() for claim in claims])).hexdigest() if claims else None
+
+
+CATALOG_PATHS = ('applications.json', 'applications.non-verified.json', 'applications.verified-evidence.json')
+WEEKLY_SCOPE_PATH = re.compile(r'scopes/chunk-[0-9]{4,6}\.json')
+SUPPLEMENTAL_SCOPE_PATH = re.compile(r'observations/scopes-[0-9a-f]{12}\.json')
+DISCLAIMER = 'Observed scopes are session/tenant dependent, not universal consent or guaranteed API access.'
+OBSERVATION_FIELDS = {'ClientId', 'ResourceId', 'ObservedAt', 'Scopes', 'Evidence', 'SignatureValidated'}
+UTC_TIMESTAMP = re.compile(
+    r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,7}))?(?:Z|\+00:00)'
+)
+
+
+def utc_timestamp(value):
+    match = UTC_TIMESTAMP.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise ValueError('Invalid UTC timestamp')
+    datetime.fromisoformat(match[1])
+    return match[1] + '.' + (match[2] or '').ljust(7, '0')
+
+
+def regular_files(catalog):
+    files = set()
+    for entry in catalog._read('ls-tree', '-r', '-z', catalog.commit).split(b'\0'):
+        if entry:
+            metadata, path = entry.split(b'\t', 1)
+            if metadata.split()[:2] in ([b'100644', b'blob'], [b'100755', b'blob']):
+                files.add(path.decode('utf-8', errors='surrogateescape'))
+    return files
+
+
+def read_blob(catalog, path):
+    raw = catalog._read('cat-file', 'blob', f'{catalog.commit}:{path}')
+    return raw, {'path': path, 'sha256': hashlib.sha256(raw).hexdigest()}
+
+
+def read_export(catalog, path, parse):
+    raw, source = read_blob(catalog, path)
+    try:
+        return parse(decode(raw)), source
+    except (ValueError, OverflowError):
+        raise ValueError(f'Invalid public export: {path}') from None
+
+
+def scope_rows(document):
+    if (not isinstance(document, dict) or document.keys() != {'SchemaVersion', 'Observations', 'Disclaimer'}
+            or type(document['SchemaVersion']) is not int or document['SchemaVersion'] != 1
+            or document['Disclaimer'] != DISCLAIMER or not isinstance(document['Observations'], list)):
+        raise ValueError('Invalid scope export shape')
+    for row in document['Observations']:
+        if (not isinstance(row, dict) or row.keys() != OBSERVATION_FIELDS
+                or not app_id_is_canonical(row['ClientId']) or not app_id_is_canonical(row['ResourceId'])
+                or row['Evidence'] != 'AnonymousTenantTokenObservation'
+                or type(row['SignatureValidated']) is not bool):
+            raise ValueError('Invalid anonymous observation')
+        timestamp = utc_timestamp(row['ObservedAt'])
+        scopes = row['Scopes']
+        if (not isinstance(scopes, list) or not scopes
+                or not all(isinstance(scope, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,256}', scope)
+                           for scope in scopes)
+                or len(set(scopes)) != len(scopes)):
+            raise ValueError('Invalid observation scopes')
+        yield (row['ClientId'], row['ResourceId'], timestamp, tuple(sorted(scopes))), row
+
+
+
+ISSUE_RECEIPT = Path(__file__).resolve().parents[1] / 'docs/discovery-coverage-issue-151.json'
+
+
+def pinned_unresolved_cases(commit, receipt_path=ISSUE_RECEIPT):
+    receipt = decode(receipt_path.read_bytes())
+    if commit != receipt['postReviewCommit']:
+        return {}
+    return {row['appId']: {'status': 'Unresolved', 'issue': receipt['issue'], 'evidenceIds': []}
+            for row in receipt['candidates'] if row['ownershipReview'] is None}

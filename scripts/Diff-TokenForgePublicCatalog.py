@@ -13,7 +13,8 @@ import subprocess
 import sys
 
 from tokenforge_offline_catalog import (
-    OfflineCatalog, app_id_is_canonical, canonical, claim_ledger, claims_digest, claims_for, decode,
+    ISSUE_RECEIPT, OfflineCatalog, app_id_is_canonical, canonical, claim_ledger, claims_digest,
+    claims_for, decode, pinned_unresolved_cases,
 )
 
 
@@ -110,7 +111,6 @@ def field_changes(prior, sources, ledger, projected, changed_apps, conflict_evid
 
 SOURCE_NAMES = {'roadtools', 'microsoftApps', 'resources'}
 COMPLETE_STATUSES = {'Unchanged', 'RevisionChangedSameContent', 'Compared'}
-ISSUE_RECEIPT = Path(__file__).resolve().parents[1] / 'docs/discovery-coverage-issue-151.json'
 REVIEW_FORMAT = 'TokenForgePublicCatalogReviewState'
 
 
@@ -231,11 +231,7 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
 
 def load_review_state(path, baseline_commit):
     if path is None:
-        receipt = decode(ISSUE_RECEIPT.read_bytes())
-        cases = {}
-        if baseline_commit == receipt['postReviewCommit']:
-            cases = {row['appId']: {'status': 'Unresolved', 'issue': receipt['issue'], 'evidenceIds': []}
-                     for row in receipt['candidates'] if row['ownershipReview'] is None}
+        cases = pinned_unresolved_cases(baseline_commit, ISSUE_RECEIPT)
         return {'format': REVIEW_FORMAT, 'schemaVersion': 1, 'cases': cases}
 
     with path.open('rb') as stream:

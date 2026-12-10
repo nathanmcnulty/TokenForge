@@ -233,6 +233,88 @@ class VerifiedCoverageTests(unittest.TestCase):
         self.commit()
         self.assertIn('Duplicate public observation', self.run_cli(FIRST, SECOND, ok=False).stderr)
 
+    def test_revision_summary_uses_published_evidence(self):
+        new_verified = '55555555-5555-5555-5555-555555555555'
+
+        def record(name):
+            return {'Records': {'Discovery///': {'Attributes': {'SourceClaims': [
+                {'SourceName': 'fixture', 'Location': 'https://example.invalid/source', 'Name': name},
+            ]}}}}
+
+        def partitions(claim, current):
+            verified = {CLIENT: record(claim), RESOURCE: record('resource')}
+            excluded = {UNKNOWN: {'CatalogRecord': record('pending'), 'Disposition': 'Pending'}}
+            if current:
+                verified[EXCLUDED] = record('candidate')
+                verified[new_verified] = record('newly verified')
+            else:
+                excluded[EXCLUDED] = {'CatalogRecord': record('candidate'), 'Disposition': 'Pending'}
+            self.write('applications.json', {
+                'Format': 'TokenForgeApplicationMetadata', 'SchemaVersion': 2, 'Applications': verified,
+            })
+            self.write('applications.non-verified.json', {
+                'Format': 'TokenForgeNonVerifiedApplications', 'SchemaVersion': 1, 'Applications': excluded,
+            })
+            self.write_evidence(*verified)
+
+        partitions('before', False)
+        self.commit()
+        baseline = self.pin
+        partitions('after', True)
+        evidence = {'EvidenceSource': 'Fixture', 'ObservedAtUtc': '2026-10-12', 'ReviewedEvidenceIds': ['a' * 64]}
+        new_evidence = {**evidence, 'ObservedAtUtc': '2026-10-13', 'ReviewedEvidenceIds': ['b' * 64]}
+        self.write('applications.verified-evidence.json', {
+            'Format': 'TokenForgeVerifiedApplicationEvidence', 'SchemaVersion': 1,
+            'Applications': {CLIENT: {}, RESOURCE: {}, EXCLUDED: evidence, new_verified: new_evidence},
+        })
+
+        # Moving an observation and changing timestamp spelling, scope order and signature
+        # validation retain its identity. A later observation of the same scopes is new.
+        repeated = observation(ObservedAt=WHEN.replace('+00:00', 'Z'),
+                               Scopes=['openid', 'Example.Read'], SignatureValidated=True)
+        new = observation(EXCLUDED, ObservedAt='2026-10-15T00:00:00.1234567Z', SignatureValidated=True)
+        (self.repo / FIRST).unlink()
+        self.write(SUPPLEMENTAL, chunk(repeated, observation(EXCLUDED), observation(CLIENT, UNKNOWN), new))
+        self.commit()
+        summary = SCRIPT.with_name('Summarize-TokenForgeCatalogRevision.py')
+        command = [sys.executable, str(summary), '--catalog-repo', str(self.repo),
+                   '--baseline-commit', baseline]
+
+        def run(current, *args):
+            return subprocess.check_output([*command, '--current-commit', current, *args])
+
+        report_bytes = run(self.pin)
+        self.assertEqual(report_bytes, run(self.pin))
+        report = json.loads(report_bytes)
+        self.assertEqual(report['verifiedPromotions'], [{'appId': EXCLUDED, 'evidence': evidence}])
+        self.assertEqual(report['newVerifiedApplications'], [{'appId': new_verified, 'evidence': new_evidence}])
+        change, addition = report['publishedClaimChanges']
+        self.assertEqual((change['appId'], change['removedClaims'][0]['Name'],
+                          change['addedClaims'][0]['Name']), (CLIENT, 'before', 'after'))
+        self.assertEqual(addition, {
+            'appId': new_verified,
+            'removedClaims': [],
+            'addedClaims': record('newly verified')['Records']['Discovery///']['Attributes']['SourceClaims'],
+        })
+        case, = report['unresolvedCases']
+        self.assertEqual((case['appId'], case['disposition']), (UNKNOWN, 'Pending'))
+        exports = report['scopeExports']
+        self.assertEqual(exports['current']['status'], 'complete')
+        self.assertEqual(exports['newlyPublishedObservations'], [{**new, 'SourcePath': SUPPLEMENTAL}])
+
+        partial = json.loads(run(self.pin, '--baseline-scope-chunk', FIRST))['scopeExports']
+        self.assertEqual(partial['baseline']['status'], 'partial')
+        self.assertIsNone(partial['newlyPublishedObservations'])
+        same = json.loads(run(baseline))['scopeExports']
+        self.assertEqual(same['newlyPublishedObservations'], [])
+
+        (self.repo / SECOND).unlink()
+        (self.repo / SUPPLEMENTAL).unlink()
+        self.commit()
+        missing = json.loads(run(self.pin))['scopeExports']
+        self.assertEqual(missing['current']['status'], 'missing')
+        self.assertIsNone(missing['newlyPublishedObservations'])
+
     def test_corrupt_receipts(self):
         for updates in ({'Extra': 1}, {'Mode': 'Shallow'}, {'Week': '2026-W99'},
                         {'GeneratedAt': '2026-13-01T00:00:00Z'}, {'SelectedPairs': True},

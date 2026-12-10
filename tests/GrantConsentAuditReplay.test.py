@@ -33,16 +33,116 @@ def document(*events, version=1):
     return {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': version, 'Events': events}
 
 
+def grant(grant_id='synthetic-grant-1', **overrides):
+    return {'GrantId': grant_id, 'ClientAppId': CLIENT, 'ResourceAppId': RESOURCE,
+            'Scopes': ['Mail.Read'], **overrides}
+
+
+def snapshot(*grants, **overrides):
+    return {'Format': 'TokenForgeCurrentGrantSnapshot', 'SchemaVersion': 1,
+            'ObservedAt': '2026-12-02T08:00:00Z', 'Coverage': 'partial',
+            'Grants': grants, **overrides}
+
+
 class GrantConsentAuditReplayTests(unittest.TestCase):
-    def invoke(self, data):
+    def invoke(self, data, current=None, *, attest=True):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'private.json'
             raw = data if isinstance(data, bytes) else json.dumps(data).encode()
             source.write_bytes(raw)
-            result = subprocess.run([sys.executable, '-B', str(SCRIPT), str(source)],
-                                    capture_output=True, check=False)
+            command = [sys.executable, '-B', str(SCRIPT), str(source)]
+            if current is not None:
+                current_path = Path(directory) / 'snapshot.json'
+                snapshot_raw = current if isinstance(current, bytes) else json.dumps(current).encode()
+                current_path.write_bytes(snapshot_raw)
+                command += ['--snapshot', str(current_path)]
+                if attest:
+                    command.append('--same-tenant')
+            result = subprocess.run(command, capture_output=True, check=False)
             self.assertEqual(source.read_bytes(), raw)
+            if current is not None:
+                self.assertEqual(current_path.read_bytes(), snapshot_raw)
             return result
+
+    def reconcile(self, rows, current):
+        data = document(*rows, version=2)
+        report = self.invoke(data, current)
+        self.assertEqual(report.returncode, 0, report.stderr)
+        output = json.loads(report.stdout)
+        self.assertEqual(output['AuditReplay'], json.loads(self.invoke(data).stdout))
+        self.assertEqual(output['CurrentSnapshot']['Coverage'], current['Coverage'])
+        self.assertEqual(output['TenantContract'], 'OperatorAttestedSameTenant')
+        return output
+
+    def test_reconciliation_matches_only_exact_grant_identity(self):
+        rows = [
+            change(ScopesAfter=['Mail.Read', 'Tasks.Read']),
+            change(GrantId='synthetic-grant-2', ScopesAfter=['Mail.Read']),
+            change(GrantId='synthetic-grant-3', ScopesAfter=[]),
+            change(GrantId=None, ScopesAfter=['Mail.Read']),
+        ]
+        grants = [
+            grant(Scopes=['Tasks.Read', 'Mail.Read']),
+            grant('synthetic-grant-2', Scopes=['mail.read']),
+            grant('synthetic-grant-3', Scopes=[]),
+            grant('synthetic-grant-4'),
+            grant(None),
+        ]
+        output = self.reconcile(rows, snapshot(*grants))
+        self.assertEqual(
+            [(row['GrantId'], row['Status']) for row in output['Comparisons']],
+            [('synthetic-grant-1', 'ScopesMatch'), ('synthetic-grant-2', 'ScopesDiffer'),
+             ('synthetic-grant-3', 'ScopesMatch'), ('synthetic-grant-4', 'NoObservedHistory')],
+        )
+        self.assertEqual(output, self.reconcile(list(reversed(rows)), snapshot(*reversed(grants))))
+
+    def test_uncertain_reconciliation(self):
+        known = change(ScopesAfter=['Mail.Read'])
+        for rows, current, expected in (
+            ([known], snapshot(grant(ResourceAppId=CLIENT)), 'ConflictingIdentity'),
+            ([known, change(ResourceAppId=CLIENT)], snapshot(grant()), 'ConflictingIdentity'),
+            ([known], snapshot(grant(), grant(ResourceAppId=CLIENT)), 'ConflictingIdentity'),
+            ([known, change(ResourceAppId=None)], snapshot(grant()), 'UnresolvedIdentity'),
+            ([known], snapshot(grant(ClientAppId=None)), 'UnresolvedIdentity'),
+            ([known, change(ScopesAfter=[])], snapshot(grant()), 'ConflictingScopeEvidence'),
+            ([known], snapshot(grant(), grant(Scopes=[])), 'ConflictingScopeEvidence'),
+            ([known, change(ObservedAt='2026-12-01T08:00:01Z')], snapshot(grant()), 'UnknownScopes'),
+            ([known], snapshot(grant(Scopes=None)), 'UnknownScopes'),
+            ([known], snapshot(grant(), ObservedAt='2026-12-01T07:59:59Z'), 'SnapshotNotLaterThanAudit'),
+            ([known], snapshot(grant(), ObservedAt='2026-12-01T08:00:00.0+00:00'), 'SnapshotNotLaterThanAudit'),
+            ([known, known], snapshot(grant(), grant()), 'ScopesMatch'),
+            ([change(Result='failure'), change(Result='unknown')], snapshot(grant()), 'NoObservedHistory'),
+            ([], snapshot(grant()), 'NoObservedHistory'),
+        ):
+            with self.subTest(rows=rows, current=current):
+                output = self.reconcile(rows, current)
+                self.assertEqual([row['Status'] for row in output['Comparisons']], [expected])
+
+    def test_nonlisting_stays_distinct_from_empty_scopes(self):
+        rows = [change(ScopesAfter=[])]
+        for coverage in ('complete', 'partial', 'unknown'):
+            with self.subTest(coverage=coverage):
+                output = self.reconcile(rows, snapshot(Coverage=coverage))
+                self.assertEqual(output['Comparisons'][0]['Status'], 'NotListedInSnapshot')
+                self.assertEqual(output['CurrentSnapshot']['Grants'], [])
+                self.assertEqual(output['AuditReplay']['Observations'][0]['ScopesAfter'], [])
+
+    def test_rejects_invalid_snapshot_or_missing_tenant_attestation(self):
+        for data, current, attest in (
+            (document(version=1), snapshot(), True),
+            (document(version=2), snapshot(), False),
+            (document(version=2), snapshot(Coverage='all'), True),
+            (document(version=2), snapshot(ObservedAt=None), True),
+            (document(version=2), snapshot(grant(Scopes='')), True),
+            (document(version=2), snapshot(grant(PrincipalId='private@example.test')), True),
+            (document(version=2), b'{"Grants":[],"Grants":[]}', True),
+            (document(version=2), b' ' * (1024 * 1024 + 1), True),
+        ):
+            with self.subTest(current_type=type(current), attest=attest):
+                report = self.invoke(data, current, attest=attest)
+                self.assertEqual(report.returncode, 1)
+                self.assertEqual(report.stdout, b'')
+                self.assertNotIn(b'private@example.test', report.stderr)
 
     def test_reviewed_events_and_stable_replay(self):
         rows = [

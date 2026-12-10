@@ -27,6 +27,12 @@ The evidence reviewer must verify that the retained public source directly corro
 }
 ```
 
-The JSON output embeds the unified diff, its SHA-256 over the UTF-8 diff bytes, and commit, baseline, and evidence provenance. A proposal with `approval: null` is pending review. After reviewing the diff, put the output's exact `binding` object in a separate decision file alongside `"decision": "approve"` and `"reviewer": "<proposal reviewer's name>"`. Rerun the same command with `--approval decision.json` to verify the binding and include the decision in the output.
+The JSON `preflight` field reports one of these results.
 
-After argument parsing succeeds, missing or rejected evidence, stale approval, and invalid proposal inputs return exit 1 with a JSON `no-proposal` reason on stdout. Command-line syntax errors such as missing required flags or unknown options return exit 2 with an argparse diagnostic on stderr and empty stdout. The command reads local Git objects and files and writes its review record to stdout. It works offline and leaves the Git repository untouched.
+- `already-in-upstream` means the exact scope is present in the verified pinned catalog. You can omit both evidence flags for this check. The command returns exit 1 with `status: "no-proposal"`.
+- `insufficient-or-ambiguous-evidence` means the exact scope is absent and the evidence is missing or failed validation. The command returns exit 1 with `status: "no-proposal"` and a reason.
+- `eligible-local-draft` means the exact scope is absent and the single independently sourced claim passed validation, including reviewer acceptance. The command returns exit 0 with `status: "proposal"`, the unified diff, and a binding covering the pinned commit, catalog blob hash, retained source hash, attestation hash, and UTF-8 diff hash.
+
+A proposal with `approval: null` is pending review. After reviewing the diff, put the output's exact `binding` object in a separate decision file alongside `"decision": "approve"` and `"reviewer": "<proposal reviewer's name>"`. Rerun the same command with `--approval decision.json` to verify the binding and include the decision in the output. Existing single-claim approvals remain valid when the binding matches.
+
+Stale approval and invalid baseline or subject inputs return exit 1 with a JSON `no-proposal` reason. Command-line syntax errors such as missing required flags or unknown options return exit 2 with an argparse diagnostic on stderr and empty stdout. The command reads local Git objects and files and writes its review record to stdout. It works offline and leaves the Git repository untouched.

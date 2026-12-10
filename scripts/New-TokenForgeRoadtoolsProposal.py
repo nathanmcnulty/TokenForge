@@ -164,8 +164,8 @@ def property_offset(source, start, key):
     raise Rejected("expected catalog property is missing")
 
 
-def add_scope(source, subject):
-    app, resource, scope = (subject[key] for key in ("app_id", "resource_id", "scope"))
+def resource_scopes(source, subject):
+    app, resource = (subject[key] for key in ("app_id", "resource_id"))
     catalog = DECODER.decode(source)
     apps = catalog.get("apps") if isinstance(catalog, dict) else None
     require(isinstance(apps, dict) and isinstance(apps.get(app), dict), "app must already exist")
@@ -174,7 +174,11 @@ def add_scope(source, subject):
             "resource scope list must already exist under this app")
     existing = resources[resource]
     require(all(isinstance(value, str) for value in existing), "resource scope list must contain strings")
-    require(scope not in existing, "exact scope value already exists")
+    return existing
+
+
+def add_scope(source, subject, existing):
+    app, resource, scope = (subject[key] for key in ("app_id", "resource_id", "scope"))
 
     cursor = WHITESPACE.match(source).end()
     for key in ("apps", app, "scopes", resource):
@@ -217,12 +221,23 @@ def make_proposal(args):
     require(re.fullmatch(SCOPE, args.scope), "invalid exact scope value")
     subject = {"app_id": args.app_id, "resource_id": args.resource_id, "scope": args.scope}
     baseline = read_baseline(args)
-    evidence = read_evidence(args, subject)
-    source = baseline.decode("utf-8")
-    changed = add_scope(source, subject)
-    diff = unified_diff(source, changed)
     baseline_record = {"upstream": UPSTREAM, "commit": args.commit, "path": TARGET,
                        "sha256": args.baseline_sha256}
+    source = baseline.decode("utf-8")
+    existing = resource_scopes(source, subject)
+    if args.scope in existing:
+        return {"status": "no-proposal", "preflight": "already-in-upstream",
+                "reason": "exact scope value already exists", "baseline": baseline_record,
+                "subject": subject}
+
+    try:
+        evidence = read_evidence(args, subject)
+    except (OSError, ValueError, RecursionError) as error:
+        return {"status": "no-proposal", "preflight": "insufficient-or-ambiguous-evidence",
+                "reason": str(error), "baseline": baseline_record, "subject": subject}
+
+    changed = add_scope(source, subject, existing)
+    diff = unified_diff(source, changed)
     binding = {"commit": args.commit, "baseline_sha256": args.baseline_sha256,
                "evidence_sha256": evidence["sha256"],
                "evidence_attestation_sha256": digest(json.dumps(evidence, sort_keys=True).encode("utf-8")),
@@ -236,7 +251,8 @@ def make_proposal(args):
                 "explicit proposal approval is required")
         require(decision.get("binding") == binding, "proposal approval binding mismatch")
         approval = {"decision": "approve", "reviewer": reviewer}
-    return {"status": "proposal", "baseline": baseline_record, "evidence": evidence,
+    return {"status": "proposal", "preflight": "eligible-local-draft", "baseline": baseline_record,
+            "evidence": evidence,
             "binding": binding, "approval": approval, "diff": diff}
 
 
@@ -254,7 +270,7 @@ def main():
         print(json.dumps({"status": "no-proposal", "reason": str(error)}))
         return 1
     print(json.dumps(result, indent=2))
-    return 0
+    return 0 if result["status"] == "proposal" else 1
 
 
 if __name__ == "__main__":

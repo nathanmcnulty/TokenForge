@@ -8,6 +8,7 @@ internal static class NativePublishedCatalogCommand
         bool detail = args[1] == "get";
         bool mcp = args[1] == "mcp";
         string? snapshot = null, revision = null, trustedManifest = null, name = null;
+        string? publicScopeExport = null;
         Guid? id = null, resource = null, authorizedClient = null;
         CatalogTenancyEvidence? tenancy = null;
         bool includeNonVerified = false;
@@ -24,7 +25,7 @@ internal static class NativePublishedCatalogCommand
         for (int i = 2; i < args.Length; i++)
         {
             string option = args[i];
-            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id"))
+            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export"))
                 throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest and --authorized-client-id.");
             if (!seen.Add(option) && option != "--scope")
                 throw new NativeCatalogArgumentException("An option may only be specified once, except --scope.");
@@ -40,6 +41,7 @@ internal static class NativePublishedCatalogCommand
                 case "--snapshot": snapshot = ReadValue(ref i); break;
                 case "--revision": revision = ReadValue(ref i); break;
                 case "--trusted-manifest": trustedManifest = ReadValue(ref i); break;
+                case "--public-scope-export" when detail || mcp: publicScopeExport = ReadValue(ref i); break;
                 case "--authorized-client-id" when mcp:
                     if (!Guid.TryParseExact(ReadValue(ref i), "D", out var client) || client == Guid.Empty)
                         throw new NativeCatalogArgumentException("--authorized-client-id requires a non-empty GUID.");
@@ -47,7 +49,7 @@ internal static class NativePublishedCatalogCommand
                     break;
                 case "--id": id = ParseGuid(ReadValue(ref i)); break;
                 case "--name" when !detail: name = ReadValue(ref i); break;
-                case "--resource" when !detail: resource = ParseGuid(ReadValue(ref i)); break;
+                case "--resource": resource = ParseGuid(ReadValue(ref i)); break;
                 case "--scope" when !detail: scopes.Add(ReadValue(ref i)); break;
                 case "--tenancy-evidence" when !detail:
                     tenancy = ReadTenancy(ReadValue(ref i)) ?? throw new NativeCatalogArgumentException("Invalid --tenancy-evidence filter.");
@@ -60,13 +62,23 @@ internal static class NativePublishedCatalogCommand
         if (detail && !id.HasValue)
             throw new NativeCatalogArgumentException("catalog get requires --id.");
 
+        if (publicScopeExport != null && trustedManifest == null)
+            throw new NativeCatalogArgumentException("--public-scope-export requires a trusted version 2 manifest.");
+        if (detail && (resource.HasValue || publicScopeExport != null) &&
+            (publicScopeExport == null || resource == null || resource == Guid.Empty || id == Guid.Empty))
+            throw new NativeCatalogArgumentException("Scope evidence lookup requires --public-scope-export and non-empty --id and --resource GUIDs.");
+
         if (mcp)
-            return StartMcp(snapshot, revision, trustedManifest, authorizedClient);
+            return StartMcp(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport);
 
         PublishedCatalog catalog;
         try
         {
-            catalog = Load(snapshot, revision, trustedManifest);
+            catalog = Load(snapshot, revision, trustedManifest, publicScopeExport);
+        }
+        catch (Exception error) when (publicScopeExport != null && IsInvalidCatalogInput(error))
+        {
+            return CatalogInputError("Check the published catalog, public scope export and trusted version 2 manifest.");
         }
         catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -77,27 +89,33 @@ internal static class NativePublishedCatalogCommand
             return CatalogInputError("Use readable, valid published catalog files in --snapshot. If using --trusted-manifest, use the trusted manifest for those files and pass its catalog revision to --revision.");
         }
 
-        var result = detail
-            ? catalog.GetApplication(id!.Value, includeNonVerified)
+        object result = publicScopeExport != null
+            ? catalog.GetScopeEvidence(id!.Value, resource!.Value, includeNonVerified)
+            : detail ? catalog.GetApplication(id!.Value, includeNonVerified)
             : catalog.Search(new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified));
         Console.WriteLine(JsonSerializer.Serialize(result));
         return 0;
     }
 
-    private static int StartMcp(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient)
+    private static int StartMcp(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient,
+        string? publicScopeExport)
     {
         PublishedCatalog catalog;
         try
         {
-            catalog = Load(snapshot, revision, trustedManifest);
+            catalog = Load(snapshot, revision, trustedManifest, publicScopeExport);
         }
         catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return StartupError("MissingCatalogInput", "Provide all three published catalog files in --snapshot and any explicitly supplied manifest.");
+            return StartupError("MissingCatalogInput", publicScopeExport != null
+                ? "Provide the published catalog files, public scope export and trusted manifest."
+                : "Provide all three published catalog files in --snapshot and any explicitly supplied manifest.");
         }
         catch (Exception error) when (IsInvalidCatalogInput(error))
         {
-            return StartupError("InvalidCatalogInput", "Check the published catalog files, revision and any explicitly supplied manifest.");
+            return StartupError("InvalidCatalogInput", publicScopeExport != null
+                ? "Check the published catalog, public scope export and trusted version 2 manifest."
+                : "Check the published catalog files, revision and any explicitly supplied manifest.");
         }
 
         return NativeCatalogMcpServer.Run(catalog, authorizedClient);
@@ -147,10 +165,14 @@ internal static class NativePublishedCatalogCommand
         _ => null
     };
 
-    private static PublishedCatalog Load(string snapshot, string revision, string? trustedManifest)
+    private static PublishedCatalog Load(string snapshot, string revision, string? trustedManifest,
+        string? publicScopeExport)
     {
         if (!PublishedCatalog.IsValidRevision(revision))
             throw new NativeCatalogArgumentException("--revision requires a full 40-character hexadecimal catalog revision.");
+
+        if (publicScopeExport != null)
+            return PublishedCatalog.LoadVerifiedScopeEvidence(snapshot, revision, trustedManifest!, publicScopeExport);
 
         return trustedManifest == null
             ? PublishedCatalog.Load(snapshot, revision)

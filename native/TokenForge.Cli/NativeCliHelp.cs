@@ -53,6 +53,8 @@ internal static class NativeCliHelp
 
         Returns JSON. Looks up the exact application ID in verified entries by default.
         Use --include-non-verified to include the other partition.
+        For scope evidence, also pass --resource GUID and --public-scope-export PATH
+        with a version 2 --trusted-manifest.
         """;
 
     private const string Mcp = """
@@ -60,7 +62,8 @@ internal static class NativeCliHelp
           [--trusted-manifest PATH] [--authorized-client-id GUID]
 
         Serves the snapshot offline over MCP stdio. An authorized client ID enables
-        the configured-client handoff planning tool.
+        the configured-client handoff planning tool. Supply --public-scope-export PATH
+        with a version 2 --trusted-manifest to enable get_scope_evidence.
         """;
 
     private const string StorageSnapshot = """

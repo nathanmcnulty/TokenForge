@@ -70,6 +70,24 @@ internal static class NativeCatalogMcpServer
         }
         """);
 
+    private static readonly JsonElement ScopeEvidenceTool = JsonSerializer.Deserialize<JsonElement>("""
+        {
+          "name":"get_scope_evidence",
+          "description":"Get published claims and dated anonymous observations for an exact app and resource. includeNonVerified applies to published claims.",
+          "annotations":{"readOnlyHint":true,"openWorldHint":false},
+          "inputSchema":{
+            "type":"object","additionalProperties":false,"required":["appId","resourceId"],
+            "properties":{
+              "appId":{"type":"string","format":"uuid"},
+              "resourceId":{"type":"string","format":"uuid"},
+              "includeNonVerified":{"type":"boolean","default":false}
+            }
+          }
+        }
+        """);
+
+    private sealed record ScopeEvidenceArguments(string AppId, string ResourceId, bool IncludeNonVerified = false);
+
     private sealed record PlanArguments(string ResourceId, string[] Scopes);
 
     private sealed record SearchArguments(string? AppId, string? Name, string? ResourceId,
@@ -80,8 +98,13 @@ internal static class NativeCatalogMcpServer
 
     public static int Run(PublishedCatalog catalog, Guid? authorizedClient)
     {
-        object toolList = authorizedClient.HasValue
-            ? new { tools = CatalogToolList.GetProperty("tools").EnumerateArray().Append(PlanTool).ToArray() }
+        var tools = CatalogToolList.GetProperty("tools").EnumerateArray().ToList();
+        if (authorizedClient.HasValue)
+            tools.Add(PlanTool);
+        if (catalog.HasScopeEvidence)
+            tools.Add(ScopeEvidenceTool);
+        object toolList = authorizedClient.HasValue || catalog.HasScopeEvidence
+            ? new { tools }
             : CatalogToolList;
         string? version = null;
         bool ready = false;
@@ -183,6 +206,8 @@ internal static class NativeCatalogMcpServer
         {
             "search_applications" => Search(catalog, arguments.Deserialize<SearchArguments>(ToolArguments)!),
             "get_application" => Get(catalog, arguments.Deserialize<GetArguments>(ToolArguments)!),
+            "get_scope_evidence" when catalog.HasScopeEvidence =>
+                GetScopeEvidence(catalog, arguments.Deserialize<ScopeEvidenceArguments>(ToolArguments)!),
             "plan_token_request" when authorizedClient.HasValue =>
                 Plan(catalog, authorizedClient.Value, arguments.Deserialize<PlanArguments>(ToolArguments)!),
             _ => throw new InvalidOperationException("Unknown catalog tool.")
@@ -255,6 +280,9 @@ internal static class NativeCatalogMcpServer
                     ? name.GetString() : null)
                 .OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
         }).ToArray();
+
+    private static PublishedScopeEvidenceResult GetScopeEvidence(PublishedCatalog catalog, ScopeEvidenceArguments args) =>
+        catalog.GetScopeEvidence(ParseId(args.AppId, "appId"), ParseId(args.ResourceId, "resourceId"), args.IncludeNonVerified);
 
     private static PublishedCatalogResult Get(PublishedCatalog catalog, GetArguments args) =>
         catalog.GetApplication(ParseId(args.AppId, "appId"), args.IncludeNonVerified);

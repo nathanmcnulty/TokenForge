@@ -1,0 +1,123 @@
+"""Exercise exact-pair evidence through the native CLI and local MCP."""
+
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+
+CATALOG = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.test.py")))
+APP, RESOURCE, OTHER = (CATALOG[key] for key in ("APP", "RESOURCE", "OTHER"))
+REVISION = CATALOG["PIN"]
+PUBLIC_FIXTURE = Path(__file__).with_name("fixtures") / "publication/public-canary/scopes.json"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def request(method, params=None, id=None):
+    message = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        message["params"] = params
+    if id is not None:
+        message["id"] = id
+    return json.dumps(message) + "\n"
+
+
+def check(directory, command):
+    CATALOG["fixture"](directory, [(RESOURCE, ["Claim.Read"])])
+    manifest, export = (directory / "trusted.json", directory / "scopes.json")
+    public = json.loads(PUBLIC_FIXTURE.read_bytes())
+    row = dict(ClientId=APP, ResourceId=RESOURCE, ObservedAt="2026-10-05T08:00:00.0000000+00:00",
+               Scopes=["Observed.Read"], Evidence="AnonymousTenantTokenObservation", SignatureValidated=False)
+    public["Observations"] = [row, dict(row, Scopes=["Observed.Write"], ObservedAt="2026-10-06T08:00:00Z"),
+                              dict(row, ResourceId=OTHER), dict(row, ClientId=OTHER)]
+    write(export, public)
+    receipt = dict(SchemaVersion=2, CatalogRevision=REVISION,
+                   Files={name: digest(directory / name) for name in CATALOG["FILES"]},
+                   PublicScopeExportSha256=digest(export))
+    write(manifest, receipt)
+
+    def run(operation, *args, with_export=True, revision=REVISION, data=""):
+        options = ["--public-scope-export", export, "--trusted-manifest", manifest] if with_export else []
+        return subprocess.run([*command, "catalog", operation, "--snapshot", directory, "--revision", revision,
+                               *options, *args], input=data, text=True, capture_output=True, timeout=15)
+
+    exact = ("--id", APP, "--resource", RESOURCE)
+    cli = run("get", *exact)
+    assert cli.returncode == 0 and not cli.stderr, cli
+    result = json.loads(cli.stdout)
+    assert result["PublicScopeExportSha256"] == receipt["PublicScopeExportSha256"]
+    claims = result["PublishedClaims"]["Applications"][0]["MatchingEvidence"][0]["Claims"]
+    assert claims[0]["MatchingGrants"] == [{"ResourceId": RESOURCE, "Scopes": ["Claim.Read"]}]
+    observations = result["AnonymousObservations"]
+    assert [item["Scopes"] for item in observations] == [["Observed.Read"], ["Observed.Write"]]
+    assert [item["ObservedAt"] for item in observations] == ["2026-10-05T08:00:00+00:00", "2026-10-06T08:00:00+00:00"]
+    only_observed = json.loads(run("get", "--id", OTHER, "--resource", RESOURCE).stdout)
+    assert only_observed["PublishedClaims"]["Count"] == 0 and len(only_observed["AnonymousObservations"]) == 1
+    missing = json.loads(run("get", "--id", OTHER, "--resource", OTHER).stdout)
+    assert missing["PublishedClaims"]["Count"] == 0 and missing["AnonymousObservations"] == []
+
+    handshake = (request("initialize", {"protocolVersion": "2025-11-25"}, id=1)
+                 + request("notifications/initialized") + request("tools/list", id=2))
+
+    def call(tool, args, id):
+        return request("tools/call", {"name": tool, "arguments": args}, id=id)
+
+    arguments = {"appId": APP, "resourceId": RESOURCE}
+    calls = (call("get_scope_evidence", arguments, 3)
+             + call("get_scope_evidence", {"appId": APP}, 4)
+             + call("get_application", {"appId": APP}, 5))
+    enabled = run("mcp", data=handshake + calls)
+    default = run("mcp", with_export=False, data=handshake + calls)
+    assert enabled.returncode == default.returncode == 0 and not enabled.stderr and not default.stderr
+    enabled_lines, default_lines = enabled.stdout.splitlines(), default.stdout.splitlines()
+    listing = json.loads(enabled_lines[1])["result"]["tools"]
+    assert [tool["name"] for tool in listing] == ["search_applications", "get_application", "get_scope_evidence"]
+    assert listing[:-1] == json.loads(default_lines[1])["result"]["tools"]
+    output = json.loads(enabled_lines[2])["result"]
+    assert output["structuredContent"] == result == json.loads(output["content"][0]["text"])
+    assert json.loads(default_lines[2])["error"]["message"] == "Unknown catalog tool."
+    assert json.loads(enabled_lines[3])["error"]["code"] == -32602
+    assert enabled_lines[4] == default_lines[4]
+
+    def rejected(process):
+        assert process.returncode == 1 and not process.stdout, process
+        assert json.loads(process.stderr)["Code"] == "OperationFailed"
+        assert str(directory) not in process.stderr and "synthetic-private" not in process.stderr
+
+    rejected(run("get", *exact, with_export=False))
+    rejected(run("get", "--id", APP))
+    rejected(run("mcp", revision="f" * 40, data=handshake))
+    export.write_bytes(export.read_bytes() + b" ")
+    rejected(run("get", *exact))
+    rejected(run("mcp", data=handshake))
+
+    # Even a matching hash cannot admit fields from a private report.
+    for invalid in (dict(row, TenantFingerprint="synthetic-private"),
+                    dict(row, SignatureValidated=True), dict(row, ObservedAt="2026-10-05T08:00:00")):
+        write(export, dict(public, Observations=[row, invalid]))
+        write(manifest, dict(receipt, PublicScopeExportSha256=digest(export)))
+        rejected(run("get", *exact))
+        rejected(run("mcp", data=handshake))
+
+    # The retained public-format empty fixture still returns published claims.
+    export.write_bytes(PUBLIC_FIXTURE.read_bytes())
+    write(manifest, dict(receipt, PublicScopeExportSha256=digest(export)))
+    empty_export = json.loads(run("get", *exact).stdout)
+    assert empty_export["PublishedClaims"] == result["PublishedClaims"] and empty_export["AnonymousObservations"] == []
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit("Usage: python3 tests/PublishedCatalogScopeEvidence.test.py <tokenforge command...>")
+    with tempfile.TemporaryDirectory() as directory:
+        check(Path(directory), sys.argv[1:])
+    print("Pinned public scope evidence CLI and MCP checks passed")

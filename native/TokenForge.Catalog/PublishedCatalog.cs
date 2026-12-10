@@ -22,7 +22,7 @@ public sealed record PublishedCatalogMetadata(string Record, string? ObservedAtU
 public sealed record PublishedCatalogClaim(string? Source, IReadOnlyDictionary<string, JsonElement> Claim,
     IReadOnlyList<JsonElement> MatchingGrants);
 
-public sealed class PublishedCatalog
+public sealed partial class PublishedCatalog
 {
     private const int MaxSnapshotBytes = 128 * 1024 * 1024;
     private const int MaxManifestBytes = 16 * 1024;
@@ -52,16 +52,21 @@ public sealed class PublishedCatalog
     /// <remarks>The caller supplies the manifest through a trusted channel and protects it from
     /// modification. The loader checks integrity against its contents.</remarks>
     public static PublishedCatalog LoadVerified(string snapshotDirectory, string revision, string trustedManifestPath)
+        => LoadVerified(snapshotDirectory, revision, trustedManifestPath, null);
+
+    private static PublishedCatalog LoadVerified(string snapshotDirectory, string revision,
+        string trustedManifestPath, string? publicScopeExportPath)
     {
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
 
+        bool withScopes = publicScopeExportPath != null;
         using var manifest = ParseBytes(ReadBoundedBytes(trustedManifestPath, MaxManifestBytes),
             new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = manifest.RootElement;
-        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 3 ||
+        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != (withScopes ? 4 : 3) ||
             !root.TryGetProperty("SchemaVersion", out var version) ||
-            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int schema) || schema != 1 ||
+            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int schema) || schema != (withScopes ? 2 : 1) ||
             !root.TryGetProperty("CatalogRevision", out var manifestRevision) ||
             manifestRevision.ValueKind != JsonValueKind.String ||
             !string.Equals(manifestRevision.GetString(), revision, StringComparison.OrdinalIgnoreCase) ||
@@ -78,7 +83,10 @@ public sealed class PublishedCatalog
             hashes.Add(file, Convert.FromHexString(hex));
         }
 
-        return LoadSnapshot(snapshotDirectory, revision, hashes);
+        var catalog = LoadSnapshot(snapshotDirectory, revision, hashes);
+        if (publicScopeExportPath != null)
+            catalog.scopeEvidence = ReadScopeEvidence(publicScopeExportPath, root.GetProperty("PublicScopeExportSha256"));
+        return catalog;
     }
 
     private static PublishedCatalog LoadSnapshot(string snapshotDirectory, string revision,

@@ -50,10 +50,18 @@ class RoadtoolsProposal(unittest.TestCase):
             "reviewer": "fixture evidence reviewer",
             "decision": "accept",
         }
+        self.corroboration = self.root / "corroboration.json"
+        self.corroboration_bytes = self.root / "corroboration.txt"
+        self.corroboration_bytes.write_text(f"Independent fixture: resource {RESOURCE} lists {SCOPE} for {APP}.\n")
+        self.second_claim = self.claim | {
+            "source_url": "https://example.net/independent-claim",
+            "sha256": sha256(self.corroboration_bytes.read_bytes()),
+        }
         self.flags = {
             "repo": self.repo, "commit": self.commit, "baseline-sha256": sha256(self.baseline),
             "app-id": APP, "resource-id": RESOURCE, "scope": SCOPE,
             "evidence": self.evidence, "evidence-bytes": self.retained,
+            "corroboration": self.corroboration, "corroboration-bytes": self.corroboration_bytes,
         }
 
     def git(self, *args, **kwargs):
@@ -62,6 +70,7 @@ class RoadtoolsProposal(unittest.TestCase):
 
     def invoke(self, code=0, **overrides):
         self.evidence.write_text(json.dumps(self.claim))
+        self.corroboration.write_text(json.dumps(self.second_claim))
         flags = self.flags | overrides
         cli = [item for key, value in flags.items() if value is not None
                for item in (f"--{key}", str(value))]
@@ -74,6 +83,7 @@ class RoadtoolsProposal(unittest.TestCase):
         self.assertEqual(result["status"], "no-proposal")
         self.assertIn(reason, result["reason"])
         self.assertNotIn("diff", result)
+        return result
 
     def snapshot(self):
         return {path.relative_to(self.repo): path.read_bytes()
@@ -85,6 +95,8 @@ class RoadtoolsProposal(unittest.TestCase):
         proposal = self.invoke()
         self.assertEqual(before, self.snapshot())
         self.assertEqual(proposal["status"], "proposal")
+        self.assertEqual(proposal["preflight"], "eligible-local-draft")
+        self.assertEqual(proposal["corroboration"], self.second_claim)
         self.assertIsNone(proposal["approval"])
         self.assertEqual(proposal["baseline"]["commit"], self.commit)
         self.assertEqual(proposal["baseline"]["path"], TARGET.as_posix())
@@ -113,6 +125,37 @@ class RoadtoolsProposal(unittest.TestCase):
         self.approval.write_text(json.dumps(decision))
         self.claim["source_url"] += "-changed"
         self.rejected("binding mismatch", approval=self.approval)
+        self.claim["source_url"] = self.claim["source_url"].removesuffix("-changed")
+        self.second_claim["reviewer"] = "different reviewer"
+        self.rejected("binding mismatch", approval=self.approval)
+
+    def test_evidence_must_independently_corroborate_exact_subject(self):
+        original = self.second_claim.copy()
+        cases = [
+            ({}, {"corroboration": None}, "retained bytes are required"),
+            ({"subject": original["subject"] | {"scope": SCOPE.lower()}}, {}, "subject mismatch"),
+            ({"decision": "pending"}, {}, "reviewer acceptance"),
+            ({"source_url": self.claim["source_url"]}, {}, "distinct source URL"),
+            ({"sha256": self.claim["sha256"]}, {"corroboration-bytes": self.retained}, "distinct retained bytes"),
+            ({}, {"corroboration-bytes": self.retained}, "evidence SHA-256 mismatch"),
+        ]
+        for change, overrides, reason in cases:
+            with self.subTest(reason=reason):
+                self.second_claim = original | change
+                result = self.rejected(reason, **overrides)
+                self.assertEqual(result["preflight"], "insufficient-or-ambiguous-evidence")
+                self.assertNotIn("binding", result)
+
+    def test_already_in_pinned_upstream_needs_no_evidence(self):
+        self.target.write_text("the working copy no longer has the existing scope")
+        before = self.snapshot()
+        result = self.rejected("already exists", scope="Fixture.Existing", evidence=None,
+                               corroboration=None, approval=self.root / "missing.json")
+        self.assertEqual(result["preflight"], "already-in-upstream")
+        self.assertEqual(result["baseline"]["commit"], self.commit)
+        self.assertEqual(result["subject"]["scope"], "Fixture.Existing")
+        self.assertEqual(before, self.snapshot())
+        self.assertNotIn("binding", result)
 
     def test_rejects_unacceptable_evidence(self):
         original = self.claim.copy()
@@ -169,9 +212,6 @@ class RoadtoolsProposal(unittest.TestCase):
         self.rejected("full lowercase commit", commit=self.commit[:12])
         self.rejected("baseline SHA-256 mismatch", **{"baseline-sha256": "0" * 64})
         self.rejected("invalid exact scope", scope=".default")
-        self.claim["subject"]["scope"] = "Fixture.Existing"
-        self.rejected("already exists", scope="Fixture.Existing")
-        self.claim["subject"]["resource_id"] = APP
         self.rejected("must already exist under this app", scope="Fixture.Existing", **{"resource-id": APP})
 
 

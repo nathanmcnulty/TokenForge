@@ -234,16 +234,19 @@ class VerifiedCoverageTests(unittest.TestCase):
         self.assertIn('Duplicate public observation', self.run_cli(FIRST, SECOND, ok=False).stderr)
 
     def test_revision_summary_uses_published_evidence(self):
+        new_verified = '55555555-5555-5555-5555-555555555555'
+
         def record(name):
             return {'Records': {'Discovery///': {'Attributes': {'SourceClaims': [
                 {'SourceName': 'fixture', 'Location': 'https://example.invalid/source', 'Name': name},
             ]}}}}
 
-        def partitions(claim, promoted):
+        def partitions(claim, current):
             verified = {CLIENT: record(claim), RESOURCE: record('resource')}
             excluded = {UNKNOWN: {'CatalogRecord': record('pending'), 'Disposition': 'Pending'}}
-            if promoted:
+            if current:
                 verified[EXCLUDED] = record('candidate')
+                verified[new_verified] = record('newly verified')
             else:
                 excluded[EXCLUDED] = {'CatalogRecord': record('candidate'), 'Disposition': 'Pending'}
             self.write('applications.json', {
@@ -259,9 +262,10 @@ class VerifiedCoverageTests(unittest.TestCase):
         baseline = self.pin
         partitions('after', True)
         evidence = {'EvidenceSource': 'Fixture', 'ObservedAtUtc': '2026-10-12', 'ReviewedEvidenceIds': ['a' * 64]}
+        new_evidence = {**evidence, 'ObservedAtUtc': '2026-10-13', 'ReviewedEvidenceIds': ['b' * 64]}
         self.write('applications.verified-evidence.json', {
             'Format': 'TokenForgeVerifiedApplicationEvidence', 'SchemaVersion': 1,
-            'Applications': {CLIENT: {}, RESOURCE: {}, EXCLUDED: evidence},
+            'Applications': {CLIENT: {}, RESOURCE: {}, EXCLUDED: evidence, new_verified: new_evidence},
         })
 
         # Moving an observation and changing timestamp spelling, scope order and signature
@@ -283,10 +287,15 @@ class VerifiedCoverageTests(unittest.TestCase):
         self.assertEqual(report_bytes, run(self.pin))
         report = json.loads(report_bytes)
         self.assertEqual(report['verifiedPromotions'], [{'appId': EXCLUDED, 'evidence': evidence}])
-        self.assertEqual(report['newVerifiedApplications'], [])
-        change, = report['publishedClaimChanges']
+        self.assertEqual(report['newVerifiedApplications'], [{'appId': new_verified, 'evidence': new_evidence}])
+        change, addition = report['publishedClaimChanges']
         self.assertEqual((change['appId'], change['removedClaims'][0]['Name'],
                           change['addedClaims'][0]['Name']), (CLIENT, 'before', 'after'))
+        self.assertEqual(addition, {
+            'appId': new_verified,
+            'removedClaims': [],
+            'addedClaims': record('newly verified')['Records']['Discovery///']['Attributes']['SourceClaims'],
+        })
         case, = report['unresolvedCases']
         self.assertEqual((case['appId'], case['disposition']), (UNKNOWN, 'Pending'))
         exports = report['scopeExports']

@@ -51,4 +51,18 @@ The workflow can run daily at 16:37 UTC, but scheduled jobs skip unless the repo
 
 Before opting in, verify the existing environment branch rules, read-only roles and intended review issue. Verify the first scheduled run reports completed windows for all five sources and updates the reserved queue only for new candidates. An incomplete run never writes to the issue. To stop scheduled access, unset the variable and cancel any in-progress scheduled run; the manual workflow remains usable.
 
-GitHub can delay or drop scheduled runs. Compare successful coverage windows and use one authorized 30-day manual combined run to backfill a gap that exceeds the rolling window. An empty terminal window proves traversal, not retention. Advanced Hunting and live Sentinel queries are outside this change.
+GitHub can delay or drop scheduled runs. Compare saved coverage receipts and use one authorized 30-day manual combined run to backfill a gap that exceeds the rolling window. Advanced Hunting and live Sentinel queries are outside this change.
+
+### Compare saved coverage receipts offline
+
+Save just the JSON object following `Graph discovery coverage receipt ` in each retained combined collector receipt to a separate local file. Supply those files and the UTC interval to check:
+
+```sh
+python3 -B examples/signin-review/coverage_gaps.py \
+  --since 2026-12-01T00:00:00Z --until 2026-12-08T00:00:00Z \
+  earlier.json later.json
+```
+
+The command reports UTC intervals with inclusive starts and exclusive ends in `uncovered` for each Graph source. It clips and combines overlapping or adjacent spans where every window for that source reached a terminal page. Empty terminal windows and terminal windows with unresolved AppIds count as completed traversals. Provider retention remains unknown, so a completed traversal can still miss historical events.
+
+The output includes each input's requested span, catalog commit, status counts, and any missing sources. Use receipts from the same collection scope. Different catalog pins can support traversal of adjoining dates, and each pin stays attached to its own receipt. A receipt with incomplete or unattempted windows cannot place its terminal windows on the timeline because it contains aggregate counts. The command leaves that span uncovered unless another receipt supplies terminal evidence for those dates and that source. Numeric HTTP statuses, including 401 and 403, stay visible in the counts. Missing receipts leave dates without evidence. The command uses only the supplied files and exits 0 for a valid comparison even when it finds gaps. Invalid bounds or receipt JSON exit 2.

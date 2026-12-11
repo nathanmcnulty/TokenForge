@@ -23,12 +23,16 @@ MAX_ENCODED = 4 * ((MAX_CIPHERTEXT + 2) // 3)
 
 
 @contextmanager
-def observe_stage(stages, name):
+def observe_stage(stages, name, *, include_status=False):
     started = monotonic_ns()
     metrics = {}
+    completed = False
     try:
         yield metrics
+        completed = True
     finally:
+        if include_status:
+            metrics['status'] = 'completed' if completed else 'incomplete'
         stages[name] = metrics | {'elapsedMs': elapsed_ms(started)}
 
 
@@ -107,12 +111,37 @@ def collect_job(env, *, directory=False):
         get = graph_reader(env)
         envelope = decode(collect_envelope(env, get, known))
         provisioned_apps = set()
+    handoff_stages = {}
+    try:
+        write_handoff(env, envelope, provisioned_apps, get, directory=directory, stages=handoff_stages)
+    finally:
+        if directory and 'GITHUB_STEP_SUMMARY' in env:
+            start, _ = next(iter(intervals(end, days)))
+            receipt = {'version': 1, 'catalogCommit': catalog, 'since': utc(start),
+                       'until': utc(end), 'stages': handoff_stages}
+            print('Graph discovery handoff receipt ' + json.dumps(receipt, sort_keys=True, separators=(',', ':')))
+
+
+def write_handoff(env, envelope, provisioned_apps, get, *, directory, stages):
+    with observe_stage(stages, 'enrichment', include_status=True) as metrics:
+        metrics['lookupCount'] = 0
+        enrich_candidates(env, envelope, provisioned_apps, get, metrics)
+    with observe_stage(stages, 'seal', include_status=True):
+        raw = json.dumps(envelope, separators=(',', ':')).encode()
+        ciphertext = seal(raw, env, env['TF_HANDOFF_RECIPIENT'], categories=GRAPH_EVENTS, labeled=True, directory=directory)
+    with observe_stage(stages, 'write', include_status=True):
+        with Path(env['GITHUB_OUTPUT']).open('a', encoding='ascii') as output:
+            output.write('ciphertext=' + base64.b64encode(ciphertext).decode('ascii') + '\n')
+
+
+def enrich_candidates(env, envelope, provisioned_apps, get, metrics):
     sign_in_apps = set(envelope['appIds'])
     apps = sign_in_apps | provisioned_apps
     if len(apps) > MAX_IDS:
         raise ValueError('Combined candidate handoff exceeds its bound')
     labels = {}
     for app in sorted(apps):
+        metrics['lookupCount'] += 1
         try:
             principal = get(principal_url(app))
         except HTTPFailure as error:
@@ -126,10 +155,6 @@ def collect_job(env, *, directory=False):
         if label is not None:
             labels[app] = label
     envelope.update(appIds=sorted(labels), labels=labels)
-    raw = json.dumps(envelope, separators=(',', ':')).encode()
-    ciphertext = seal(raw, env, env['TF_HANDOFF_RECIPIENT'], categories=GRAPH_EVENTS, labeled=True, directory=directory)
-    with Path(env['GITHUB_OUTPUT']).open('a', encoding='ascii') as output:
-        output.write('ciphertext=' + base64.b64encode(ciphertext).decode('ascii') + '\n')
 
 
 def issue_call(*args, body=None):

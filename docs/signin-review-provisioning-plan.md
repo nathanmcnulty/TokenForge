@@ -77,3 +77,12 @@ The combined collector emits the window receipt alongside the aggregate receipt 
 - `stages` records elapsed milliseconds for each entered discovery stage, including failures. Stage names are `catalog`, `readerSetup`, `signIns`, and `directoryProvisioning`. A completed collection stage includes its distinct pre-enrichment `candidateCount` after filtering both catalog partitions, bounded at 1,000. A candidate can contribute to both stage totals.
 
 The receipt contains no credentials, tenant identifiers, provider URLs, app identities, event counts, raw rows, or exception text. The offline checker validates the schema version, exact window grid, status counts, and metric bounds before using the receipt. Timing and counts measure collector work. Provider retention remains unknown.
+
+#### Handoff receipt version 1
+
+When a combined run reaches handoff preparation with the step summary configured, the collector logs a separate JSON object after `Graph discovery handoff receipt `. It carries the same catalog commit and UTC bounds as the coverage receipts.
+
+- `enrichment` measures candidate labeling and includes `lookupCount`, the number of distinct candidate lookups attempted, including failures.
+- `seal` measures serialization and encryption. `write` measures encoding and writing ciphertext to the job output.
+
+Each entered stage reports monotonic `elapsedMs` and a status of `completed` or `incomplete`. A missing stage was never entered. The receipt describes the collector handoff through the job output. Issue writing happens separately. Use the coverage receipts for interval comparisons.

@@ -59,6 +59,13 @@ def check(directory, command):
     cli = run("get", *exact)
     assert cli.returncode == 0 and not cli.stderr, cli
     result = json.loads(cli.stdout)
+    preflight = run("check")
+    assert preflight.returncode == 0 and not preflight.stderr, preflight
+    assert json.loads(preflight.stdout) == {
+        "SchemaVersion": 1, "Succeeded": True, "CatalogRevision": REVISION,
+        "ManifestValidated": True, "VerifiedApplicationCount": 1,
+        "NonVerifiedApplicationCount": 1, "ScopeEvidenceLoaded": True,
+    }
     assert result["PublicScopeExportSha256"] == receipt["PublicScopeExportSha256"]
     claims = result["PublishedClaims"]["Applications"][0]["MatchingEvidence"][0]["Claims"]
     assert claims[0]["MatchingGrants"] == [{"ResourceId": RESOURCE, "Scopes": ["Claim.Read"]}]
@@ -117,6 +124,7 @@ def check(directory, command):
     export.write_bytes(export.read_bytes() + b" ")
     rejected(run("get", *exact))
     rejected(run("mcp", data=handshake))
+    rejected(run("check"))
 
     # Even a matching hash cannot admit fields from a private report.
     for invalid in (dict(row, TenantFingerprint="synthetic-private"),

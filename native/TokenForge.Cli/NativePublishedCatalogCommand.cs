@@ -11,6 +11,7 @@ internal static class NativePublishedCatalogCommand
     {
         bool detail = args[1] == "get";
         bool batch = args[1] == "get-many";
+        bool check = args[1] == "check";
         bool mcp = args[1] == "mcp";
         string? snapshot = null, revision = null, trustedManifest = null, name = null;
         string? publicScopeExport = null;
@@ -32,6 +33,8 @@ internal static class NativePublishedCatalogCommand
         for (int i = 2; i < args.Length; i++)
         {
             string option = args[i];
+            if (check && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--public-scope-export" or "--json"))
+                throw new NativeCatalogArgumentException("Catalog check accepts --snapshot, --revision, and optional --trusted-manifest, --public-scope-export, and --json.");
             if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--structured-catalog-results" or "--batch-catalog-lookups"))
                 throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, --structured-catalog-results, and --batch-catalog-lookups.");
             if (!seen.Add(option) && option != "--scope" && !(batch && option == "--id"))
@@ -50,7 +53,7 @@ internal static class NativePublishedCatalogCommand
                 case "--snapshot": snapshot = ReadValue(ref i); break;
                 case "--revision": revision = ReadValue(ref i); break;
                 case "--trusted-manifest": trustedManifest = ReadValue(ref i); break;
-                case "--public-scope-export" when detail || mcp: publicScopeExport = ReadValue(ref i); break;
+                case "--public-scope-export" when detail || check || mcp: publicScopeExport = ReadValue(ref i); break;
                 case "--structured-catalog-results" when mcp: structuredCatalogResults = true; break;
                 case "--batch-catalog-lookups" when mcp: batchCatalogLookups = true; break;
                 case "--authorized-client-id" when mcp:
@@ -86,9 +89,9 @@ internal static class NativePublishedCatalogCommand
             (publicScopeExport == null || resource == null || resource == Guid.Empty || id == Guid.Empty))
             throw new NativeCatalogArgumentException("Scope evidence lookup requires --public-scope-export and non-empty --id and --resource GUIDs.");
 
-        if (mcp)
-            return StartMcp(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport,
-                structuredCatalogResults, batchCatalogLookups);
+        if (check || mcp)
+            return RunStartup(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport,
+                structuredCatalogResults, batchCatalogLookups, check);
 
         PublishedCatalog? catalog = null;
         IReadOnlyDictionary<Guid, PublishedCatalogResult>? lookups = null;
@@ -152,8 +155,8 @@ internal static class NativePublishedCatalogCommand
         return 0;
     }
 
-    private static int StartMcp(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient,
-        string? publicScopeExport, bool structuredCatalogResults, bool batchCatalogLookups)
+    private static int RunStartup(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient,
+        string? publicScopeExport, bool structuredCatalogResults, bool batchCatalogLookups, bool check)
     {
         PublishedCatalog catalog;
         try
@@ -173,7 +176,20 @@ internal static class NativePublishedCatalogCommand
                 : "Check the published catalog files, revision and any explicitly supplied manifest.");
         }
 
-        return NativeCatalogMcpServer.Run(catalog, authorizedClient, structuredCatalogResults, batchCatalogLookups);
+        if (!check)
+            return NativeCatalogMcpServer.Run(catalog, authorizedClient, structuredCatalogResults, batchCatalogLookups);
+
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            SchemaVersion = 1,
+            Succeeded = true,
+            CatalogRevision = catalog.Revision,
+            ManifestValidated = trustedManifest != null,
+            catalog.VerifiedApplicationCount,
+            catalog.NonVerifiedApplicationCount,
+            ScopeEvidenceLoaded = catalog.HasScopeEvidence
+        }));
+        return 0;
     }
 
     private static bool IsInvalidCatalogInput(Exception error) =>

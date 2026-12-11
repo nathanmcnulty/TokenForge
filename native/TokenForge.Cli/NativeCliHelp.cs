@@ -28,6 +28,7 @@ internal static class NativeCliHelp
           tokenforge catalog search --help   Search and filter application evidence
           tokenforge catalog get --help      Look up an exact application ID
           tokenforge catalog get-many --help Look up several exact application IDs
+          tokenforge catalog check --help    Check local inputs before starting MCP
           tokenforge catalog mcp --help      Serve the local snapshot over MCP stdio
 
         Supply the directory containing applications.json, applications.non-verified.json,
@@ -80,6 +81,15 @@ internal static class NativeCliHelp
         Use --batch-catalog-lookups to expose get_applications for 1–25 known AppIds.
         """;
 
+    private const string Check = """
+        tokenforge catalog check --snapshot DIRECTORY --revision REVISION
+          [--trusted-manifest PATH] [--public-scope-export PATH] [--json]
+
+        Loads the local snapshot as MCP would, then exits. Returns a JSON summary
+        with the revision, application counts, manifest validation and scope evidence status.
+        A public scope export requires a version 2 trusted manifest.
+        """;
+
     private const string StorageSnapshot = """
         tokenforge storage snapshot --database SOURCE --output-path DESTINATION
           --domain scopes|flows|applications [--json]
@@ -97,6 +107,7 @@ internal static class NativeCliHelp
             ["catalog", "search", "--help"] or ["help", "catalog", "search"] => Search,
             ["catalog", "get", "--help"] or ["help", "catalog", "get"] => Get,
             ["catalog", "get-many", "--help"] or ["help", "catalog", "get-many"] => GetMany,
+            ["catalog", "check", "--help"] or ["help", "catalog", "check"] => Check,
             ["catalog", "mcp", "--help"] or ["help", "catalog", "mcp"] => Mcp,
             ["storage", "--help"] or ["help", "storage"] or
                 ["storage", "snapshot", "--help"] or ["help", "storage", "snapshot"] => StorageSnapshot,

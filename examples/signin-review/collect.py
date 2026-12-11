@@ -1,10 +1,12 @@
 """Inert workflow prototype: app-only Graph audit read and minimal candidate handoff."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
 import sys
+from time import monotonic_ns
 from urllib.parse import urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +24,33 @@ REPOSITORY_ID = '1402673320'
 CATALOG_COMMIT = 'ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62'
 WORKFLOW_REF = f'{REPOSITORY}/.github/workflows/signin-review-candidates.yml@refs/heads/main'
 MAX_IDS = 1000
+MAX_WINDOW_PAGES = 100
+MAX_ELAPSED_MS = 2**31 - 1
+DISCOVERY_STAGES = ('catalog', 'readerSetup', 'signIns', 'directoryProvisioning')
+
+
+def elapsed_ms(started):
+    return min(MAX_ELAPSED_MS, (monotonic_ns() - started) // 1_000_000)
+
+
+@contextmanager
+def observe_window(get, timings, key):
+    if timings is None:
+        yield get
+        return
+    started = monotonic_ns()
+    pages = 0
+
+    def read(url):
+        nonlocal pages
+        page = get(url)
+        pages += 1
+        return page
+
+    try:
+        yield read
+    finally:
+        timings[key] = {'elapsedMs': elapsed_ms(started), 'pagesReturned': pages}
 
 
 def utc(value):
@@ -87,7 +116,7 @@ def collect_window(get, start, end, category, catalog_ids, *, allow_unresolved=F
     found = set()
     coverage = 'Terminal page, no rows'
     unresolved = False
-    for _ in range(100):
+    for _ in range(MAX_WINDOW_PAGES):
         if not valid_link(url) or url in seen_links:
             raise ValueError('Invalid or cyclic Graph continuation')
         seen_links.add(url)
@@ -133,7 +162,7 @@ class IncompleteCategory(ValueError):
     pass
 
 
-def gather(get, end, days, catalog_ids, *, coverage=None):
+def gather(get, end, days, catalog_ids, *, coverage=None, timings=None):
     ids = set()
     denied_categories = set()
     first_failure = None
@@ -145,8 +174,9 @@ def gather(get, end, days, catalog_ids, *, coverage=None):
             if coverage is not None:
                 coverage[key] = 'Incomplete traversal'
             try:
-                found, status = collect_window(
-                    get, start, stop, category, catalog_ids, allow_unresolved=coverage is not None)
+                with observe_window(get, timings, key) as read:
+                    found, status = collect_window(
+                        read, start, stop, category, catalog_ids, allow_unresolved=coverage is not None)
             except ValueError as exc:
                 status = http_status(exc)
                 suffix = f' (HTTP {status})' if status is not None else ''
@@ -178,13 +208,13 @@ def collection_end():
     return datetime.now(timezone.utc).replace(microsecond=0)
 
 
-def collect_envelope(environment, get, known=None, *, end=None, coverage=None):
+def collect_envelope(environment, get, known=None, *, end=None, coverage=None, timings=None):
     days = run_scope(environment)
     identity = handoff_identity(environment)
     if known is None:
         known = pinned_catalog_app_ids(identity['catalogCommit'])
     end = end if end is not None else collection_end()
-    ids = gather(get, end, days, known, coverage=coverage)
+    ids = gather(get, end, days, known, coverage=coverage, timings=timings)
     envelope = identity | {'since': utc(end - timedelta(days=days)), 'until': utc(end),
                            'categories': list(GRAPH_EVENTS), 'coverage': 'requested-windows-terminal;retention-unknown', 'appIds': ids}
     return json.dumps(envelope, separators=(',', ':')).encode()

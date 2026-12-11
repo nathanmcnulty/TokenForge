@@ -2,15 +2,17 @@
 
 import base64
 from collections import Counter
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
 import sys
+from time import monotonic_ns
 
 from candidate_metadata import classify_principal, principal_url
 from collect import (GRAPH_EVENTS, MAX_IDS, REPOSITORY, IncompleteCategory,
-                     collect_envelope, collection_end, decode, handoff_identity, intervals,
+                     collect_envelope, collection_end, decode, elapsed_ms, handoff_identity, intervals,
                      pinned_catalog_app_ids, run_scope, utc)
 from directory_provisioning import COVERAGE_SOURCE, scan_directory
 from handoff import MAX_CIPHERTEXT, open_envelope, seal
@@ -20,7 +22,17 @@ from workload_http import HTTPFailure, graph_reader, request_json
 MAX_ENCODED = 4 * ((MAX_CIPHERTEXT + 2) // 3)
 
 
-def write_coverage(env, end, days, coverage, catalog):
+@contextmanager
+def observe_stage(stages, name):
+    started = monotonic_ns()
+    metrics = {}
+    try:
+        yield metrics
+    finally:
+        stages[name] = metrics | {'elapsedMs': elapsed_ms(started)}
+
+
+def write_coverage(env, end, days, coverage, catalog, *, timings=None, stages=None):
     if 'GITHUB_STEP_SUMMARY' not in env:
         return
     lines = [
@@ -34,17 +46,25 @@ def write_coverage(env, end, days, coverage, catalog):
     ]
     windows = list(intervals(end, days))
     counts = {}
+    ledger = {}
     for source in (*GRAPH_EVENTS, COVERAGE_SOURCE):
         counts[source] = Counter()
+        ledger[source] = []
         for start, stop in windows:
             status = coverage.get((source, start, stop), 'Unattempted')
             counts[source][status] += 1
+            metrics = {} if timings is None else timings.get((source, start, stop), {})
+            ledger[source].append({'since': utc(start), 'until': utc(stop),
+                                   'status': status} | metrics)
             lines.append(f'| {source} | {utc(start)} | {utc(stop)} | {status} |')
     with Path(env['GITHUB_STEP_SUMMARY']).open('a', encoding='ascii') as summary:
         summary.write('\n'.join(lines) + '\n')
     receipt = {'catalogCommit': catalog, 'since': utc(windows[0][0]), 'until': utc(end),
                'providerRetention': 'unknown', 'windowCounts': counts}
     print('Graph discovery coverage receipt ' + json.dumps(receipt, sort_keys=True, separators=(',', ':')))
+    if timings is not None:
+        detail = receipt | {'version': 1, 'windows': ledger, 'stages': stages}
+        print('Graph discovery window receipt ' + json.dumps(detail, sort_keys=True, separators=(',', ':')))
 
 
 def collect_job(env, *, directory=False):
@@ -53,20 +73,26 @@ def collect_job(env, *, directory=False):
     catalog = handoff_identity(env)['catalogCommit']
     if directory:
         end, days = collection_end(), run_scope(env)
-        coverage = {}
+        coverage, timings, stages = {}, {}, {}
         sign_in_failure = None
         try:
-            known = pinned_catalog_app_ids(catalog)
-            get = graph_reader(env, include_directory_audit=True)
+            with observe_stage(stages, 'catalog'):
+                known = pinned_catalog_app_ids(catalog)
+            with observe_stage(stages, 'readerSetup'):
+                get = graph_reader(env, include_directory_audit=True)
             try:
-                envelope = decode(collect_envelope(env, get, known, end=end, coverage=coverage))
+                with observe_stage(stages, 'signIns') as metrics:
+                    envelope = decode(collect_envelope(env, get, known, end=end, coverage=coverage, timings=timings))
+                    metrics['candidateCount'] = len(envelope['appIds'])
             except IncompleteCategory as error:
                 sign_in_failure = error
-            provisioned = scan_directory(get, end, days, known, coverage=coverage)
+            with observe_stage(stages, 'directoryProvisioning') as metrics:
+                provisioned = scan_directory(get, end, days, known, coverage=coverage, timings=timings)
+                metrics['candidateCount'] = len(provisioned['appIds'])
             if sign_in_failure is not None:
                 raise sign_in_failure
         finally:
-            write_coverage(env, end, days, coverage, catalog)
+            write_coverage(env, end, days, coverage, catalog, timings=timings, stages=stages)
         provisioned_apps = set(provisioned['appIds'])
         envelope['directoryCoverage'] = {
             'status': 'requested-windows-terminal;retention-unknown',

@@ -10,7 +10,8 @@ import sys
 from urllib.parse import urlencode, urlsplit
 
 from candidate_metadata import audience_label
-from collect import HOST, MAX_IDS, OfflineCatalog, app_id_is_canonical, decode, http_status, intervals, utc
+from collect import (HOST, MAX_IDS, MAX_WINDOW_PAGES, OfflineCatalog, app_id_is_canonical,
+                     decode, http_status, intervals, observe_window, utc)
 
 DIRECTORY_PATH = '/v1.0/auditLogs/directoryAudits'
 ACTIVITY = 'Add service principal'
@@ -46,7 +47,7 @@ def within(event, start, stop):
     return observed < stop
 
 
-def scan_window(get, start, stop, known=(), *, max_pages=100):
+def scan_window(get, start, stop, known=(), *, max_pages=MAX_WINDOW_PAGES):
     """Read successful service-principal provisioning and validated scalar AppIds."""
     predicate = f"activityDisplayName eq '{ACTIVITY}' and activityDateTime ge {utc(start)} and activityDateTime le {utc(stop)}"
     url = f'https://{HOST}{DIRECTORY_PATH}?' + urlencode({'$top': 1000, '$filter': predicate})
@@ -100,7 +101,7 @@ def scan_window(get, start, stop, known=(), *, max_pages=100):
     raise ValueError('Directory audit page limit reached')
 
 
-def scan_directory(get, until, days, known=(), *, coverage=None):
+def scan_directory(get, until, days, known=(), *, coverage=None, timings=None):
     if type(days) is not int or not 1 <= days <= 31:
         raise ValueError('Unexpected directory audit window length')
     rows = []
@@ -111,7 +112,8 @@ def scan_directory(get, until, days, known=(), *, coverage=None):
         if coverage is not None:
             coverage[key] = 'Incomplete traversal'
         try:
-            counts, window_ids = scan_window(get, start, stop, known)
+            with observe_window(get, timings, key) as read:
+                counts, window_ids = scan_window(read, start, stop, known)
         except ValueError as error:
             if coverage is None:
                 raise

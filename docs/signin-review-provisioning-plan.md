@@ -55,7 +55,7 @@ GitHub can delay or drop scheduled runs. Compare saved coverage receipts and use
 
 ### Compare saved coverage receipts offline
 
-Save just the JSON object following `Graph discovery coverage receipt ` in each retained combined collector receipt to a separate local file. Supply those files and the UTC interval to check:
+Save the JSON object following `Graph discovery window receipt ` from each retained combined collector log to a separate local file. Use the object following `Graph discovery coverage receipt ` for older logs. The aggregate line retains its existing format. Supply the files and the UTC interval to check.
 
 ```sh
 python3 -B examples/signin-review/coverage_gaps.py \
@@ -63,6 +63,17 @@ python3 -B examples/signin-review/coverage_gaps.py \
   earlier.json later.json
 ```
 
-The command reports UTC intervals with inclusive starts and exclusive ends in `uncovered` for each Graph source. It clips and combines overlapping or adjacent spans where every window for that source reached a terminal page. Empty terminal windows and terminal windows with unresolved AppIds count as completed traversals. Provider retention remains unknown, so a completed traversal can still miss historical events.
+The command reports UTC intervals with inclusive starts and exclusive ends in `uncovered` for each Graph source. It clips and combines overlapping or adjacent terminal spans for each source. Empty terminal windows and terminal windows with unresolved AppIds count as completed traversals. Provider retention remains unknown, so a completed traversal can still miss historical events.
 
-The output includes each input's requested span, catalog commit, status counts, and any missing sources. Use receipts from the same collection scope. Different catalog pins can support traversal of adjoining dates, and each pin stays attached to its own receipt. A receipt with incomplete or unattempted windows cannot place its terminal windows on the timeline because it contains aggregate counts. The command leaves that span uncovered unless another receipt supplies terminal evidence for those dates and that source. Numeric HTTP statuses, including 401 and 403, stay visible in the counts. Missing receipts leave dates without evidence. The command uses only the supplied files and exits 0 for a valid comparison even when it finds gaps. Invalid bounds or receipt JSON exit 2.
+The output includes each input's requested span, catalog commit, status counts, and any missing sources. Use receipts from the same collection scope. Different catalog pins can support traversal of adjoining dates, and each pin stays attached to its own receipt. A version 1 window receipt supplies the exact bounds of each terminal window. For an aggregate-only receipt, a source contributes its full requested span when all its windows are terminal. If its aggregate counts include incomplete or unattempted windows, those counts leave their dates unknown and the source contributes no span from that receipt. Numeric HTTP statuses, including 401 and 403, stay visible in the counts. Missing receipts leave dates without evidence. The command uses only the supplied files and exits 0 for a valid comparison even when it finds gaps. Invalid bounds or receipt JSON exit 2.
+
+
+#### Window receipt version 1
+
+The combined collector emits the window receipt alongside the aggregate receipt when the step summary is configured. The object carries the same aggregate fields plus `version`, `windows`, and `stages`.
+
+- `windows` maps the five source names to chronological records with UTC `since`, exclusive `until`, and `status`. Records follow the collector's UTC midnight splits, including partial days at the edges. There are at most 31 records per source. Their statuses must reproduce the aggregate counts.
+- Attempted windows include `elapsedMs` and `pagesReturned`. The timer uses monotonic time, truncates to whole milliseconds, and saturates at 2,147,483,647 ms. The page count measures reader calls that returned a payload, including payloads later rejected by validation. It ranges from 0 to 100. Retry delays are included in elapsed time. Retry counts are unavailable at the collector boundary. Unattempted windows carry only bounds and status.
+- `stages` records elapsed milliseconds for each entered discovery stage, including failures. Stage names are `catalog`, `readerSetup`, `signIns`, and `directoryProvisioning`. A completed collection stage includes its distinct pre-enrichment `candidateCount` after filtering both catalog partitions, bounded at 1,000. A candidate can contribute to both stage totals.
+
+The receipt contains no credentials, tenant identifiers, provider URLs, app identities, event counts, raw rows, or exception text. The offline checker validates the schema version, exact window grid, status counts, and metric bounds before using the receipt. Timing and counts measure collector work. Provider retention remains unknown.

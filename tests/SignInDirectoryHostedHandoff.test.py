@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'examples' / 'signin-review'))
 from candidate_metadata import principal_url
 from collect import CATALOG_COMMIT, GRAPH_EVENTS, REPOSITORY, REPOSITORY_ID, WORKFLOW_REF, handoff_identity, intervals, utc
+from coverage_gaps import receipt_span
 from directory_provisioning import DIRECTORY_PATH, valid_directory_link
 from handoff import open_envelope
 from report import OWNER_ID, body_for, validate_handoff
@@ -108,7 +109,14 @@ class DirectoryHostedHandoffTests(unittest.TestCase):
             self.assertNotIn(BOTH, log.getvalue())
             prefix = 'Graph discovery coverage receipt '
             self.assertTrue(log.getvalue().startswith(prefix))
-            receipt = json.loads(log.getvalue()[len(prefix):])
+            aggregate, detail = log.getvalue().splitlines()
+            receipt = json.loads(aggregate.removeprefix(prefix))
+            detail = json.loads(detail.removeprefix('Graph discovery window receipt '))
+            self.assertEqual(receipt_span(detail)[1], end)
+            self.assertEqual(detail['windowCounts'], receipt['windowCounts'])
+            self.assertEqual(detail['windows']['Directory provisioning'][0]['pagesReturned'], 2)
+            self.assertEqual(detail['stages']['signIns']['candidateCount'], 2)
+            self.assertEqual(detail['stages']['directoryProvisioning']['candidateCount'], 2)
             self.assertEqual(receipt, {
                 'catalogCommit': CATALOG_COMMIT, 'since': '2026-01-01T04:05:06Z',
                 'until': '2026-01-31T04:05:06Z', 'providerRetention': 'unknown',
@@ -468,7 +476,14 @@ with (patch.object(http.client.HTTPConnection, 'connect', side_effect=AssertionE
         self.assertNotIn('private-unresolved-canary', result)
         self.assertIn('Provider retention is unknown', result)
         self.assertNotIn('private-unresolved-canary', log.getvalue())
-        receipt = json.loads(log.getvalue().removeprefix('Graph discovery coverage receipt '))
+        aggregate, detail = log.getvalue().splitlines()
+        receipt = json.loads(aggregate.removeprefix('Graph discovery coverage receipt '))
+        detail = json.loads(detail.removeprefix('Graph discovery window receipt '))
+        receipt_span(detail)
+        denied, skipped, *_ = detail['windows']['servicePrincipal']
+        self.assertEqual(denied['pagesReturned'], 0)
+        self.assertEqual(skipped.keys(), {'since', 'until', 'status'})
+        self.assertNotIn('candidateCount', detail['stages']['signIns'])
         self.assertEqual(receipt['windowCounts']['servicePrincipal'],
                          {'Incomplete traversal (HTTP 403)': 1, 'Unattempted': 29})
         self.assertEqual(receipt['windowCounts']['Directory provisioning'],

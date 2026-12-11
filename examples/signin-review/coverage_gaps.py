@@ -1,12 +1,14 @@
 """Compare saved Graph discovery coverage receipts using local files only."""
 
 import argparse
+from collections import Counter
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
 
-from collect import GRAPH_EVENTS, MODES, intervals, utc
+from collect import (DISCOVERY_STAGES, GRAPH_EVENTS, MAX_ELAPSED_MS, MAX_IDS,
+                     MAX_WINDOW_PAGES, MODES, intervals, utc)
 from directory_provisioning import COVERAGE_SOURCE
 
 SOURCES = (*GRAPH_EVENTS, COVERAGE_SOURCE)
@@ -31,10 +33,57 @@ def unique_keys(pairs):
     return result
 
 
+def bounded_int(value, maximum):
+    return type(value) is int and 0 <= value <= maximum
+
+
+def validate_detail(receipt, windows, counts):
+    ledger = receipt['windows']
+    if (type(receipt['version']) is not int or receipt['version'] != 1
+            or not isinstance(ledger, dict) or ledger.keys() != set(SOURCES)
+            or counts.keys() != ledger.keys()):
+        raise ValueError('Unexpected window receipt schema')
+    for source, entries in ledger.items():
+        if not isinstance(entries, list) or len(entries) != len(windows):
+            raise ValueError('Unexpected window ledger length')
+        observed = Counter()
+        for entry, (left, right) in zip(entries, windows):
+            if not isinstance(entry, dict) or entry.get('since') != utc(left) or entry.get('until') != utc(right):
+                raise ValueError('Unexpected window boundaries')
+            status = entry.get('status')
+            if not isinstance(status, str) or status not in counts[source]:
+                raise ValueError('Unexpected window status')
+            fields = {'since', 'until', 'status'}
+            if status != 'Unattempted':
+                fields |= {'elapsedMs', 'pagesReturned'}
+                if (not bounded_int(entry.get('elapsedMs'), MAX_ELAPSED_MS)
+                        or not bounded_int(entry.get('pagesReturned'), MAX_WINDOW_PAGES)
+                        or (status in TERMINAL and entry['pagesReturned'] == 0)):
+                    raise ValueError('Invalid window metrics')
+            if entry.keys() != fields:
+                raise ValueError('Unexpected window fields')
+            observed[status] += 1
+        if observed != counts[source]:
+            raise ValueError('Window ledger does not match counts')
+
+    stages = receipt['stages']
+    if not isinstance(stages, dict) or stages.keys() - set(DISCOVERY_STAGES):
+        raise ValueError('Unexpected discovery stages')
+    for name, metrics in stages.items():
+        if not isinstance(metrics, dict) or not bounded_int(metrics.get('elapsedMs'), MAX_ELAPSED_MS):
+            raise ValueError('Invalid stage timing')
+        fields = {'elapsedMs'}
+        if name in ('signIns', 'directoryProvisioning') and 'candidateCount' in metrics:
+            fields.add('candidateCount')
+            if not bounded_int(metrics['candidateCount'], MAX_IDS):
+                raise ValueError('Invalid candidate count')
+        if metrics.keys() != fields:
+            raise ValueError('Unexpected stage fields')
+
+
 def receipt_span(receipt):
-    if not isinstance(receipt, dict) or receipt.keys() != {
-        'catalogCommit', 'since', 'until', 'providerRetention', 'windowCounts',
-    }:
+    fields = {'catalogCommit', 'since', 'until', 'providerRetention', 'windowCounts'}
+    if not isinstance(receipt, dict) or receipt.keys() not in (fields, fields | {'version', 'windows', 'stages'}):
         raise ValueError('Unexpected receipt fields')
     pin = receipt['catalogCommit']
     if not isinstance(pin, str) or not re.fullmatch(r'[0-9a-f]{40}', pin):
@@ -47,7 +96,7 @@ def receipt_span(receipt):
     duration = end - start
     if duration.days not in MODES.values() or duration.seconds:
         raise ValueError('Unexpected receipt duration')
-    expected = sum(1 for _ in intervals(end, duration.days))
+    windows = list(intervals(end, duration.days))
 
     counts = receipt['windowCounts']
     if not isinstance(counts, dict) or counts.keys() - set(SOURCES):
@@ -62,8 +111,10 @@ def receipt_span(receipt):
                 raise ValueError('Unknown window status')
             if type(count) is not int or count <= 0:
                 raise ValueError('Invalid window count')
-        if sum(statuses.values()) != expected:
+        if sum(statuses.values()) != len(windows):
             raise ValueError('Window counts do not match requested UTC windows')
+    if 'version' in receipt:
+        validate_detail(receipt, windows, counts)
     return start, end
 
 
@@ -93,7 +144,12 @@ def compare(start, end, receipts):
             'missingSources': [source for source in SOURCES if source not in counts],
         })
         for source, statuses in counts.items():
-            if all(status in TERMINAL for status in statuses):
+            if 'windows' in receipt:
+                spans[source].extend(
+                    (timestamp(entry['since'], receipt=True), timestamp(entry['until'], receipt=True))
+                    for entry in receipt['windows'][source] if entry['status'] in TERMINAL
+                )
+            elif all(status in TERMINAL for status in statuses):
                 spans[source].append((left, right))
     return span(start, end) | {
         'providerRetention': 'unknown',

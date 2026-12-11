@@ -36,6 +36,23 @@ fixture entries. The first lookup exits 0 with `"Count": 0` and
 A search with no matches returns the same empty result. The second lookup
 includes both partitions and returns the one exact match.
 
+### Browse a page or find candidate IDs
+
+```sh
+tokenforge catalog search --snapshot ./snapshot --revision "$revision" \
+  --trusted-manifest "$manifest" --projection compact --page-size 25
+```
+
+With `--page-size` or `--offset`, the result includes `Offset`, `PageSize`, and
+`NextOffset`. Page sizes range from 1 to 100. An offset by itself uses 25.
+`Count` reports the total across pages. Pass `NextOffset` as `--offset` with
+the same filters, page size, and projection until it is null.
+
+Compact output includes candidate AppIds, matched names, and verification
+evidence. Use `--projection full` for matching claims and grants or use
+`catalog get` for exact AppId evidence. With neither paging option, the
+search returns every match.
+
 ### Look up several AppIDs in one command
 
 ```sh

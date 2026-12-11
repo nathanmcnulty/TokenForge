@@ -5,8 +5,8 @@ using TokenForge.Core;
 
 internal static class NativeCatalogMcpServer
 {
-    private const int DefaultPageSize = 25;
-    private const int MaxPageSize = 100;
+    private const int DefaultPageSize = NativePublishedCatalogCommand.DefaultPageSize;
+    private const int MaxPageSize = NativePublishedCatalogCommand.MaxPageSize;
     private const int MaxBatchIds = 25;
     private const int MaxBatchRowBytes = 4 * 1024 * 1024;
     private const string ProtocolVersion = "2025-11-25";
@@ -295,26 +295,7 @@ internal static class NativeCatalogMcpServer
             args.Scopes,
             args.TenancyEvidence == null ? null : NativePublishedCatalogCommand.ParseTenancy(args.TenancyEvidence),
             args.IncludeNonVerified);
-        if (args.Projection == "compact")
-        {
-            var compact = catalog.SearchCompact(query, args.Offset, args.PageSize);
-            return Page(compact.SchemaVersion, compact.CatalogRevision, compact.Count, compact.Applications);
-        }
-
-        var full = catalog.Search(query, args.Offset, args.PageSize);
-        return Page(full.SchemaVersion, full.CatalogRevision, full.Count, full.Applications);
-
-        object Page<T>(int schemaVersion, string revision, int count, IReadOnlyList<T> applications)
-        {
-            int? nextOffset = args.Offset < count - applications.Count
-                ? args.Offset + applications.Count : null;
-            return new
-            {
-                SchemaVersion = schemaVersion, CatalogRevision = revision, Count = count,
-                Offset = args.Offset, PageSize = args.PageSize, NextOffset = nextOffset,
-                Applications = applications
-            };
-        }
+        return NativePublishedCatalogCommand.Search(catalog, query, args.Projection, args.PageSize, args.Offset);
     }
 
     private static PublishedScopeEvidenceResult GetScopeEvidence(PublishedCatalog catalog, ScopeEvidenceArguments args) =>

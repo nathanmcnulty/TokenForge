@@ -53,6 +53,24 @@ evidence. Use `--projection full` for matching claims and grants or use
 `catalog get` for exact AppId evidence. With neither paging option, the
 search returns every match.
 
+The PowerShell and Python bindings accept the same options when used with a
+native executable that supports paged catalog search.
+
+```powershell
+$catalog = @{
+    SnapshotPath = './snapshot'
+    CatalogRevision = $revision
+    NativeExecutablePath = '/path/to/tokenforge'
+    TrustedManifestPath = $manifest
+}
+$page = Find-TokenForgeApplicationEvidence @catalog -Projection Compact -PageSize 25
+if ($null -ne $page.NextOffset) {
+    Find-TokenForgeApplicationEvidence @catalog -Projection Compact -PageSize 25 -Offset $page.NextOffset
+}
+```
+
+See the [Python catalog example](../python/README.md#browse-compact-pages).
+
 ### Look up several AppIDs in one command
 
 ```sh

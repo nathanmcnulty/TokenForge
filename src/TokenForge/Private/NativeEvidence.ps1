@@ -60,7 +60,8 @@ function Invoke-TokenForgeNativeJsonProcess {
 }
 
 function Invoke-TokenForgePublishedCatalog {
-    param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision)
+    param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision,
+        [int]$PageSize, [int]$Offset)
 
     $file = Get-Item -LiteralPath $NativeExecutablePath -ErrorAction SilentlyContinue
     if ($file -isnot [IO.FileInfo]) {
@@ -75,7 +76,22 @@ function Invoke-TokenForgePublishedCatalog {
         if ($result -isnot [Collections.IDictionary] -or
             $result['SchemaVersion'] -isnot [long] -or $result['SchemaVersion'] -ne 1 -or
             $result['CatalogRevision'] -cne $CatalogRevision.ToLowerInvariant() -or $result['Applications'] -isnot [array] -or
-            $result['Count'] -isnot [long] -or $result['Count'] -ne $result['Applications'].Length) {
+            $result['Count'] -isnot [long] -or $result['Count'] -lt 0) {
+            throw 'Invalid catalog result.'
+        }
+        $count = $result['Count']
+        $length = $result['Applications'].Length
+        if ($PageSize) {
+            $expectedLength = [Math]::Min([long]$PageSize, [Math]::Max(0L, $count - $Offset))
+            $expectedNext = if ($Offset + $expectedLength -lt $count) { $Offset + $expectedLength }
+            $next = $result['NextOffset']
+            if ($result['PageSize'] -isnot [long] -or $result['PageSize'] -ne $PageSize -or
+                $result['Offset'] -isnot [long] -or $result['Offset'] -ne $Offset -or
+                $length -ne $expectedLength -or !$result.Contains('NextOffset') -or
+                ($null -ne $next -and $next -isnot [long]) -or $next -ne $expectedNext) {
+                throw 'Invalid catalog page.'
+            }
+        } elseif ($count -ne $length) {
             throw 'Invalid catalog result.'
         }
         foreach ($application in $result['Applications']) {

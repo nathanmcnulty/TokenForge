@@ -37,8 +37,9 @@ class PublishedCatalog:
         )
 
     def search(self, *, app_id=None, name=None, resource_id=None, scopes=(),
-               tenancy_evidence=None, include_non_verified=False):
-        """Return the CLI's v1 result for the supplied search filters."""
+               tenancy_evidence=None, include_non_verified=False, projection="full",
+               page_size=None, offset=None):
+        """Search with an optional compact projection and bounded page."""
         options = []
         for flag, value in (
             ("--id", app_id),
@@ -52,13 +53,26 @@ class PublishedCatalog:
             raise TypeError("Pass scopes as a sequence of scope strings")
         for scope in scopes:
             options.extend(("--scope", scope))
-        return self._query("search", options, include_non_verified)
+        if projection not in ("full", "compact"):
+            raise ValueError("projection must be full or compact")
+        if projection == "compact":
+            options.extend(("--projection", projection))
+        if page_size is not None:
+            if type(page_size) is not int or not 1 <= page_size <= 100:
+                raise ValueError("page_size must be an integer from 1 to 100")
+            options.extend(("--page-size", str(page_size)))
+        if offset is not None:
+            if type(offset) is not int or not 0 <= offset <= 2**31 - 1:
+                raise ValueError("offset must be a non-negative 32-bit integer")
+            options.extend(("--offset", str(offset)))
+        page = None if page_size is None and offset is None else (page_size or 25, offset or 0)
+        return self._query("search", options, include_non_verified, page)
 
     def get_application(self, app_id, *, include_non_verified=False):
         """Return the CLI's v1 result for an exact application ID."""
         return self._query("get", ["--id", app_id], include_non_verified)
 
-    def _query(self, operation, options, include_non_verified):
+    def _query(self, operation, options, include_non_verified, page=None):
         command = [
             self._executable, "catalog", operation, "--snapshot", self._snapshot,
             "--revision", self._revision, *options,
@@ -85,8 +99,21 @@ class PublishedCatalog:
         applications = result.get("Applications")
         if (result.get("CatalogRevision") != self._revision
                 or type(count) is not int
+                or count < 0
                 or not isinstance(applications, list)
-                or count != len(applications)
                 or any(not isinstance(row, dict) for row in applications)):
             raise CatalogResultError("Invalid catalog result envelope")
+        if page is None:
+            if count != len(applications):
+                raise CatalogResultError("Invalid catalog result envelope")
+        else:
+            size, offset = page
+            length = min(size, max(0, count - offset))
+            expected_next = offset + length if offset + length < count else None
+            next_offset = result.get("NextOffset")
+            if (type(result.get("PageSize")) is not int or result["PageSize"] != size
+                    or type(result.get("Offset")) is not int or result["Offset"] != offset
+                    or len(applications) != length or "NextOffset" not in result
+                    or next_offset != expected_next or (next_offset is not None and type(next_offset) is not int)):
+                raise CatalogResultError("Invalid catalog page envelope")
         return result

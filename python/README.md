@@ -30,6 +30,22 @@ A nonzero exit raises `subprocess.CalledProcessError`. Invalid result JSON,
 an invalid result envelope, or an unsupported version raises
 `tokenforge_catalog.CatalogResultError`.
 
+## Browse compact pages
+
+With a native executable that supports `catalog search --page-size`, request a
+bounded list of candidate IDs, matched names, and verification evidence.
+
+```python
+page = catalog.search(name="Example", projection="compact", page_size=25)
+if page["NextOffset"] is not None:
+    next_page = catalog.search(
+        name="Example", projection="compact", page_size=25, offset=page["NextOffset"]
+    )
+```
+
+`Count` is the total across pages. An offset alone uses a page size of 25.
+The default search still returns all matches with full evidence.
+
 ## Local package validation
 
 With setuptools and wheel already available in a Python build environment,

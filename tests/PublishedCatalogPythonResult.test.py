@@ -24,10 +24,20 @@ class CatalogResultTests(unittest.TestCase):
             "Applications": [{"DisplayName": "Café 東京", "Scores": [0, -1.25]}],
         }
 
-    def query(self, stdout):
+    def query(self, stdout, **options):
         with patch("tokenforge_catalog.subprocess.run") as run:
             run.return_value.stdout = stdout
-            return self.catalog.search()
+            return self.catalog.search(**options)
+
+    def test_pages_require_consistent_metadata(self):
+        page = dict(self.envelope, Count=3, PageSize=1, Offset=1, NextOffset=2)
+        self.assertEqual(self.query(json.dumps(page).encode(), page_size=1, offset=1), page)
+        for change in (dict(Count=1), dict(Offset=True), dict(PageSize=True),
+                       dict(NextOffset=3), dict(Applications=[])):
+            with self.subTest(change=change), self.assertRaisesRegex(CatalogResultError, "Invalid catalog page"):
+                self.query(json.dumps(dict(page, **change)).encode(), page_size=1, offset=1)
+        empty = dict(page, PageSize=25, Offset=9, NextOffset=None, Applications=[])
+        self.assertEqual(self.query(json.dumps(empty).encode(), offset=9), empty)
 
     def test_valid_result_preserves_unicode_and_numbers(self):
         stdout = json.dumps(self.envelope, ensure_ascii=False).encode("utf-8")

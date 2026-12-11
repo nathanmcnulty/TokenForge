@@ -296,6 +296,16 @@ def check_empty_catalog(executable):
             assert query(snapshot, operation, *options) == expected
             assert query(snapshot, operation, *options, "--trusted-manifest", str(manifest)) == expected
 
+        # A BOM is accepted by the parser and still covered by the trusted file digest.
+        for name in FILES:
+            file = snapshot / name
+            file.write_bytes(b"\xef\xbb\xbf" + file.read_bytes())
+        receipt = json.loads(manifest.read_bytes())
+        receipt["Files"] = {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in FILES}
+        manifest.write_text(json.dumps(receipt), encoding="utf-8")
+        assert query(snapshot, "get", "--id", APP) == expected
+        assert query(snapshot, "get", "--id", APP, "--trusted-manifest", str(manifest)) == expected
+
         populated = Path(directory) / "populated snapshot"
         populated.mkdir()
         fixture(populated)
@@ -305,7 +315,7 @@ def check_empty_catalog(executable):
         match = query(populated, "get", "--id", APP)
         assert match["CatalogRevision"] == SYNTHETIC_REVISION and match["Count"] == 1
         assert [row["AppId"] for row in match["Applications"]] == [APP]
-    print("Synthetic CLI empty snapshot, miss, exact match and provenance contract passed")
+    print("Synthetic CLI empty snapshot, BOM, miss, exact match and provenance contract passed")
 
 
 def check_exact_validates_unrequested_rows(executable):

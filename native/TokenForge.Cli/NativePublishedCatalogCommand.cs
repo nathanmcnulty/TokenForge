@@ -3,15 +3,19 @@ using TokenForge.Core;
 
 internal static class NativePublishedCatalogCommand
 {
+    internal const int MaxBatchIds = 100;
+
     public static int Run(string[] args)
     {
         bool detail = args[1] == "get";
+        bool batch = args[1] == "get-many";
         bool mcp = args[1] == "mcp";
         string? snapshot = null, revision = null, trustedManifest = null, name = null;
         string? publicScopeExport = null;
         Guid? id = null, resource = null, authorizedClient = null;
         CatalogTenancyEvidence? tenancy = null;
         bool includeNonVerified = false;
+        var ids = new List<Guid>();
         var scopes = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string ReadValue(ref int index)
@@ -27,8 +31,10 @@ internal static class NativePublishedCatalogCommand
             string option = args[i];
             if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export"))
                 throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, and --public-scope-export.");
-            if (!seen.Add(option) && option != "--scope")
-                throw new NativeCatalogArgumentException("An option may only be specified once, except --scope.");
+            if (!seen.Add(option) && option != "--scope" && !(batch && option == "--id"))
+                throw new NativeCatalogArgumentException(batch
+                    ? "An option may only be specified once, except --id."
+                    : "An option may only be specified once, except --scope.");
             if (option == "--include-non-verified")
             {
                 includeNonVerified = true;
@@ -47,11 +53,16 @@ internal static class NativePublishedCatalogCommand
                         throw new NativeCatalogArgumentException("--authorized-client-id requires a non-empty GUID.");
                     authorizedClient = client;
                     break;
+                case "--id" when batch:
+                    if (ids.Count == MaxBatchIds)
+                        throw new NativeCatalogArgumentException($"catalog get-many accepts at most {MaxBatchIds} --id values.");
+                    ids.Add(ParseGuid(ReadValue(ref i)));
+                    break;
                 case "--id": id = ParseGuid(ReadValue(ref i)); break;
-                case "--name" when !detail: name = ReadValue(ref i); break;
-                case "--resource": resource = ParseGuid(ReadValue(ref i)); break;
-                case "--scope" when !detail: scopes.Add(ReadValue(ref i)); break;
-                case "--tenancy-evidence" when !detail:
+                case "--name" when !detail && !batch: name = ReadValue(ref i); break;
+                case "--resource" when !batch: resource = ParseGuid(ReadValue(ref i)); break;
+                case "--scope" when !detail && !batch: scopes.Add(ReadValue(ref i)); break;
+                case "--tenancy-evidence" when !detail && !batch:
                     tenancy = ReadTenancy(ReadValue(ref i)) ?? throw new NativeCatalogArgumentException("Invalid --tenancy-evidence filter.");
                     break;
                 default: throw new NativeCatalogArgumentException("Unrecognized option for this catalog command.");
@@ -61,6 +72,8 @@ internal static class NativePublishedCatalogCommand
             throw new NativeCatalogArgumentException("--snapshot and --revision are required.");
         if (detail && !id.HasValue)
             throw new NativeCatalogArgumentException("catalog get requires --id.");
+        if (batch && ids.Count == 0)
+            throw new NativeCatalogArgumentException("catalog get-many requires at least one --id.");
 
         if (publicScopeExport != null && trustedManifest == null)
             throw new NativeCatalogArgumentException("--public-scope-export requires a trusted version 2 manifest.");
@@ -87,6 +100,19 @@ internal static class NativePublishedCatalogCommand
         catch (Exception error) when (IsInvalidCatalogInput(error))
         {
             return CatalogInputError("Use readable, valid published catalog files in --snapshot. If using --trusted-manifest, use the trusted manifest for those files and pass its catalog revision to --revision.");
+        }
+
+        if (batch)
+        {
+            var results = ids.Select(appId => new
+            {
+                AppId = appId,
+                Result = catalog.GetApplication(appId, includeNonVerified)
+            }).ToArray();
+            using var stdout = Console.OpenStandardOutput();
+            JsonSerializer.Serialize(stdout, new { SchemaVersion = 1, CatalogRevision = catalog.Revision, Results = results });
+            stdout.WriteByte((byte)'\n');
+            return 0;
         }
 
         object result = publicScopeExport != null

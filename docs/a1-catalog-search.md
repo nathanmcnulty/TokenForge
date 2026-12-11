@@ -36,6 +36,22 @@ fixture entries. The first lookup exits 0 with `"Count": 0` and
 A search with no matches returns the same empty result. The second lookup
 includes both partitions and returns the one exact match.
 
+### Look up several AppIDs in one command
+
+```sh
+tokenforge catalog get-many --snapshot ./snapshot --revision "$revision" \
+  --trusted-manifest "$manifest" \
+  --id abcdef00-0000-0000-0000-000000000001 \
+  --id abcdef00-0000-0000-0000-000000000004
+```
+
+Supply 1–100 repeated `--id` options. The command loads and validates the
+snapshot once. Its JSON envelope contains `SchemaVersion`, `CatalogRevision`,
+and `Results`. Each item includes the requested `AppId` and a `Result`
+with the same fields as `catalog get`. Results preserve input order and
+duplicates, and misses remain in place with `Count: 0` and
+`Applications: []`. Use `--include-non-verified` to include both partitions.
+
 ### Try the bundled fictional snapshot
 
 Copy `examples/offline-catalog/snapshot` from a trusted checkout of this

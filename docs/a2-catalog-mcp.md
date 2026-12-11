@@ -114,6 +114,20 @@ from stdout, which carries the MCP messages.
   partition, provenance, observation dates, matching claims and grants,
   and unknown fields.
 
+For several known AppIds, append `--batch-catalog-lookups` to the server
+arguments to expose `get_applications`. This request looks up two AppIds.
+
+```json
+{"appIds":["abcdef00-0000-0000-0000-000000000001","abcdef00-0000-0000-0000-000000000002"]}
+```
+
+Send 1–25 IDs per call. The response gives the catalog revision once and
+returns one `Results` row per input, in request order, including repeated IDs.
+Each row contains the requested `AppId` and the same evidence object as
+`get_application`, or `Application: null` for a miss. Set
+`includeNonVerified: true` to include both partitions. If the encoded result
+rows exceed 4 MiB, send fewer IDs or use individual lookups.
+
 The optional [M3 CLI handoff](m3-cli-handoff.md) uses a client AppId configured
 at server startup.
 
@@ -121,7 +135,7 @@ at server startup.
 
 If your MCP client reads `structuredContent`, append
 `--structured-catalog-results` to the server's argument array. Successful
-`search_applications`, `get_application`, and `get_scope_evidence` calls
+`search_applications`, `get_application`, `get_applications`, and `get_scope_evidence` calls
 return the same structured data with an empty `content` array. This applies
 to protocol versions 2025-06-18 and 2025-11-25. Clients using 2025-03-26
 still receive the JSON text. Start MCP without the flag for clients that

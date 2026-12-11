@@ -7,7 +7,12 @@ internal static class NativeCatalogMcpServer
 {
     private const int DefaultPageSize = 25;
     private const int MaxPageSize = 100;
+    private const int MaxBatchIds = 25;
+    private const int MaxBatchRowBytes = 4 * 1024 * 1024;
     private const string ProtocolVersion = "2025-11-25";
+    // An independently serialized row gets up to 64 levels. The batch object,
+    // results array and two MCP envelope objects add four more.
+    private static readonly JsonSerializerOptions BatchResponseOptions = new() { MaxDepth = 64 + 4 };
 
     private static readonly JsonSerializerOptions ToolArguments = new()
     {
@@ -86,6 +91,21 @@ internal static class NativeCatalogMcpServer
         }
         """);
 
+    private static readonly JsonElement BatchLookupTool = JsonSerializer.Deserialize<JsonElement>("""
+        {
+          "name":"get_applications",
+          "description":"Get full evidence for 1 to 25 known AppIds in one call. Results preserve request order and repeats. A miss has a null Application. Use smaller batches if results are large.",
+          "annotations":{"readOnlyHint":true,"openWorldHint":false},
+          "inputSchema":{
+            "type":"object","additionalProperties":false,"required":["appIds"],
+            "properties":{
+              "appIds":{"type":"array","minItems":1,"maxItems":25,"items":{"type":"string","format":"uuid"}},
+              "includeNonVerified":{"type":"boolean","default":false}
+            }
+          }
+        }
+        """);
+
     private sealed record ScopeEvidenceArguments(string AppId, string ResourceId, bool IncludeNonVerified = false);
 
     private sealed record PlanArguments(string ResourceId, string[] Scopes);
@@ -95,15 +115,18 @@ internal static class NativeCatalogMcpServer
         int PageSize = DefaultPageSize, int Offset = 0, string Projection = "full");
 
     private sealed record GetArguments(string AppId, bool IncludeNonVerified = false);
+    private sealed record GetManyArguments(string[] AppIds, bool IncludeNonVerified = false);
 
-    public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults)
+    public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults, bool batchLookups)
     {
         var tools = CatalogToolList.GetProperty("tools").EnumerateArray().ToList();
         if (authorizedClient.HasValue)
             tools.Add(PlanTool);
         if (catalog.HasScopeEvidence)
             tools.Add(ScopeEvidenceTool);
-        object toolList = authorizedClient.HasValue || catalog.HasScopeEvidence
+        if (batchLookups)
+            tools.Add(BatchLookupTool);
+        object toolList = authorizedClient.HasValue || catalog.HasScopeEvidence || batchLookups
             ? new { tools }
             : CatalogToolList;
         string? version = null;
@@ -113,6 +136,7 @@ internal static class NativeCatalogMcpServer
         {
             JsonElement? id = null;
             int errorCode = -32700;
+            bool batchResponse = false;
             object response;
             try
             {
@@ -173,7 +197,8 @@ internal static class NativeCatalogMcpServer
                         result = toolList;
                         break;
                     case "tools/call" when ready:
-                        result = Call(catalog, authorizedClient, parameters, version != "2025-03-26", structuredCatalogResults);
+                        result = Call(catalog, authorizedClient, parameters, version != "2025-03-26",
+                            structuredCatalogResults, batchLookups, out batchResponse);
                         break;
                     default:
                         errorCode = -32601;
@@ -188,14 +213,15 @@ internal static class NativeCatalogMcpServer
                     : error.Message;
                 response = new { jsonrpc = "2.0", id, error = new { code = errorCode, message } };
             }
-            Write(response);
+            Write(response, batchResponse ? BatchResponseOptions : null);
         }
         return 0;
     }
 
     private static object Call(PublishedCatalog catalog, Guid? authorizedClient, JsonElement parameters,
-        bool structured, bool structuredCatalogResults)
+        bool structured, bool structuredCatalogResults, bool batchLookups, out bool batchResponse)
     {
+        batchResponse = false;
         var tool = RequiredString(parameters, "name");
         var arguments = parameters.TryGetProperty("arguments", out var provided)
             ? provided : JsonSerializer.SerializeToElement(new { });
@@ -207,16 +233,21 @@ internal static class NativeCatalogMcpServer
         {
             "search_applications" => Search(catalog, arguments.Deserialize<SearchArguments>(ToolArguments)!),
             "get_application" => Get(catalog, arguments.Deserialize<GetArguments>(ToolArguments)!),
+            "get_applications" when batchLookups =>
+                GetMany(catalog, arguments.Deserialize<GetManyArguments>(ToolArguments)!),
             "get_scope_evidence" when catalog.HasScopeEvidence =>
                 GetScopeEvidence(catalog, arguments.Deserialize<ScopeEvidenceArguments>(ToolArguments)!),
             "plan_token_request" when authorizedClient.HasValue =>
                 Plan(catalog, authorizedClient.Value, arguments.Deserialize<PlanArguments>(ToolArguments)!),
             _ => throw new InvalidOperationException("Unknown catalog tool.")
         };
-        if (structured && structuredCatalogResults && tool is ("search_applications" or "get_application" or "get_scope_evidence"))
+        batchResponse = tool == "get_applications";
+        if (structured && structuredCatalogResults &&
+            tool is ("search_applications" or "get_application" or "get_applications" or "get_scope_evidence"))
             return new { content = Array.Empty<object>(), structuredContent = result };
 
-        var content = new[] { new { type = "text", text = JsonSerializer.Serialize(result) } };
+        var content = new[] { new { type = "text", text = JsonSerializer.Serialize(result,
+            batchResponse ? BatchResponseOptions : null) } };
         return structured ? new { content, structuredContent = result } : new { content };
     }
 
@@ -292,6 +323,38 @@ internal static class NativeCatalogMcpServer
     private static PublishedCatalogResult Get(PublishedCatalog catalog, GetArguments args) =>
         catalog.GetApplication(ParseId(args.AppId, "appId"), args.IncludeNonVerified);
 
+    private static object GetMany(PublishedCatalog catalog, GetManyArguments args)
+    {
+        if (args.AppIds is not { Length: >= 1 and <= MaxBatchIds })
+            throw new InvalidOperationException($"Provide 1 to {MaxBatchIds} appIds.");
+        var ids = args.AppIds.Select(value => ParseId(value, "Each appId")).ToArray();
+        var rows = new Dictionary<Guid, (JsonElement Value, int Bytes)>();
+        var results = new JsonElement[ids.Length];
+        int remaining = MaxBatchRowBytes;
+        for (int i = 0; i < ids.Length; i++)
+        {
+            Guid id = ids[i];
+            if (!rows.TryGetValue(id, out var row))
+            {
+                var match = catalog.GetApplication(id, args.IncludeNonVerified).Applications.SingleOrDefault();
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new { AppId = id, Application = match });
+                CheckBatchSize(bytes.Length, remaining);
+                row = (JsonElement.Parse(bytes), bytes.Length);
+                rows.Add(id, row);
+            }
+            CheckBatchSize(row.Bytes, remaining);
+            remaining -= row.Bytes;
+            results[i] = row.Value;
+        }
+        return new { SchemaVersion = 1, CatalogRevision = catalog.Revision, Results = results };
+    }
+
+    private static void CheckBatchSize(int bytes, int remaining)
+    {
+        if (bytes > remaining)
+            throw new InvalidOperationException("Batch result exceeds 4 MiB. Use fewer appIds or individual get_application calls.");
+    }
+
     private static Guid ParseId(string? value, string field) =>
         value?.Length == 36 && Guid.TryParseExact(value, "D", out var id)
             ? id : throw new InvalidOperationException($"{field} must be a full hyphenated GUID.");
@@ -323,9 +386,9 @@ internal static class NativeCatalogMcpServer
         return true;
     }
 
-    private static void Write(object message)
+    private static void Write(object message, JsonSerializerOptions? options)
     {
-        Console.WriteLine(JsonSerializer.Serialize(message));
+        Console.WriteLine(JsonSerializer.Serialize(message, options));
         Console.Out.Flush();
     }
 }

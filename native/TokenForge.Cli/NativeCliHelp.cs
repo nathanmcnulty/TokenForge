@@ -70,12 +70,14 @@ internal static class NativeCliHelp
     private const string Mcp = """
         tokenforge catalog mcp --snapshot DIRECTORY --revision REVISION
           [--trusted-manifest PATH] [--authorized-client-id GUID] [--structured-catalog-results]
+          [--batch-catalog-lookups]
 
         Serves the snapshot offline over MCP stdio. An authorized client ID enables
         the configured-client handoff planning tool. Supply --public-scope-export PATH
         with a version 2 --trusted-manifest to enable get_scope_evidence.
         Use --structured-catalog-results with clients that consume structuredContent
         to omit the duplicate JSON text from catalog search and lookup results.
+        Use --batch-catalog-lookups to expose get_applications for 1–25 known AppIds.
         """;
 
     private const string StorageSnapshot = """

@@ -237,6 +237,29 @@ def check_batch_lookup(executable):
             rejected = invoke("get-many", *options)
             assert rejected.returncode == 1 and not rejected.stdout and rejected.stderr, rejected
 
+        evidence_file = snapshot / "applications.verified-evidence.json"
+        evidence = json.loads(evidence_file.read_bytes())
+        large = "abcdef00-0000-0000-0000-000000000002"
+        evidence["Applications"][large]["Extra"] = "x" * 66000
+        nested = "leaf"
+        for _ in range(58):
+            nested = [nested]
+        evidence["Applications"][verified]["Extra"] = nested
+        evidence_file.write_text(json.dumps(evidence), encoding="utf-8")
+        files[evidence_file.name] = hashlib.sha256(evidence_file.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps({
+            "SchemaVersion": 1, "CatalogRevision": revision, "Files": files,
+        }), encoding="utf-8")
+        trusted = ["--trusted-manifest", str(manifest)]
+        single_results = []
+        for app_id in (large, verified):
+            single = invoke("get", "--id", app_id, *trusted)
+            assert single.returncode == 0 and not single.stderr, single.stderr
+            single_results.append(json.loads(single.stdout))
+        batch = invoke("get-many", *batch_options([large, verified]), *trusted)
+        assert batch.returncode == 0 and not batch.stderr, (batch.returncode, len(batch.stdout), batch.stderr)
+        assert [item["Result"] for item in json.loads(batch.stdout)["Results"]] == single_results
+
         (snapshot / "applications.json").write_bytes((snapshot / "applications.json").read_bytes() + b" ")
         rejected = invoke("get-many", "--id", verified, "--trusted-manifest", str(manifest))
         assert rejected.returncode == 1 and not rejected.stdout

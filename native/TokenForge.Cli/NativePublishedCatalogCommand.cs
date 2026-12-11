@@ -4,6 +4,8 @@ using TokenForge.Core;
 internal static class NativePublishedCatalogCommand
 {
     internal const int MaxBatchIds = 100;
+    // The batch object, Results array and item object add three levels to catalog get.
+    private static readonly JsonSerializerOptions BatchJsonOptions = new() { MaxDepth = 64 + 3 };
 
     public static int Run(string[] args)
     {
@@ -104,13 +106,23 @@ internal static class NativePublishedCatalogCommand
 
         if (batch)
         {
+            // Check each distinct result with the single-lookup serializer before emitting stdout.
+            // Reuse the validated objects for repeated IDs without buffering their serialized JSON.
+            var byId = new Dictionary<Guid, PublishedCatalogResult>();
+            foreach (Guid appId in ids.Distinct())
+            {
+                var lookup = catalog.GetApplication(appId, includeNonVerified);
+                JsonSerializer.Serialize(Stream.Null, lookup);
+                byId.Add(appId, lookup);
+            }
             var results = ids.Select(appId => new
             {
                 AppId = appId,
-                Result = catalog.GetApplication(appId, includeNonVerified)
+                Result = byId[appId]
             }).ToArray();
             using var stdout = Console.OpenStandardOutput();
-            JsonSerializer.Serialize(stdout, new { SchemaVersion = 1, CatalogRevision = catalog.Revision, Results = results });
+            JsonSerializer.Serialize(stdout, new { SchemaVersion = 1, CatalogRevision = catalog.Revision, Results = results },
+                BatchJsonOptions);
             stdout.WriteByte((byte)'\n');
             return 0;
         }

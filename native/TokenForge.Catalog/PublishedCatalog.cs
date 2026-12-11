@@ -38,7 +38,9 @@ public sealed partial class PublishedCatalog
     private const string EvidenceFile = "applications.verified-evidence.json";
 
     public string Revision { get; }
-    private readonly SortedDictionary<string, Entry> entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<Guid, Entry> entries = new();
+    private Entry[] orderedEntries = [];
+    private Entry[] orderedVerifiedEntries = [];
 
     private sealed record Entry(Guid Id, bool Verified, JsonElement Records,
         JsonElement? Evidence, string? Disposition, string? Reason);
@@ -118,6 +120,7 @@ public sealed partial class PublishedCatalog
             catalog.AddVerified(verified.RootElement, evidence.RootElement, selectedIds, seenIds);
         using (var nonVerified = ReadSnapshotFile(snapshotDirectory, NonVerifiedFile, hashes))
             catalog.AddNonVerified(nonVerified.RootElement, selectedIds, seenIds);
+        catalog.OrderEntries();
         return catalog;
     }
 
@@ -158,6 +161,7 @@ public sealed partial class PublishedCatalog
     {
         AddVerified(verified, verifiedEvidence, null, null);
         AddNonVerified(nonVerified, null, null);
+        OrderEntries();
     }
 
     private PublishedCatalog(string revision)
@@ -214,7 +218,15 @@ public sealed partial class PublishedCatalog
         if (seenIds != null && !seenIds.Add(id))
             throw new InvalidDataException("Duplicate catalog application ID.");
         if (selectedIds == null || selectedIds.Contains(id))
-            entries.Add(id.ToString("D"), new Entry(id, verified, records.Clone(), evidence?.Clone(), disposition, reason));
+            entries.Add(id, new Entry(id, verified, records.Clone(), evidence?.Clone(), disposition, reason));
+    }
+
+    private void OrderEntries()
+    {
+        // Guid comparison follows the canonical hexadecimal AppId order used by pagination.
+        orderedEntries = entries.Values.ToArray();
+        Array.Sort(orderedEntries, static (left, right) => left.Id.CompareTo(right.Id));
+        orderedVerifiedEntries = orderedEntries.Where(entry => entry.Verified).ToArray();
     }
 
     public PublishedCatalogResult GetApplication(Guid id, bool includeNonVerified = false) =>
@@ -248,22 +260,27 @@ public sealed partial class PublishedCatalog
         bool metadataFilter = query.Name != null || grantFilter;
         int count = 0;
         var matches = new List<T>();
-        IEnumerable<Entry> candidates = entries.Values;
+        var partition = query.IncludeNonVerified ? orderedEntries : orderedVerifiedEntries;
+        if (query.AppId == null && !metadataFilter && !query.TenancyEvidence.HasValue)
+        {
+            // Every entry in the partition qualifies. Project just the requested page.
+            if (offset < partition.Length)
+            {
+                foreach (var candidate in partition.AsSpan(offset, Math.Min(pageSize, partition.Length - offset)))
+                    matches.Add(project(candidate, query, scopes, false, false, ReadTenancy(candidate))!);
+            }
+            return (partition.Length, matches);
+        }
+
+        IEnumerable<Entry> candidates = partition;
         if (query.AppId is Guid id)
-            candidates = entries.TryGetValue(id.ToString("D"), out var entry) ? new[] { entry } : Array.Empty<Entry>();
+            candidates = entries.TryGetValue(id, out var entry) ? new[] { entry } : Array.Empty<Entry>();
 
         foreach (var candidate in candidates)
         {
             if (!candidate.Verified && !query.IncludeNonVerified)
                 continue;
-            var ownerOutside = candidate.Evidence is JsonElement observation
-                ? Field(observation, "OwnerOutsideTargetTenant") : null;
-            var tenancy = ownerOutside?.ValueKind switch
-            {
-                JsonValueKind.True => CatalogTenancyEvidence.OwnerOutsideTargetTenant,
-                JsonValueKind.False => CatalogTenancyEvidence.OwnerNotOutsideTargetTenant,
-                _ => CatalogTenancyEvidence.Unknown
-            };
+            var tenancy = ReadTenancy(candidate);
             if (query.TenancyEvidence.HasValue && query.TenancyEvidence.Value != tenancy)
                 continue;
 
@@ -283,6 +300,18 @@ public sealed partial class PublishedCatalog
             }
         }
         return (count, matches);
+    }
+
+    private static CatalogTenancyEvidence ReadTenancy(Entry candidate)
+    {
+        var ownerOutside = candidate.Evidence is JsonElement observation
+            ? Field(observation, "OwnerOutsideTargetTenant") : null;
+        return ownerOutside?.ValueKind switch
+        {
+            JsonValueKind.True => CatalogTenancyEvidence.OwnerOutsideTargetTenant,
+            JsonValueKind.False => CatalogTenancyEvidence.OwnerNotOutsideTargetTenant,
+            _ => CatalogTenancyEvidence.Unknown
+        };
     }
 
     private static bool HasMatchingClaim(Entry candidate, PublishedCatalogQuery query,

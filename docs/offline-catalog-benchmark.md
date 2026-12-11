@@ -34,9 +34,30 @@ JSON-RPC line, including the newline and any duplicated text content.
 Linux `VmHWM` gives the MCP process's peak resident memory through the
 measured session when available. CLI peak RSS is unavailable in this
 runner. Preflight reads warm the filesystem and bundle extraction caches.
-For comparisons, keep the machine, fixture, run count and timeout fixed
-and run each binary separately. The benchmark provides measurements for
-review and has no performance threshold.
+The benchmark provides measurements for review and has no performance threshold.
+
+## Compare two builds
+
+Supply both executables and their build records to alternate which build runs
+first in each pair. Both use the same fixture and timeout.
+
+```sh
+python3 -I scripts/Measure-TokenForgeOfflineCatalog.py \
+  --binary /path/to/candidate/tokenforge --artifact-revision "$candidate_commit" \
+  --artifact-build "$candidate_label" \
+  --baseline-binary /path/to/baseline/tokenforge --baseline-artifact-revision "$baseline_commit" \
+  --baseline-artifact-build "$baseline_label" --runs 6 > paired-catalog-benchmark.json
+```
+
+The top-level measurements describe the candidate. The `comparison` object
+also records the baseline, execution order, and the median of each pair's
+candidate minus baseline latency in milliseconds. Negative values indicate lower
+latency. Cases supported by only one executable appear separately.
+
+Paired mode checks full decoded catalog responses for CLI searches, exact CLI
+lookup, and shared MCP cases. It exits nonzero if the evidence or another result
+field differs. JSON property order and wire length can differ. Each build's
+response byte counts remain available for comparing transport overhead.
 
 The retained baseline uses the December 1 Linux x64 qualification binary
 from source `ce096c9bce041c70b9b4c12bccc013d899f72f60`, older than benchmark

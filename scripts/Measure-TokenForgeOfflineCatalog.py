@@ -42,6 +42,13 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def check_parity(parity, label, result):
+    if parity is None:
+        return
+    digest = sha256(json.dumps(result, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    require(parity.setdefault(label, digest) == digest, f"{label}: catalog response differs between samples")
+
+
 def match_ids(result, count, label):
     require(result["SchemaVersion"] == 1 and result["CatalogRevision"] == REVISION,
             f"{label}: unexpected result schema or catalog revision")
@@ -144,10 +151,11 @@ def cli_call(command, timeout, env, cwd):
     return json.loads(result.stdout), measurement
 
 
-def mcp_queries(client, references, compact):
+def mcp_queries(client, references, compact, parity=None):
     results = {}
     detail, results["exact"] = client.tool("get_application", {"appId": APP})
     require(match_ids(detail, 1, "MCP exact") == [APP], "MCP exact: unexpected AppId")
+    check_parity(parity, "mcp_warm_exact", detail)
 
     def page(label, filters, ids, offset, projection="full"):
         arguments = dict(filters, pageSize=PAGE_SIZE, offset=offset)
@@ -164,6 +172,7 @@ def mcp_queries(client, references, compact):
             require(("MatchingEvidence" in row, "MatchedNames" in row)
                     == (projection == "full", projection == "compact"),
                     f"{label}: unexpected projection")
+        check_parity(parity, f"mcp_warm_{label}", result)
 
     for label in ("name", "resource_scope"):
         page(label, SEARCHES[label][1], references[label], 0)
@@ -173,7 +182,7 @@ def mcp_queries(client, references, compact):
     return results
 
 
-def mcp_session(command, args, references, env, cwd):
+def mcp_session(command, args, references, env, cwd, parity):
     start = time.perf_counter_ns()
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0, env=env, cwd=cwd) as process:
@@ -193,7 +202,7 @@ def mcp_session(command, args, references, env, cwd):
             require(compact or args.allow_missing_compact, "MCP search does not advertise compact projection")
 
             mcp_queries(client, references, compact)  # One untimed warmup of every supported case.
-            measurements = mcp_queries(client, references, compact)
+            measurements = mcp_queries(client, references, compact, parity)
             rss = peak_rss_kib(process.pid)
             process.stdin.close()
             require(process.wait(timeout=args.timeout) == 0, "MCP server exited unsuccessfully")
@@ -205,8 +214,39 @@ def mcp_session(command, args, references, env, cwd):
                 process.wait(timeout=args.timeout)
 
 
+def prepare_artifact(binary, revision, build_label, options, args, env, cwd, parity):
+    artifact_hash = hashlib.sha256()
+    with binary.open("rb") as executable:
+        for chunk in iter(lambda: executable.read(1024 * 1024), b""):
+            artifact_hash.update(chunk)
+    cli = [str(binary), "catalog", "get", *options, "--id", APP]
+    mcp = [str(binary), "catalog", "mcp", *options]
+    references = {}
+    for label, (flags, _, count, digest) in SEARCHES.items():
+        result, _ = cli_call([str(binary), "catalog", "search", *options, *flags], args.timeout, env, cwd)
+        ids = match_ids(result, count, f"CLI {label}")
+        require(sha256("\n".join(ids).encode()) == digest, f"CLI {label}: pinned AppId digest mismatch")
+        check_parity(parity, f"cli_search_{label}", result)
+        references[label] = ids
+    return {
+        "artifact": {"path": str(binary), "source_revision": revision,
+                     "build_label": build_label, "sha256": artifact_hash.hexdigest()},
+        "commands": {"cli_get": cli, "mcp": mcp},
+        "runs": [],
+    }, references
+
+
+def measured_series(runs):
+    series = {
+        "cli_get_process_start": [run["cli_get_process_start"] for run in runs],
+        "mcp_initialize_process_start": [run["mcp"]["initialize"] for run in runs],
+    }
+    for label in runs[0]["mcp"]["warm"]:
+        series[f"mcp_warm_{label}"] = [run["mcp"]["warm"][label] for run in runs]
+    return series
+
+
 def benchmark(args, scratch):
-    artifact_hash = sha256(args.binary.read_bytes())
     snapshot = scratch / "snapshot"
     snapshot.mkdir()
     fixture = {}
@@ -221,49 +261,61 @@ def benchmark(args, scratch):
     env = {"PATH": os.defpath, "HOME": str(scratch), "LC_ALL": "C.UTF-8",
            "DOTNET_BUNDLE_EXTRACT_BASE_DIR": str(scratch / "bundle"), "DOTNET_EnableDiagnostics": "0"}
     options = ["--snapshot", str(snapshot), "--revision", REVISION]
-    binary = str(args.binary)
-    cli = [binary, "catalog", "get", *options, "--id", APP]
-    mcp = [binary, "catalog", "mcp", *options]
-    references = {}
-    for label, (flags, _, count, digest) in SEARCHES.items():
-        result, _ = cli_call([binary, "catalog", "search", *options, *flags], args.timeout, env, scratch)
-        ids = match_ids(result, count, f"CLI {label}")
-        require(sha256("\n".join(ids).encode()) == digest, f"CLI {label}: pinned AppId digest mismatch")
-        references[label] = ids
+    parity = {} if args.baseline_binary is not None else None
+    candidate = prepare_artifact(args.binary, args.artifact_revision, args.artifact_build,
+                                 options, args, env, scratch, parity)
+    profiles = [candidate]
+    if args.baseline_binary is not None:
+        profiles.insert(0, prepare_artifact(args.baseline_binary, args.baseline_artifact_revision,
+                                           args.baseline_artifact_build, options, args, env, scratch, parity))
+    for index in range(args.runs):
+        for profile, references in (profiles if index % 2 == 0 else reversed(profiles)):
+            cli = profile["commands"]["cli_get"]
+            result, startup = cli_call(cli, args.timeout, env, scratch)
+            require(match_ids(result, 1, "CLI exact") == [APP], "CLI exact: unexpected AppId")
+            check_parity(parity, "cli_get_process_start", result)
+            mcp = mcp_session(profile["commands"]["mcp"], args, references, env, scratch, parity)
+            profile["runs"].append({"cli_get_process_start": startup, "mcp": mcp})
 
-    runs = []
-    for _ in range(args.runs):
-        result, startup = cli_call(cli, args.timeout, env, scratch)
-        require(match_ids(result, 1, "CLI exact") == [APP], "CLI exact: unexpected AppId")
-        runs.append({"cli_get_process_start": startup, "mcp": mcp_session(mcp, args, references, env, scratch)})
-
-    series = {
-        "cli_get_process_start": [run["cli_get_process_start"] for run in runs],
-        "mcp_initialize_process_start": [run["mcp"]["initialize"] for run in runs],
-    }
-    for label in runs[0]["mcp"]["warm"]:
-        series[f"mcp_warm_{label}"] = [run["mcp"]["warm"][label] for run in runs]
-
-    return {
+    for profile, _ in profiles:
+        profile["summary"] = {
+            label: {"median_ms": statistics.median(s["elapsed_ns"] for s in samples) / 1e6,
+                    "response_bytes": sorted({s["response_bytes"] for s in samples})}
+            for label, samples in measured_series(profile["runs"]).items()
+        }
+    report = {
         "schema_version": 1,
         "started_at_utc": args.started_at,
         "host": {"platform": platform.platform(), "python": platform.python_version()},
         "invocation": sys.argv,
         "benchmark_sha256": sha256(Path(__file__).read_bytes()),
-        "artifact": {"path": binary, "source_revision": args.artifact_revision,
-                     "build_label": args.artifact_build, "sha256": artifact_hash},
         "fixture": {"revision": REVISION, "files": fixture, "exact_app_id": APP,
                     "searches": {label: {"filters": filters, "count": count, "ordered_ids_sha256": digest}
                                  for label, (_, filters, count, digest) in SEARCHES.items()},
                     "page_size": PAGE_SIZE, "browse_offsets": [0, PAGE_SIZE]},
         "settings": {"runs": args.runs, "timeout_seconds": args.timeout, "mcp_warmups_per_case": 1,
                      "cli_peak_rss_kib": None, "protocol": PROTOCOL},
-        "commands": {"cli_get": cli, "mcp": mcp},
-        "summary": {label: {"median_ms": statistics.median(s["elapsed_ns"] for s in samples) / 1e6,
-                            "response_bytes": sorted({s["response_bytes"] for s in samples})}
-                    for label, samples in series.items()},
-        "runs": runs,
+        **candidate[0],
     }
+    if parity is not None:
+        baseline, _ = profiles[0]
+        before = measured_series(baseline["runs"])
+        after = measured_series(candidate[0]["runs"])
+        report["comparison"] = {
+            "baseline": baseline,
+            "pair_order": ["baseline-first" if i % 2 == 0 else "candidate-first" for i in range(args.runs)],
+            "median_paired_delta_ms": {
+                label: statistics.median(y["elapsed_ns"] - x["elapsed_ns"]
+                                         for x, y in zip(before[label], after[label], strict=True)) / 1e6
+                for label in sorted(before.keys() & after.keys())
+            },
+            "baseline_only_cases": sorted(before.keys() - after.keys()),
+            "candidate_only_cases": sorted(after.keys() - before.keys()),
+            "common_catalog_response_sha256": {
+                label: digest for label, digest in parity.items() if label not in (before.keys() ^ after.keys())
+            },
+        }
+    return report
 
 
 def main():
@@ -271,18 +323,28 @@ def main():
     parser.add_argument("--binary", required=True, type=Path, help="trusted self-contained Linux executable")
     parser.add_argument("--artifact-revision", required=True, help="full source Git commit from build records")
     parser.add_argument("--artifact-build", required=True, help="build provenance label from build records")
+    parser.add_argument("--baseline-binary", type=Path, help="compare with a second trusted Linux executable")
+    parser.add_argument("--baseline-artifact-revision", help="full source Git commit of the baseline build")
+    parser.add_argument("--baseline-artifact-build", help="build provenance label of the baseline")
     parser.add_argument("--runs", type=int, default=5, choices=range(1, 21), metavar="1..20")
     parser.add_argument("--timeout", type=int, default=15, choices=range(1, 61), metavar="1..60")
     parser.add_argument("--allow-missing-compact", action="store_true", help="allow a historical MCP server")
     args = parser.parse_args()
     args.started_at = datetime.now(timezone.utc).isoformat()
-    args.binary = args.binary.resolve()
     if sys.platform != "linux":
         parser.error("this benchmark requires Linux")
-    if len(args.artifact_revision) != 40 or set(args.artifact_revision) - set("0123456789abcdef"):
-        parser.error("--artifact-revision must be a lowercase 40-character Git commit")
-    if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
-        parser.error("--binary must be an executable file")
+    baseline = (args.baseline_binary, args.baseline_artifact_revision, args.baseline_artifact_build)
+    if any(value is not None for value in baseline) and not all(baseline):
+        parser.error("paired runs require --baseline-binary, --baseline-artifact-revision and --baseline-artifact-build")
+    for prefix in ("", "baseline-") if args.baseline_binary else ("",):
+        revision = getattr(args, f"{prefix}artifact-revision".replace("-", "_"))
+        if len(revision) != 40 or set(revision) - set("0123456789abcdef"):
+            parser.error(f"--{prefix}artifact-revision must be a lowercase 40-character Git commit")
+        attr = f"{prefix}binary".replace("-", "_")
+        binary = getattr(args, attr).resolve()
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            parser.error(f"--{prefix}binary must be an executable file")
+        setattr(args, attr, binary)
 
     try:
         with tempfile.TemporaryDirectory(prefix="tokenforge-catalog-benchmark-") as directory:

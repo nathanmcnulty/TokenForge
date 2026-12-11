@@ -96,7 +96,7 @@ internal static class NativeCatalogMcpServer
 
     private sealed record GetArguments(string AppId, bool IncludeNonVerified = false);
 
-    public static int Run(PublishedCatalog catalog, Guid? authorizedClient)
+    public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults)
     {
         var tools = CatalogToolList.GetProperty("tools").EnumerateArray().ToList();
         if (authorizedClient.HasValue)
@@ -173,7 +173,7 @@ internal static class NativeCatalogMcpServer
                         result = toolList;
                         break;
                     case "tools/call" when ready:
-                        result = Call(catalog, authorizedClient, parameters, version != "2025-03-26");
+                        result = Call(catalog, authorizedClient, parameters, version != "2025-03-26", structuredCatalogResults);
                         break;
                     default:
                         errorCode = -32601;
@@ -193,7 +193,8 @@ internal static class NativeCatalogMcpServer
         return 0;
     }
 
-    private static object Call(PublishedCatalog catalog, Guid? authorizedClient, JsonElement parameters, bool structured)
+    private static object Call(PublishedCatalog catalog, Guid? authorizedClient, JsonElement parameters,
+        bool structured, bool structuredCatalogResults)
     {
         var tool = RequiredString(parameters, "name");
         var arguments = parameters.TryGetProperty("arguments", out var provided)
@@ -212,6 +213,9 @@ internal static class NativeCatalogMcpServer
                 Plan(catalog, authorizedClient.Value, arguments.Deserialize<PlanArguments>(ToolArguments)!),
             _ => throw new InvalidOperationException("Unknown catalog tool.")
         };
+        if (structured && structuredCatalogResults && tool is ("search_applications" or "get_application" or "get_scope_evidence"))
+            return new { content = Array.Empty<object>(), structuredContent = result };
+
         var content = new[] { new { type = "text", text = JsonSerializer.Serialize(result) } };
         return structured ? new { content, structuredContent = result } : new { content };
     }

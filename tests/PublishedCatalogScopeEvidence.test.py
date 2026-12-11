@@ -84,6 +84,11 @@ def check(directory, command):
     assert listing[:-1] == json.loads(default_lines[1])["result"]["tools"]
     output = json.loads(enabled_lines[2])["result"]
     assert output["structuredContent"] == result == json.loads(output["content"][0]["text"])
+    structured_only = run("mcp", "--structured-catalog-results", data=handshake + calls)
+    assert structured_only.returncode == 0 and not structured_only.stderr
+    structured_lines = structured_only.stdout.splitlines()
+    assert json.loads(structured_lines[2])["result"] == {"content": [], "structuredContent": result}
+    assert structured_lines[:2] == enabled_lines[:2] and structured_lines[3] == enabled_lines[3]
     assert json.loads(default_lines[2])["error"]["message"] == "Unknown catalog tool."
     assert json.loads(enabled_lines[3])["error"]["code"] == -32602
     assert enabled_lines[4] == default_lines[4]
@@ -98,6 +103,7 @@ def check(directory, command):
     invalid_option = run("mcp", "--id", APP, data=handshake)
     rejected(invalid_option)
     assert "--public-scope-export" in json.loads(invalid_option.stderr)["Message"], invalid_option
+    assert "--structured-catalog-results" in json.loads(invalid_option.stderr)["Message"], invalid_option
     rejected(run("mcp", revision="f" * 40, data=handshake))
     export.write_bytes(export.read_bytes() + b" ")
     rejected(run("get", *exact))

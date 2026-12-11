@@ -117,6 +117,17 @@ from stdout, which carries the MCP messages.
 The optional [M3 CLI handoff](m3-cli-handoff.md) uses a client AppId configured
 at server startup.
 
+### Send structured catalog results without the duplicate text
+
+If your MCP client reads `structuredContent`, append
+`--structured-catalog-results` to the server's argument array. Successful
+`search_applications`, `get_application`, and `get_scope_evidence` calls
+return the same structured data with an empty `content` array. This applies
+to protocol versions 2025-06-18 and 2025-11-25. Clients using 2025-03-26
+still receive the JSON text. Start MCP without the flag for clients that
+depend on the text copy. Tool discovery and the configured-client handoff
+use their existing response formats.
+
 ## Local validation receipt
 
 The source baseline was `c0c0380a515e85bcb2aefba8b434fddaa6687d33`

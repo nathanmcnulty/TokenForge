@@ -171,9 +171,11 @@ internal static class NativePublishedCatalogCommand
         }
         catch (Exception error) when (IsInvalidCatalogInput(error))
         {
-            return StartupError("InvalidCatalogInput", publicScopeExport != null
+            string? hint = error is InvalidDataException invalid
+                ? PublishedCatalog.GetPinMismatchHint(invalid) : null;
+            return StartupError("InvalidCatalogInput", hint ?? (publicScopeExport != null
                 ? "Check the published catalog, public scope export and trusted version 2 manifest."
-                : "Check the published catalog files, revision and any explicitly supplied manifest.");
+                : "Check the published catalog files, revision and any explicitly supplied manifest."));
         }
 
         if (!check)

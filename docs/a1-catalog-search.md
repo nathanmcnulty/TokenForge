@@ -78,9 +78,9 @@ the non-verified partition if needed.
 For a real snapshot, obtain its revision and trusted manifest independently as
 described below. Run `catalog check` with that revision and
 `--trusted-manifest PATH`. If the check reports `MissingCatalogInput`, restore
-the missing files. For `InvalidCatalogInput`, verify the requested revision and
-snapshot hashes against the independently trusted manifest. Then rerun the
-check. A malformed revision reports the required 40-character format.
+the missing files. For `InvalidCatalogInput`, read its `Message` for the input
+to verify against the independently trusted manifest. Then rerun the check.
+A malformed revision reports the required 40-character format.
 
 ## Plan
 

@@ -123,8 +123,15 @@ def check(directory, command):
     rejected(run("mcp", revision="f" * 40, data=handshake))
     export.write_bytes(export.read_bytes() + b" ")
     rejected(run("get", *exact))
-    rejected(run("mcp", data=handshake))
-    rejected(run("check"))
+    mcp_error = run("mcp", data=handshake)
+    check_error = run("check")
+    rejected(mcp_error)
+    rejected(check_error)
+    assert mcp_error.stderr == check_error.stderr
+    diagnostic = json.loads(check_error.stderr)
+    assert diagnostic["Reason"] == "InvalidCatalogInput"
+    assert diagnostic["Message"] == ("The public scope export digest does not match the trusted manifest. "
+                                     "Restore the pinned export or correct --public-scope-export.")
 
     # Even a matching hash cannot admit fields from a private report.
     for invalid in (dict(row, TenantFingerprint="synthetic-private"),

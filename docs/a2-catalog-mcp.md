@@ -103,9 +103,11 @@ Check that the argument after `--snapshot` is the absolute path to the
 directory containing all three files. If you supplied `--trusted-manifest`,
 check that path too. Correct the argument in the client configuration, then
 restart the server and list the tools again. If stderr reports
-`InvalidCatalogInput`, check that the files are valid and from the same
-revision, and that the manifest matches if supplied. Keep stderr separate
-from stdout, which carries the MCP messages.
+`InvalidCatalogInput`, read its `Message`. A revision mismatch identifies
+`--revision`. A digest mismatch identifies the affected catalog file or the
+public scope export. Restore that file from the pinned source or correct the
+input option, then rerun `catalog check`. Keep stderr separate from stdout,
+which carries the MCP messages.
 
 ### Tool reference
 

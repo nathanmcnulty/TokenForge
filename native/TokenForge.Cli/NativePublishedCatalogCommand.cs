@@ -92,9 +92,16 @@ internal static class NativePublishedCatalogCommand
 
         PublishedCatalog? catalog = null;
         IReadOnlyDictionary<Guid, PublishedCatalogResult>? lookups = null;
+        PublishedScopeEvidenceResult? scopeEvidence = null;
         try
         {
-            if (publicScopeExport == null && (detail || batch))
+            if (publicScopeExport != null)
+            {
+                CheckRevision(revision);
+                scopeEvidence = PublishedCatalog.LookupScopeEvidence(snapshot, revision, trustedManifest!,
+                    publicScopeExport, id!.Value, resource!.Value, includeNonVerified);
+            }
+            else if (detail || batch)
             {
                 CheckRevision(revision);
                 if (detail)
@@ -103,7 +110,7 @@ internal static class NativePublishedCatalogCommand
             }
             else
             {
-                catalog = Load(snapshot, revision, trustedManifest, publicScopeExport);
+                catalog = Load(snapshot, revision, trustedManifest, null);
             }
         }
         catch (Exception error) when (publicScopeExport != null && IsInvalidCatalogInput(error))
@@ -137,8 +144,8 @@ internal static class NativePublishedCatalogCommand
             return 0;
         }
 
-        object result = publicScopeExport != null
-            ? catalog!.GetScopeEvidence(id!.Value, resource!.Value, includeNonVerified)
+        object result = scopeEvidence != null
+            ? scopeEvidence
             : detail ? lookups![id!.Value]
             : catalog!.Search(new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified));
         Console.WriteLine(JsonSerializer.Serialize(result));

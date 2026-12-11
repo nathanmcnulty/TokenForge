@@ -179,8 +179,8 @@ def check_protocol(executable, snapshot, revision):
     def command(operation):
         return [*executable, "catalog", operation, "--snapshot", str(snapshot), "--revision", revision]
 
-    def exchange(label, messages):
-        server = command("mcp") + ["--authorized-client-id", client_id]
+    def exchange(label, messages, *options):
+        server = command("mcp") + ["--authorized-client-id", client_id, *options]
         stdin = "\n".join(message if isinstance(message, str) else json.dumps(message)
                           for message in messages) + "\n"
         process = run_bounded(label, server, input=stdin, capture_output=True, text=True,
@@ -281,15 +281,38 @@ def check_protocol(executable, snapshot, revision):
     compact_result = modern[1]["result"]
     assert json.loads(compact_result["content"][0]["text"]) == compact_result["structuredContent"]
 
-    legacy = exchange("MCP legacy protocol batch", [
+    legacy_requests = [
         request("initialize", 1, params={"protocolVersion": "2025-03-26"}),
         initialized,
         request("tools/call", 2, params=lookup),
         request("tools/call", 3, params=compact),
-    ])
+    ]
+    legacy = exchange("MCP legacy protocol batch", legacy_requests)
     assert legacy[0]["result"]["protocolVersion"] == "2025-03-26"
     assert legacy[1]["result"] == {"content": detail["content"]}
     assert legacy[2]["result"] == {"content": compact_result["content"]}
+    assert exchange("MCP legacy structured-only fallback", legacy_requests, "--structured-catalog-results") == legacy
+
+    for version in ("2025-06-18", "2025-11-25"):
+        query = [
+            request("initialize", 1, params={"protocolVersion": version}),
+            initialized,
+            request("tools/list", 2),
+            request("tools/call", 3, params=lookup),
+            request("tools/call", 4, params=compact),
+            request("tools/call", 5, params=dict(compact, arguments={})),
+            request("tools/call", 6, params=dict(lookup, arguments={})),
+            request("tools/call", 7, params={"name": "plan_token_request", "arguments": {
+                "resourceId": a1["RESOURCE"], "scopes": ["Sample.Read"],
+            }}),
+        ]
+        default = exchange("MCP default catalog results", query)
+        lean = exchange("MCP structured-only catalog results", query, "--structured-catalog-results")
+        assert lean[:2] == default[:2] and lean[5:] == default[5:]
+        for original, streamlined in zip(default[2:5], lean[2:5]):
+            data = original["result"]["structuredContent"]
+            assert json.loads(original["result"]["content"][0]["text"]) == data
+            assert streamlined["result"] == {"content": [], "structuredContent": data}
     print("Synthetic MCP: error codes, ID correlation, notification silence, recovery, and legacy payloads passed")
 
 

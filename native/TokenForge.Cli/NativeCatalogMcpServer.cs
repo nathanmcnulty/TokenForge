@@ -253,33 +253,34 @@ internal static class NativeCatalogMcpServer
         if (args.Projection is not ("full" or "compact"))
             throw new InvalidOperationException("projection must be full or compact.");
 
-        var result = catalog.Search(new PublishedCatalogQuery(
+        var query = new PublishedCatalogQuery(
             args.AppId == null ? null : ParseId(args.AppId, "appId"),
             args.Name,
             args.ResourceId == null ? null : ParseId(args.ResourceId, "resourceId"),
             args.Scopes,
             args.TenancyEvidence == null ? null : NativePublishedCatalogCommand.ParseTenancy(args.TenancyEvidence),
-            args.IncludeNonVerified), args.Offset, args.PageSize);
-        int? nextOffset = args.Offset < result.Count - result.Applications.Count
-            ? args.Offset + result.Applications.Count : null;
-        return new
+            args.IncludeNonVerified);
+        if (args.Projection == "compact")
         {
-            result.SchemaVersion, result.CatalogRevision, result.Count,
-            Offset = args.Offset, PageSize = args.PageSize, NextOffset = nextOffset,
-            Applications = args.Projection == "compact"
-                ? CompactApplications(result.Applications) : (object)result.Applications
-        };
-    }
+            var compact = catalog.SearchCompact(query, args.Offset, args.PageSize);
+            return Page(compact.SchemaVersion, compact.CatalogRevision, compact.Count, compact.Applications);
+        }
 
-    private static object CompactApplications(IReadOnlyList<PublishedCatalogMatch> applications) =>
-        applications.Select(row => new
+        var full = catalog.Search(query, args.Offset, args.PageSize);
+        return Page(full.SchemaVersion, full.CatalogRevision, full.Count, full.Applications);
+
+        object Page<T>(int schemaVersion, string revision, int count, IReadOnlyList<T> applications)
         {
-            row.AppId, row.Partition, row.VerificationEvidence, row.Disposition, row.Reason, row.UnknownFields,
-            MatchedNames = row.MatchingEvidence.SelectMany(record => record.Claims)
-                .Select(claim => claim.Claim.TryGetValue("Name", out var name) && name.ValueKind == JsonValueKind.String
-                    ? name.GetString() : null)
-                .OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
-        }).ToArray();
+            int? nextOffset = args.Offset < count - applications.Count
+                ? args.Offset + applications.Count : null;
+            return new
+            {
+                SchemaVersion = schemaVersion, CatalogRevision = revision, Count = count,
+                Offset = args.Offset, PageSize = args.PageSize, NextOffset = nextOffset,
+                Applications = applications
+            };
+        }
+    }
 
     private static PublishedScopeEvidenceResult GetScopeEvidence(PublishedCatalog catalog, ScopeEvidenceArguments args) =>
         catalog.GetScopeEvidence(ParseId(args.AppId, "appId"), ParseId(args.ResourceId, "resourceId"), args.IncludeNonVerified);

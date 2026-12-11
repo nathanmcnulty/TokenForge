@@ -85,9 +85,20 @@ def check_discovery(client, fixture):
     MCP["check_expected"](full, permission, fixture["revision"])
     check_compact(client, full, filters, [["Synthetic App"]])
     for mismatch in ({"tenancyEvidence": "owner-not-outside-target-tenant"},
-                     {"resourceId": MCP["CATALOG"]["OTHER"]}):
+                     {"resourceId": MCP["CATALOG"]["OTHER"]},
+                     {"scopes": ["read", "Write"]},
+                     {"name": "Alternate Name"},
+                     {"appId": fixture["searches"][3]["ids"][0], "tenancyEvidence": "owner-not-outside-target-tenant"}):
         empty = client.result("search_applications", {**filters, **mismatch, "projection": "compact"})
         assert empty["Count"] == 0 and empty["Applications"] == []
+
+    for case, names in zip(fixture["details"], [
+        [["Alternate Name", "Synthetic App"]], [], [[]], [],
+    ], strict=True):
+        exact = case["arguments"]
+        full = client.result("search_applications", exact)
+        assert [row["AppId"] for row in full["Applications"]] == case["ids"]
+        check_compact(client, full, exact, names)
 
 
 def check_projection(directory):
@@ -131,6 +142,13 @@ def check_projection(directory):
             # The same marker fails when requested in the page.
             assert "error" in client.call("search_applications", dict(filters, offset=0, pageSize=1))
             assert "error" in client.call("search_applications", dict(filters, offset=count - 1, pageSize=1))
+
+            # Compact projection needs only match fields, even for a row within the page.
+            compact = client.result("search_applications", dict(filters, projection="compact", pageSize=1))
+            assert compact["Count"] == count and compact["NextOffset"] == 1
+            first, = compact["Applications"]
+            assert first["AppId"] == ids[0] and first["MatchedNames"] == ["Sample"]
+            assert "MatchingEvidence" not in first
     print("Projection bounds passed for two-row pages and empty pages; off-page matches counted")
 
 

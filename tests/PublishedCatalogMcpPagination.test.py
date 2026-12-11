@@ -112,7 +112,7 @@ def check_projection(directory):
             "LastSeenAt": "2026-01-01T00:00:00Z" if app_id in projected else 0,
             "Attributes": {"SourceClaims": [{
                 "Name": "Unrelated" if app_id in (ids[1], ids[4]) else "Sample",
-                "Grants": [{"ResourceId": resource, "Scopes": ["Read"]}],
+                "Grants": [{"ResourceId": f" {resource.upper()} ", "Scopes": ["Read", "Prøfile.Read"]}],
             }]},
         }}}
         for app_id in reversed(ids)
@@ -120,15 +120,17 @@ def check_projection(directory):
     evidence = {app_id: {"EvidenceSource": "fixture", "ObservedAtUtc": "2026-01-01"}
                 for app_id in ids}
     for (file, (kind, version)), rows in zip(MCP["FILES"].items(), (applications, {}, evidence)):
-        (directory / file).write_text(json.dumps({
+        payload = json.dumps({
             "Format": kind, "SchemaVersion": version, "Applications": rows,
-        }), encoding="utf-8")
+        }).replace('"Read"', r'"R\u0065ad"')
+        (directory / file).write_text(payload, encoding="utf-8")
 
     with catalog(directory) as (_, client):
         for filters, offset, count in (
             ({}, 2, 7),
             ({"name": "sample"}, 1, 5),
             ({"name": "sample", "resourceId": resource, "scopes": ["Read"]}, 1, 5),
+            ({"name": "sample", "resourceId": resource, "scopes": ["Read", "Prøfile.Read"]}, 1, 5),
         ):
             page = client.result("search_applications", dict(filters, offset=offset, pageSize=2))
             assert page["Count"] == count and page["NextOffset"] == offset + 2, page

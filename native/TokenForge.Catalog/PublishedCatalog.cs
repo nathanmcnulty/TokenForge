@@ -16,6 +16,13 @@ public sealed record PublishedCatalogMatch(Guid AppId, string Partition,
     JsonElement? VerificationEvidence, string? Disposition, string? Reason,
     IReadOnlyList<PublishedCatalogMetadata> MatchingEvidence, IReadOnlyList<string> UnknownFields);
 
+public sealed record PublishedCatalogCompactResult(int SchemaVersion, string CatalogRevision,
+    int Count, IReadOnlyList<PublishedCatalogCompactMatch> Applications);
+
+public sealed record PublishedCatalogCompactMatch(Guid AppId, string Partition,
+    JsonElement? VerificationEvidence, string? Disposition, string? Reason,
+    IReadOnlyList<string> UnknownFields, IReadOnlyList<string> MatchedNames);
+
 public sealed record PublishedCatalogMetadata(string Record, string? ObservedAtUtc,
     JsonElement? MetadataConflicts, IReadOnlyList<PublishedCatalogClaim> Claims);
 
@@ -198,6 +205,20 @@ public sealed partial class PublishedCatalog
     /// <summary>Returns the requested slice in AppId order and the total number of matches.</summary>
     public PublishedCatalogResult Search(PublishedCatalogQuery query, int offset, int pageSize)
     {
+        var (count, matches) = SearchPage(query, offset, pageSize, ProjectFull);
+        return new PublishedCatalogResult(1, Revision, count, matches);
+    }
+
+    public PublishedCatalogCompactResult SearchCompact(PublishedCatalogQuery query, int offset, int pageSize)
+    {
+        var (count, matches) = SearchPage(query, offset, pageSize, ProjectCompact);
+        return new PublishedCatalogCompactResult(1, Revision, count, matches);
+    }
+
+    private (int Count, List<T> Matches) SearchPage<T>(PublishedCatalogQuery query, int offset, int pageSize,
+        Func<Entry, PublishedCatalogQuery, IReadOnlyList<string>, bool, bool, CatalogTenancyEvidence, T?> project)
+        where T : class
+    {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pageSize);
 
@@ -205,7 +226,7 @@ public sealed partial class PublishedCatalog
         bool grantFilter = query.ResourceId.HasValue || scopes.Count > 0;
         bool metadataFilter = query.Name != null || grantFilter;
         int count = 0;
-        var matches = new List<PublishedCatalogMatch>();
+        var matches = new List<T>();
         IEnumerable<Entry> candidates = entries.Values;
         if (query.AppId is Guid id)
             candidates = entries.TryGetValue(id.ToString("D"), out var entry) ? new[] { entry } : Array.Empty<Entry>();
@@ -235,38 +256,75 @@ public sealed partial class PublishedCatalog
                 continue;
             }
 
-            var metadata = new List<PublishedCatalogMetadata>();
-            foreach (var record in candidate.Records.EnumerateObject().OrderBy(row => row.Name, StringComparer.Ordinal))
+            var match = project(candidate, query, scopes, grantFilter, metadataFilter, tenancy);
+            if (match != null)
             {
-                var attributes = record.Value.GetProperty("Attributes");
-                var claims = new List<PublishedCatalogClaim>();
-                foreach (var claim in MatchingClaims(attributes, query.Name))
-                {
-                    var grants = MatchingGrants(claim, query.ResourceId, scopes).ToArray();
-                    if (grantFilter && grants.Length == 0)
-                        continue;
-                    var fields = claim.EnumerateObject().Where(field => field.Name != "Grants")
-                        .ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal);
-                    claims.Add(new PublishedCatalogClaim(Text(claim, "SourceName"), fields, grants));
-                }
-                if (claims.Count > 0 || !metadataFilter)
-                    metadata.Add(new PublishedCatalogMetadata(record.Name, Text(record.Value, "LastSeenAt"),
-                        Field(attributes, "MetadataConflicts"), claims));
+                count++;
+                matches.Add(match);
             }
-
-            if (metadataFilter && metadata.Count == 0)
-                continue;
-
-            count++;
-            // The published schema has no configured sign-in audience field.
-            var unknown = new List<string> { "SignInAudience" };
-            if (tenancy == CatalogTenancyEvidence.Unknown)
-                unknown.Add("OwnerOutsideTargetTenant");
-            matches.Add(new PublishedCatalogMatch(candidate.Id, candidate.Verified ? "Verified" : "NonVerified",
-                candidate.Evidence, candidate.Disposition, candidate.Reason, metadata, unknown));
         }
-        return new PublishedCatalogResult(1, Revision, count, matches);
+        return (count, matches);
     }
+
+    private static PublishedCatalogMatch? ProjectFull(Entry candidate, PublishedCatalogQuery query,
+        IReadOnlyList<string> scopes, bool grantFilter, bool metadataFilter, CatalogTenancyEvidence tenancy)
+    {
+        var metadata = new List<PublishedCatalogMetadata>();
+        foreach (var record in candidate.Records.EnumerateObject().OrderBy(row => row.Name, StringComparer.Ordinal))
+        {
+            var attributes = record.Value.GetProperty("Attributes");
+            var claims = new List<PublishedCatalogClaim>();
+            foreach (var claim in MatchingClaims(attributes, query.Name))
+            {
+                var grants = MatchingGrants(claim, query.ResourceId, scopes).ToArray();
+                if (grantFilter && grants.Length == 0)
+                    continue;
+                var fields = claim.EnumerateObject().Where(field => field.Name != "Grants")
+                    .ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal);
+                claims.Add(new PublishedCatalogClaim(Text(claim, "SourceName"), fields, grants));
+            }
+            if (claims.Count > 0 || !metadataFilter)
+                metadata.Add(new PublishedCatalogMetadata(record.Name, Text(record.Value, "LastSeenAt"),
+                    Field(attributes, "MetadataConflicts"), claims));
+        }
+
+        if (metadataFilter && metadata.Count == 0)
+            return null;
+
+        return new PublishedCatalogMatch(candidate.Id, Partition(candidate), candidate.Evidence,
+            candidate.Disposition, candidate.Reason, metadata, UnknownFields(tenancy));
+    }
+
+    private static PublishedCatalogCompactMatch? ProjectCompact(Entry candidate, PublishedCatalogQuery query,
+        IReadOnlyList<string> scopes, bool grantFilter, bool metadataFilter, CatalogTenancyEvidence tenancy)
+    {
+        var names = new SortedSet<string>(StringComparer.Ordinal);
+        bool matchedClaim = false;
+        foreach (var record in candidate.Records.EnumerateObject())
+        {
+            foreach (var claim in MatchingClaims(record.Value.GetProperty("Attributes"), query.Name))
+            {
+                if (grantFilter && !MatchingGrants(claim, query.ResourceId, scopes).Any())
+                    continue;
+                matchedClaim = true;
+                if (Field(claim, "Name") is { ValueKind: JsonValueKind.String } name)
+                    names.Add(name.GetString()!);
+            }
+        }
+
+        if (metadataFilter && !matchedClaim)
+            return null;
+
+        return new PublishedCatalogCompactMatch(candidate.Id, Partition(candidate), candidate.Evidence,
+            candidate.Disposition, candidate.Reason, UnknownFields(tenancy), names.ToArray());
+    }
+
+    private static string Partition(Entry entry) => entry.Verified ? "Verified" : "NonVerified";
+
+    private static IReadOnlyList<string> UnknownFields(CatalogTenancyEvidence tenancy) =>
+        // The published schema has no configured sign-in audience field.
+        tenancy == CatalogTenancyEvidence.Unknown
+            ? ["SignInAudience", "OwnerOutsideTargetTenant"] : ["SignInAudience"];
 
     private static IEnumerable<JsonElement> MatchingClaims(JsonElement attributes, string? name) =>
         ArrayField(attributes, "SourceClaims").Where(claim =>

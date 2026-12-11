@@ -28,7 +28,8 @@ digests, artifact build label and source revision, invocation, settings,
 host platform, raw samples and medians. CLI startup includes stdout drain
 and process exit. MCP initialization covers spawn through the initialize
 response. Warm timings cover request write through receipt of the complete
-response line. Response bytes count raw CLI stdout or the complete MCP
+response line. Both timings stop before Python decodes JSON. Response bytes
+count raw CLI stdout or the complete MCP
 JSON-RPC line, including the newline and any duplicated text content.
 Linux `VmHWM` gives the MCP process's peak resident memory through the
 measured session when available. CLI peak RSS is unavailable in this

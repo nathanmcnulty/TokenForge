@@ -42,10 +42,6 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def sample(start, raw):
-    return {"elapsed_ns": time.perf_counter_ns() - start, "response_bytes": len(raw)}
-
-
 def match_ids(result, count, label):
     require(result["SchemaVersion"] == 1 and result["CatalogRevision"] == REVISION,
             f"{label}: unexpected result schema or catalog revision")
@@ -72,31 +68,50 @@ class McpClient:
             message["id"] = self.request_id
         payload = (json.dumps(message) + "\n").encode("utf-8")
         start = time.perf_counter_ns() if start is None else start
-        deadline = start / 1e9 + self.timeout
+        deadline = start + self.timeout * 10**9
 
         # Each fixed benchmark request fits in one atomic Linux pipe write.
         pipe = self.process.stdin.fileno()
         require(len(payload) <= os.fpathconf(pipe, "PC_PIPE_BUF"), "MCP request exceeds PIPE_BUF")
-        if not select.select([], [pipe], [], max(0, deadline - time.perf_counter()))[1]:
+        remaining = deadline - time.perf_counter_ns()
+        if remaining <= 0 or not select.select([], [pipe], [], remaining / 1e9)[1]:
             raise TimeoutError(f"MCP {method}: write timed out")
         self.process.stdin.write(payload)
         if notification:
             return None
 
-        while (end := self.pending.find(b"\n")) < 0:
-            pipe = self.process.stdout.fileno()
-            if not select.select([pipe], [], [], max(0, deadline - time.perf_counter()))[0]:
+        pipe = self.process.stdout.fileno()
+        buffer = self.pending
+        chunk = b""
+        end = buffer.find(b"\n")
+        while end < 0:
+            remaining = deadline - time.perf_counter_ns()
+            if remaining <= 0 or not select.select([pipe], [], [], remaining / 1e9)[0]:
                 raise TimeoutError(f"MCP {method}: response timed out")
             chunk = os.read(pipe, 65536)
             require(chunk, f"MCP {method}: server closed stdout")
-            self.pending.extend(chunk)
-            require(len(self.pending) <= MAX_FRAME, f"MCP {method}: response exceeds byte limit")
-            if time.perf_counter() > deadline:
-                raise TimeoutError(f"MCP {method}: response timed out")
+            end = chunk.find(b"\n")
+            if end < 0:
+                require(len(buffer) + len(chunk) < MAX_FRAME, f"MCP {method}: response exceeds byte limit")
+                buffer.extend(chunk)
 
-        raw = bytes(self.pending[:end + 1])
-        measurement = sample(start, raw)
-        del self.pending[:end + 1]
+        finished = time.perf_counter_ns()
+        if finished > deadline:
+            raise TimeoutError(f"MCP {method}: response timed out")
+        size = len(buffer) + end + 1 if chunk else end + 1
+        require(size <= MAX_FRAME, f"MCP {method}: response exceeds byte limit")
+        measurement = {"elapsed_ns": finished - start, "response_bytes": size}
+        if chunk:
+            if buffer:
+                buffer.extend(chunk)
+            else:
+                buffer = chunk
+        if size == len(buffer):
+            raw = buffer
+            self.pending = bytearray()
+        else:
+            raw = buffer[:size]
+            self.pending = bytearray(memoryview(buffer)[size:])
         response = json.loads(raw)
         require(response.get("jsonrpc") == "2.0" and response.get("id") == self.request_id,
                 f"MCP {method}: unexpected response envelope")
@@ -124,7 +139,9 @@ def cli_call(command, timeout, env, cwd):
     start = time.perf_counter_ns()
     result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             timeout=timeout, env=env, cwd=cwd, check=True)
-    return json.loads(result.stdout), sample(start, result.stdout)
+    finished = time.perf_counter_ns()
+    measurement = {"elapsed_ns": finished - start, "response_bytes": len(result.stdout)}
+    return json.loads(result.stdout), measurement
 
 
 def mcp_queries(client, references, compact):

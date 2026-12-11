@@ -76,6 +76,18 @@ function Find-TokenForgeApplicationEvidence {
     Includes the NonVerified partition alongside the Verified partition in
     snapshot search or lookup.
 
+    .PARAMETER Projection
+    Use Compact for candidate IDs, matched names, and verification evidence.
+    Full preserves the matching claims and grants.
+
+    .PARAMETER PageSize
+    Return 1 to 100 applications per snapshot search. Count is the total number
+    of matches. Pass NextOffset to continue with the same filters and projection.
+
+    .PARAMETER Offset
+    Start at a zero-based offset in the ordered matches. An offset by itself
+    uses a page size of 25.
+
     .EXAMPLE
     $catalog = @{
         SnapshotPath = './Published snapshot'
@@ -129,7 +141,10 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(ParameterSetName='PublishedSearch')]
         [ValidateSet('owner-outside-target-tenant','owner-not-outside-target-tenant','unknown')][string]$TenancyEvidence,
         [Parameter(ParameterSetName='PublishedSearch')]
-        [Parameter(ParameterSetName='PublishedLookup')][switch]$IncludeNonVerified
+        [Parameter(ParameterSetName='PublishedLookup')][switch]$IncludeNonVerified,
+        [Parameter(ParameterSetName='PublishedSearch')][ValidateSet('Full','Compact')][string]$Projection = 'Full',
+        [Parameter(ParameterSetName='PublishedSearch')][ValidateRange(1,100)][int]$PageSize,
+        [Parameter(ParameterSetName='PublishedSearch')][ValidateRange(0,2147483647)][int]$Offset
     )
 
     if ($PSCmdlet.ParameterSetName -ne 'Ledger') {
@@ -146,7 +161,13 @@ function Find-TokenForgeApplicationEvidence {
         if ($TenancyEvidence) { $arguments += @('--tenancy-evidence', $TenancyEvidence.ToLowerInvariant()) }
         foreach ($item in $Scope) { $arguments += @('--scope', $item) }
         if ($IncludeNonVerified) { $arguments += '--include-non-verified' }
-        return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments -CatalogRevision $CatalogRevision
+        if ($Projection -eq 'Compact') { $arguments += @('--projection', 'compact') }
+        if ($PSBoundParameters.ContainsKey('PageSize')) { $arguments += @('--page-size', $PageSize.ToString([Globalization.CultureInfo]::InvariantCulture)) }
+        if ($PSBoundParameters.ContainsKey('Offset')) {
+            $arguments += @('--offset', $Offset.ToString([Globalization.CultureInfo]::InvariantCulture))
+            if (!$PageSize) { $PageSize = 25 }
+        }
+        return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset
     }
     if ($Scope -cmatch '[:/]') {
         throw 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'

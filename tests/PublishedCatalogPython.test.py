@@ -51,6 +51,15 @@ def smoke(executable):
             result = query(**options)
             contract["check_contract_result"](result, case, data["revision"])
 
+    first = catalog.search(page_size=2, projection="compact", include_non_verified=True)
+    second = catalog.search(page_size=2, offset=first["NextOffset"], projection="compact", include_non_verified=True)
+    expected = data["searches"][1]["ids"]
+    assert first["Count"] == second["Count"] == len(expected)
+    assert first["NextOffset"] == 2 and second["NextOffset"] is None
+    rows = first["Applications"] + second["Applications"]
+    assert [row["AppId"] for row in rows] == expected and all("MatchedNames" in row for row in rows)
+    assert all("MatchingEvidence" not in row for row in rows)
+
     missing = PublishedCatalog("Missing snapshot", data["revision"], executable=executable)
     error = expect_error(subprocess.CalledProcessError, missing.search, "non-zero exit status")
     assert error.returncode > 0

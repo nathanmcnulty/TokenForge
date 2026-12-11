@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ CONTRACT = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.t
 SMOKE = r"""
 param(
     $Manifest, $Executable, $Snapshot = './Published snapshot',
-    $ContractPath = './contract.json', $TrustedManifest, $ExpectRefusal
+    $ContractPath = './contract.json', $TrustedManifest, $ExpectRefusal, $BadPageExecutable
 )
 Import-Module -Name $Manifest -ErrorAction Stop
 $contract = Get-Content -LiteralPath $ContractPath -Raw | ConvertFrom-Json -AsHashtable
@@ -58,6 +59,26 @@ foreach ($kind in 'searches', 'details') {
 }
 
 $validLookup = $catalog + @{Lookup=$true; AppId=$contract.details[0].arguments.appId}
+if ($BadPageExecutable) {
+    $page = Find-TokenForgeApplicationEvidence @catalog -IncludeNonVerified -Projection Compact -PageSize 2
+    $next = Find-TokenForgeApplicationEvidence @catalog -IncludeNonVerified -Projection Compact -PageSize 2 -Offset $page.NextOffset
+    if ($page.Count -ne 4 -or $page.NextOffset -ne 2 -or $next.Count -ne 4 -or $null -ne $next.NextOffset) {
+        throw 'Unexpected page boundaries.'
+    }
+    $rows = @($page.Applications) + @($next.Applications)
+    if (($rows.AppId -join ',') -cne ($contract.searches[1].ids -join ',') -or
+        @($rows | Where-Object { !$_.Contains('MatchedNames') -or $_.Contains('MatchingEvidence') }).Count) {
+        throw 'Unexpected compact candidate rows.'
+    }
+    $past = Find-TokenForgeApplicationEvidence @catalog -Offset 2147483647
+    if ($past.Count -ne 3 -or $past.Applications.Length -ne 0 -or $past.PageSize -ne 25 -or $null -ne $past.NextOffset) {
+        throw 'Unexpected empty page.'
+    }
+    Assert-TerminatingError ($validLookup + @{PageSize=2})
+    $badPage = $catalog.Clone()
+    $badPage.NativeExecutablePath = $BadPageExecutable
+    Assert-TerminatingError ($badPage + @{PageSize=2})
+}
 foreach ($entry in @{
     SnapshotPath='./Missing snapshot'
     NativeExecutablePath='./Missing executable'
@@ -105,8 +126,14 @@ def check(manifest, executable):
         (root / "contract.json").write_text(json.dumps(data), encoding="utf-8")
         script = root / "Check catalog.ps1"
         script.write_text(SMOKE, encoding="utf-8")
+        bad_page = root / "Synthetic page response"
+        invalid = json.dumps({"SchemaVersion": 1, "CatalogRevision": data["revision"], "Count": 3,
+                              "Offset": 0, "PageSize": 2, "NextOffset": 1, "Applications": [{}, {}]})
+        bad_page.write_text(f"#!/bin/sh\nprintf '%s' {shlex.quote(invalid)}\n", encoding="utf-8")
+        bad_page.chmod(0o700)
         process = subprocess.run(
-            ["pwsh", "-NoProfile", "-NonInteractive", "-File", script, manifest, executable],
+            ["pwsh", "-NoProfile", "-NonInteractive", "-File", script, manifest, executable,
+             "-BadPageExecutable", bad_page],
             cwd=root, capture_output=True, text=True, timeout=120, check=False,
         )
         assert process.returncode == 0, process.stderr

@@ -36,6 +36,16 @@ public sealed partial class PublishedCatalog
         return LoadVerified(snapshotDirectory, revision, trustedManifestPath, publicScopeExportPath);
     }
 
+    /// <summary>Validates the complete pinned snapshot and scope export and returns evidence for one pair.</summary>
+    public static PublishedScopeEvidenceResult LookupScopeEvidence(string snapshotDirectory, string revision,
+        string trustedManifestPath, string publicScopeExportPath, Guid appId, Guid resourceId,
+        bool includeNonVerified = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(publicScopeExportPath);
+        return LoadVerified(snapshotDirectory, revision, trustedManifestPath, publicScopeExportPath,
+            [appId], (appId, resourceId)).GetScopeEvidence(appId, resourceId, includeNonVerified);
+    }
+
     public PublishedScopeEvidenceResult GetScopeEvidence(Guid appId, Guid resourceId, bool includeNonVerified = false)
     {
         if (appId == Guid.Empty || resourceId == Guid.Empty)
@@ -46,7 +56,8 @@ public sealed partial class PublishedCatalog
             evidence.Sha256, evidence.Observations[(appId, resourceId)].ToArray(), LookupDisclaimer);
     }
 
-    private static ScopeEvidence ReadScopeEvidence(string path, JsonElement digest)
+    private static ScopeEvidence ReadScopeEvidence(string path, JsonElement digest,
+        (Guid ClientId, Guid ResourceId)? selectedPair)
     {
         if (digest.ValueKind != JsonValueKind.String ||
             digest.GetString() is not { Length: 64 } hex || !hex.All(Uri.IsHexDigit))
@@ -62,8 +73,11 @@ public sealed partial class PublishedCatalog
             root.GetProperty("SchemaVersion").GetInt32() != 1 || Text(root, "Disclaimer") != ExportDisclaimer)
             throw new InvalidDataException("Invalid public scope export.");
 
-        return new ScopeEvidence(hex.ToLowerInvariant(), root.GetProperty("Observations").EnumerateArray()
-            .Select(ReadScopeObservation).ToLookup(row => (row.ClientId, row.ResourceId)));
+        // Validate each row before restricting the retained observations to the requested pair.
+        var observations = root.GetProperty("Observations").EnumerateArray().Select(ReadScopeObservation);
+        if (selectedPair.HasValue)
+            observations = observations.Where(row => (row.ClientId, row.ResourceId) == selectedPair.Value);
+        return new ScopeEvidence(hex.ToLowerInvariant(), observations.ToLookup(row => (row.ClientId, row.ResourceId)));
     }
 
     private static PublishedScopeObservation ReadScopeObservation(JsonElement row)

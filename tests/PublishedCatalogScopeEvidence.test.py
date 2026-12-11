@@ -33,6 +33,11 @@ def request(method, params=None, id=None):
 
 def check(directory, command):
     CATALOG["fixture"](directory, [(RESOURCE, ["Claim.Read"])])
+    nonverified_file = directory / "applications.non-verified.json"
+    nonverified = json.loads(nonverified_file.read_bytes())
+    application = json.loads((directory / "applications.json").read_bytes())["Applications"][APP]
+    nonverified["Applications"][OTHER] = {"CatalogRecord": {**application, "AppId": OTHER}}
+    write(nonverified_file, nonverified)
     manifest, export = (directory / "trusted.json", directory / "scopes.json")
     public = json.loads(PUBLIC_FIXTURE.read_bytes())
     row = dict(ClientId=APP, ResourceId=RESOURCE, ObservedAt="2026-10-05T08:00:00.0000000+00:00",
@@ -62,6 +67,10 @@ def check(directory, command):
     assert [item["ObservedAt"] for item in observations] == ["2026-10-05T08:00:00+00:00", "2026-10-06T08:00:00+00:00"]
     only_observed = json.loads(run("get", "--id", OTHER, "--resource", RESOURCE).stdout)
     assert only_observed["PublishedClaims"]["Count"] == 0 and len(only_observed["AnonymousObservations"]) == 1
+    nonverified_match = json.loads(run("get", "--id", OTHER, "--resource", RESOURCE, "--include-non-verified").stdout)
+    other_claim, = nonverified_match["PublishedClaims"]["Applications"]
+    assert other_claim["AppId"] == OTHER and other_claim["Partition"] == "NonVerified"
+    assert nonverified_match["AnonymousObservations"] == only_observed["AnonymousObservations"]
     missing = json.loads(run("get", "--id", OTHER, "--resource", OTHER).stdout)
     assert missing["PublishedClaims"]["Count"] == 0 and missing["AnonymousObservations"] == []
 
@@ -111,7 +120,8 @@ def check(directory, command):
 
     # Even a matching hash cannot admit fields from a private report.
     for invalid in (dict(row, TenantFingerprint="synthetic-private"),
-                    dict(row, SignatureValidated=True), dict(row, ObservedAt="2026-10-05T08:00:00")):
+                    dict(row, SignatureValidated=True),
+                    dict(row, ClientId=OTHER, ObservedAt="2026-10-05T08:00:00")):
         write(export, dict(public, Observations=[row, invalid]))
         write(manifest, dict(receipt, PublicScopeExportSha256=digest(export)))
         rejected(run("get", *exact))
@@ -122,6 +132,14 @@ def check(directory, command):
     write(manifest, dict(receipt, PublicScopeExportSha256=digest(export)))
     empty_export = json.loads(run("get", *exact).stdout)
     assert empty_export["PublishedClaims"] == result["PublishedClaims"] and empty_export["AnonymousObservations"] == []
+
+    # The exact lookup still validates an unrelated application before returning results.
+    nonverified["Applications"][OTHER]["CatalogRecord"]["Records"] = None
+    write(nonverified_file, nonverified)
+    receipt["Files"][nonverified_file.name] = digest(nonverified_file)
+    write(manifest, dict(receipt, PublicScopeExportSha256=digest(export)))
+    rejected(run("get", *exact))
+    rejected(run("mcp", data=handshake))
 
 
 if __name__ == "__main__":

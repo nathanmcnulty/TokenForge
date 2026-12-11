@@ -4,11 +4,14 @@ using TokenForge.Core;
 internal static class NativePublishedCatalogCommand
 {
     internal const int MaxBatchIds = 100;
+    internal const int DefaultPageSize = 25;
+    internal const int MaxPageSize = 100;
     // The batch object, Results array and item object add three levels to catalog get.
     private static readonly JsonSerializerOptions BatchJsonOptions = new() { MaxDepth = 64 + 3 };
 
     public static int Run(string[] args)
     {
+        bool search = args[1] == "search";
         bool detail = args[1] == "get";
         bool batch = args[1] == "get-many";
         bool check = args[1] == "check";
@@ -19,6 +22,8 @@ internal static class NativePublishedCatalogCommand
         CatalogTenancyEvidence? tenancy = null;
         bool includeNonVerified = false;
         bool structuredCatalogResults = false, batchCatalogLookups = false;
+        string projection = "full";
+        int? pageSize = null, offset = null;
         var ids = new List<Guid>();
         var scopes = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -67,6 +72,21 @@ internal static class NativePublishedCatalogCommand
                     ids.Add(ParseGuid(ReadValue(ref i)));
                     break;
                 case "--id": id = ParseGuid(ReadValue(ref i)); break;
+                case "--page-size" when search:
+                    if (!int.TryParse(ReadValue(ref i), out int size) || size is < 1 or > MaxPageSize)
+                        throw new NativeCatalogArgumentException($"--page-size requires an integer from 1 to {MaxPageSize}.");
+                    pageSize = size;
+                    break;
+                case "--offset" when search:
+                    if (!int.TryParse(ReadValue(ref i), out int start) || start < 0)
+                        throw new NativeCatalogArgumentException("--offset requires a non-negative 32-bit integer.");
+                    offset = start;
+                    break;
+                case "--projection" when search:
+                    projection = ReadValue(ref i);
+                    if (projection is not ("full" or "compact"))
+                        throw new NativeCatalogArgumentException("--projection must be full or compact.");
+                    break;
                 case "--name" when !detail && !batch: name = ReadValue(ref i); break;
                 case "--resource" when !batch: resource = ParseGuid(ReadValue(ref i)); break;
                 case "--scope" when !detail && !batch: scopes.Add(ReadValue(ref i)); break;
@@ -93,6 +113,8 @@ internal static class NativePublishedCatalogCommand
             return RunStartup(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport,
                 structuredCatalogResults, batchCatalogLookups, check);
 
+        if (offset.HasValue)
+            pageSize ??= DefaultPageSize;
         PublishedCatalog? catalog = null;
         IReadOnlyDictionary<Guid, PublishedCatalogResult>? lookups = null;
         PublishedScopeEvidenceResult? scopeEvidence = null;
@@ -150,9 +172,36 @@ internal static class NativePublishedCatalogCommand
         object result = scopeEvidence != null
             ? scopeEvidence
             : detail ? lookups![id!.Value]
-            : catalog!.Search(new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified));
+            : Search(catalog!, new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified),
+                projection, pageSize, offset.GetValueOrDefault());
         Console.WriteLine(JsonSerializer.Serialize(result));
         return 0;
+    }
+
+    internal static object Search(PublishedCatalog catalog, PublishedCatalogQuery query,
+        string projection, int? pageSize, int offset)
+    {
+        int limit = pageSize ?? int.MaxValue;
+        if (projection == "compact")
+        {
+            var compact = catalog.SearchCompact(query, offset, limit);
+            return pageSize.HasValue ? Page(compact.SchemaVersion, compact.CatalogRevision, compact.Count, compact.Applications)
+                : compact;
+        }
+
+        var full = catalog.Search(query, offset, limit);
+        return pageSize.HasValue ? Page(full.SchemaVersion, full.CatalogRevision, full.Count, full.Applications)
+            : full;
+
+        object Page<T>(int schemaVersion, string revision, int count, IReadOnlyList<T> applications)
+        {
+            int? nextOffset = offset < count - applications.Count ? offset + applications.Count : null;
+            return new
+            {
+                SchemaVersion = schemaVersion, CatalogRevision = revision, Count = count,
+                Offset = offset, PageSize = limit, NextOffset = nextOffset, Applications = applications
+            };
+        }
     }
 
     private static int RunStartup(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient,

@@ -177,6 +177,44 @@ def check_projection(directory):
             assert client.result("search_applications", filters) == first
 
 
+def check_cli_pages(command, client):
+    def invoke(*arguments, operation="search"):
+        return subprocess.run([*command(operation), *arguments], capture_output=True, text=True, timeout=15)
+
+    legacy = invoke("--include-non-verified")
+    assert legacy.returncode == 0 and not legacy.stderr
+    unpaged = json.loads(legacy.stdout)
+    assert set(unpaged) == {"SchemaVersion", "CatalogRevision", "Count", "Applications"}
+
+    for projection in ("full", "compact"):
+        pages = []
+        for offset in (0, 2, 4, 2147483647):
+            result = invoke("--projection", projection, "--page-size", "2", "--offset", str(offset),
+                            "--include-non-verified")
+            assert result.returncode == 0 and not result.stderr
+            page = json.loads(result.stdout)
+            assert page == client.result("search_applications", {
+                "projection": projection, "pageSize": 2, "offset": offset, "includeNonVerified": True,
+            })
+            pages.extend(page["Applications"])
+        whole = json.loads(invoke("--projection", projection, "--include-non-verified").stdout)
+        assert pages == whole["Applications"]
+        assert set(whole) == set(unpaged)
+        if projection == "full":
+            assert whole == unpaged
+
+    offset_only = json.loads(invoke("--offset", "1", "--name", "synthetic app").stdout)
+    assert offset_only == client.result("search_applications", {"offset": 1, "name": "synthetic app"})
+    assert offset_only["PageSize"] == 25
+    for arguments in (("--page-size", "0"), ("--page-size", "101"), ("--offset", "-1"),
+                      ("--offset", "2147483648"), ("--projection", "COMPACT")):
+        rejected = invoke(*arguments)
+        assert rejected.returncode == 1 and not rejected.stdout and rejected.stderr
+    nonsearch = invoke("--id", MCP["CATALOG"]["APP"], "--page-size", "2", operation="get")
+    assert nonsearch.returncode == 1 and not nonsearch.stdout and nonsearch.stderr
+    print("CLI pages and compact results match MCP. Legacy shape and argument validation passed.")
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit("Usage: python3 tests/PublishedCatalogMcpPagination.test.py <tokenforge command...>")
@@ -186,6 +224,7 @@ def main():
             for size in (1, 2):
                 MCP["check_queries"](command, client, fixture, page_size=size)
             check_discovery(client, fixture)
+            check_cli_pages(command, client)
     with tempfile.TemporaryDirectory() as directory:
         check_projection(Path(directory))
 

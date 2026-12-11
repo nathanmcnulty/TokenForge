@@ -42,6 +42,14 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def check_parity(parity, label, result):
     if parity is None:
         return
@@ -201,13 +209,18 @@ def mcp_session(command, args, references, env, cwd, parity):
             compact = "compact" in projections
             require(compact or args.allow_missing_compact, "MCP search does not advertise compact projection")
 
-            mcp_queries(client, references, compact)  # One untimed warmup of every supported case.
-            measurements = mcp_queries(client, references, compact, parity)
+            for _ in range(args.warmup_count):
+                mcp_queries(client, references, compact)
+            measurements = [mcp_queries(client, references, compact, parity)
+                            for _ in range(args.warm_samples)]
             rss = peak_rss_kib(process.pid)
             process.stdin.close()
             require(process.wait(timeout=args.timeout) == 0, "MCP server exited unsuccessfully")
-            return {"server_info": initialize["serverInfo"], "compact_supported": compact,
-                    "initialize": startup, "warm": measurements, "peak_rss_kib": rss}
+            report = {"server_info": initialize["serverInfo"], "compact_supported": compact,
+                      "initialize": startup, "warm": measurements[0], "peak_rss_kib": rss}
+            if len(measurements) > 1:
+                report["additional_warm_samples"] = measurements[1:]
+            return report
         finally:
             if process.poll() is None:
                 process.kill()
@@ -215,22 +228,27 @@ def mcp_session(command, args, references, env, cwd, parity):
 
 
 def prepare_artifact(binary, revision, build_label, options, args, env, cwd, parity):
-    artifact_hash = hashlib.sha256()
-    with binary.open("rb") as executable:
-        for chunk in iter(lambda: executable.read(1024 * 1024), b""):
-            artifact_hash.update(chunk)
-    cli = [str(binary), "catalog", "get", *options, "--id", APP]
-    mcp = [str(binary), "catalog", "mcp", *options]
+    artifact = {"path": str(binary), "source_revision": revision,
+                "build_label": build_label, "sha256": file_sha256(binary)}
+    launch = [str(binary)]
+    if binary.suffix == ".dll":
+        launch = [str(args.dotnet), "exec", str(binary)]
+        artifact["app_local_files"] = {
+            path.name: file_sha256(path)
+            for path in sorted(binary.parent.iterdir())
+            if path.is_file() and (path.suffix in (".dll", ".json") or ".so" in path.suffixes)
+        }
+    cli = [*launch, "catalog", "get", *options, "--id", APP]
+    mcp = [*launch, "catalog", "mcp", *options]
     references = {}
     for label, (flags, _, count, digest) in SEARCHES.items():
-        result, _ = cli_call([str(binary), "catalog", "search", *options, *flags], args.timeout, env, cwd)
+        result, _ = cli_call([*launch, "catalog", "search", *options, *flags], args.timeout, env, cwd)
         ids = match_ids(result, count, f"CLI {label}")
         require(sha256("\n".join(ids).encode()) == digest, f"CLI {label}: pinned AppId digest mismatch")
         check_parity(parity, f"cli_search_{label}", result)
         references[label] = ids
     return {
-        "artifact": {"path": str(binary), "source_revision": revision,
-                     "build_label": build_label, "sha256": artifact_hash.hexdigest()},
+        "artifact": artifact,
         "commands": {"cli_get": cli, "mcp": mcp},
         "runs": [],
     }, references
@@ -238,12 +256,17 @@ def prepare_artifact(binary, revision, build_label, options, args, env, cwd, par
 
 def measured_series(runs):
     series = {
-        "cli_get_process_start": [run["cli_get_process_start"] for run in runs],
-        "mcp_initialize_process_start": [run["mcp"]["initialize"] for run in runs],
+        "cli_get_process_start": [[run["cli_get_process_start"]] for run in runs],
+        "mcp_initialize_process_start": [[run["mcp"]["initialize"]] for run in runs],
     }
-    for label in runs[0]["mcp"]["warm"]:
-        series[f"mcp_warm_{label}"] = [run["mcp"]["warm"][label] for run in runs]
+    warm = [[run["mcp"]["warm"], *run["mcp"].get("additional_warm_samples", [])] for run in runs]
+    for label in warm[0][0]:
+        series[f"mcp_warm_{label}"] = [[sample[label] for sample in session] for session in warm]
     return series
+
+
+def session_median_ns(samples):
+    return statistics.median(sample["elapsed_ns"] for sample in samples)
 
 
 def benchmark(args, scratch):
@@ -260,6 +283,12 @@ def benchmark(args, scratch):
 
     env = {"PATH": os.defpath, "HOME": str(scratch), "LC_ALL": "C.UTF-8",
            "DOTNET_BUNDLE_EXTRACT_BASE_DIR": str(scratch / "bundle"), "DOTNET_EnableDiagnostics": "0"}
+    runtime = None
+    if args.dotnet is not None:
+        installed = subprocess.run([str(args.dotnet), "--list-runtimes"], timeout=args.timeout, env=env, cwd=scratch,
+                                   check=True, capture_output=True, text=True)
+        runtime = {"path": str(args.dotnet), "sha256": file_sha256(args.dotnet),
+                   "installed_runtimes": installed.stdout.splitlines()}
     options = ["--snapshot", str(snapshot), "--revision", REVISION]
     parity = {} if args.baseline_binary is not None else None
     candidate = prepare_artifact(args.binary, args.artifact_revision, args.artifact_build,
@@ -279,9 +308,9 @@ def benchmark(args, scratch):
 
     for profile, _ in profiles:
         profile["summary"] = {
-            label: {"median_ms": statistics.median(s["elapsed_ns"] for s in samples) / 1e6,
-                    "response_bytes": sorted({s["response_bytes"] for s in samples})}
-            for label, samples in measured_series(profile["runs"]).items()
+            label: {"median_ms": statistics.median(map(session_median_ns, sessions)) / 1e6,
+                    "response_bytes": sorted({s["response_bytes"] for session in sessions for s in session})}
+            for label, sessions in measured_series(profile["runs"]).items()
         }
     report = {
         "schema_version": 1,
@@ -293,10 +322,14 @@ def benchmark(args, scratch):
                     "searches": {label: {"filters": filters, "count": count, "ordered_ids_sha256": digest}
                                  for label, (_, filters, count, digest) in SEARCHES.items()},
                     "page_size": PAGE_SIZE, "browse_offsets": [0, PAGE_SIZE]},
-        "settings": {"runs": args.runs, "timeout_seconds": args.timeout, "mcp_warmups_per_case": 1,
+        "settings": {"runs": args.runs, "timeout_seconds": args.timeout, "mcp_warmups_per_case": args.warmup_count,
                      "cli_peak_rss_kib": None, "protocol": PROTOCOL},
         **candidate[0],
     }
+    if args.warm_samples != 1:
+        report["settings"]["mcp_samples_per_case"] = args.warm_samples
+    if runtime is not None:
+        report["dotnet_host"] = runtime
     if parity is not None:
         baseline, _ = profiles[0]
         before = measured_series(baseline["runs"])
@@ -305,7 +338,7 @@ def benchmark(args, scratch):
             "baseline": baseline,
             "pair_order": ["baseline-first" if i % 2 == 0 else "candidate-first" for i in range(args.runs)],
             "median_paired_delta_ms": {
-                label: statistics.median(y["elapsed_ns"] - x["elapsed_ns"]
+                label: statistics.median(session_median_ns(y) - session_median_ns(x)
                                          for x, y in zip(before[label], after[label], strict=True)) / 1e6
                 for label in sorted(before.keys() & after.keys())
             },
@@ -320,19 +353,28 @@ def benchmark(args, scratch):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, type=Path, help="trusted self-contained Linux executable")
+    parser.add_argument("--binary", required=True, type=Path, help="trusted Linux executable or managed DLL")
     parser.add_argument("--artifact-revision", required=True, help="full source Git commit from build records")
     parser.add_argument("--artifact-build", required=True, help="build provenance label from build records")
     parser.add_argument("--baseline-binary", type=Path, help="compare with a second trusted Linux executable")
     parser.add_argument("--baseline-artifact-revision", help="full source Git commit of the baseline build")
     parser.add_argument("--baseline-artifact-build", help="build provenance label of the baseline")
+    parser.add_argument("--dotnet", type=Path, help="trusted dotnet host required for managed DLLs")
     parser.add_argument("--runs", type=int, default=5, choices=range(1, 21), metavar="1..20")
     parser.add_argument("--timeout", type=int, default=15, choices=range(1, 61), metavar="1..60")
+    parser.add_argument("--warmup-count", type=int, default=1, choices=range(1, 101), metavar="1..100",
+                        help="unmeasured passes over the MCP cases per session")
+    parser.add_argument("--warm-samples", type=int, default=1, choices=range(1, 201), metavar="1..200",
+                        help="measured passes over the MCP cases per session")
     parser.add_argument("--allow-missing-compact", action="store_true", help="allow a historical MCP server")
     args = parser.parse_args()
     args.started_at = datetime.now(timezone.utc).isoformat()
     if sys.platform != "linux":
         parser.error("this benchmark requires Linux")
+    if args.dotnet is not None:
+        args.dotnet = args.dotnet.resolve()
+        if not args.dotnet.is_file() or not os.access(args.dotnet, os.X_OK):
+            parser.error("--dotnet must be an executable file")
     baseline = (args.baseline_binary, args.baseline_artifact_revision, args.baseline_artifact_build)
     if any(value is not None for value in baseline) and not all(baseline):
         parser.error("paired runs require --baseline-binary, --baseline-artifact-revision and --baseline-artifact-build")
@@ -342,7 +384,12 @@ def main():
             parser.error(f"--{prefix}artifact-revision must be a lowercase 40-character Git commit")
         attr = f"{prefix}binary".replace("-", "_")
         binary = getattr(args, attr).resolve()
-        if not binary.is_file() or not os.access(binary, os.X_OK):
+        if binary.suffix == ".dll":
+            if args.dotnet is None:
+                parser.error(f"--{prefix}binary requires --dotnet for a managed DLL")
+            if not binary.is_file():
+                parser.error(f"--{prefix}binary must name an existing managed DLL")
+        elif not binary.is_file() or not os.access(binary, os.X_OK):
             parser.error(f"--{prefix}binary must be an executable file")
         setattr(args, attr, binary)
 

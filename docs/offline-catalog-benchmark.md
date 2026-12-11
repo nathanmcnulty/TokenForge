@@ -2,7 +2,7 @@
 
 From a TokenForge checkout with the public catalog commit
 `d897aaee88f294969514a137b374a8b9f281eae4` already present locally, run with
-Python 3 and a trusted, self-contained Linux executable. Record the source
+Python 3 and a trusted Linux executable or local framework-dependent build. Record the source
 commit and build label from the artifact's build records.
 
 ```sh
@@ -16,7 +16,7 @@ uses a disposable directory and child environment. It compares CLI search
 counts and ordered AppId digests to the pinned fixture expectations, then
 checks MCP result IDs, counts, page order, continuation and projection
 fields against those CLI references. Each serial run starts one CLI exact
-lookup and one MCP server. The server warms each supported case once,
+lookup and one MCP server. By default, the server warms each supported case once,
 then measures exact lookup, name and resource/scope search, and full and
 compact browse pages at offsets 0 and 25. Compact support is required by
 default. Pass `--allow-missing-compact` for a historical server that does
@@ -58,6 +58,29 @@ Paired mode checks full decoded catalog responses for CLI searches, exact CLI
 lookup, and shared MCP cases. It exits nonzero if the evidence or another result
 field differs. JSON property order and wire length can differ. Each build's
 response byte counts remain available for comparing transport overhead.
+
+## Measure steady-state MCP performance from local builds
+
+Pass the `tokenforge.dll` from each framework-dependent Linux build and use
+`--dotnet` to choose the same local .NET host for both. Keep the build's app
+files together. The report records the host hash, its installed runtime list,
+and hashes for the app's adjacent assemblies, runtime files, and libraries.
+
+```sh
+python3 -I scripts/Measure-TokenForgeOfflineCatalog.py \
+  --dotnet /path/to/sdk/dotnet \
+  --binary /path/to/candidate/tokenforge.dll --artifact-revision "$candidate_commit" \
+  --artifact-build "$candidate_label" \
+  --baseline-binary /path/to/baseline/tokenforge.dll --baseline-artifact-revision "$baseline_commit" \
+  --baseline-artifact-build "$baseline_label" \
+  --warmup-count 8 --warm-samples 25 --runs 6 > steady-state-catalog-benchmark.json
+```
+
+Each MCP process runs the full set of cases on every pass. The report uses the
+median within each process before aggregating across processes or calculating
+paired differences. Additional raw measurements follow the first pass in
+`additional_warm_samples`. CLI startup and MCP initialization each retain one
+measurement per process.
 
 The retained baseline uses the December 1 Linux x64 qualification binary
 from source `ce096c9bce041c70b9b4c12bccc013d899f72f60`, older than benchmark

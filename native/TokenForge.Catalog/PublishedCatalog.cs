@@ -41,6 +41,7 @@ public sealed partial class PublishedCatalog
     private const string VerifiedFile = "applications.json";
     private const string NonVerifiedFile = "applications.non-verified.json";
     private const string EvidenceFile = "applications.verified-evidence.json";
+    private static readonly object PinMismatchHintKey = new();
 
     public string Revision { get; }
     public int VerifiedApplicationCount => orderedVerifiedEntries.Length;
@@ -59,6 +60,17 @@ public sealed partial class PublishedCatalog
 
     public static bool IsValidRevision(string? revision) =>
         revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
+
+    /// <summary>Returns the redacted recovery hint for a trusted catalog pin mismatch, if present.</summary>
+    public static string? GetPinMismatchHint(InvalidDataException error) =>
+        error.Data[PinMismatchHintKey] as string;
+
+    private static InvalidDataException PinMismatch(string hint)
+    {
+        var error = new InvalidDataException(hint);
+        error.Data[PinMismatchHintKey] = hint;
+        return error;
+    }
 
     /// <summary>Loads the three catalog files using a caller-supplied revision label.</summary>
     /// <exception cref="FileNotFoundException">A required snapshot file is missing.</exception>
@@ -102,10 +114,10 @@ public sealed partial class PublishedCatalog
             version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int schema) || schema != (withScopes ? 2 : 1) ||
             !root.TryGetProperty("CatalogRevision", out var manifestRevision) ||
             manifestRevision.ValueKind != JsonValueKind.String ||
-            !string.Equals(manifestRevision.GetString(), revision, StringComparison.OrdinalIgnoreCase) ||
+            !IsValidRevision(manifestRevision.GetString()) ||
             !root.TryGetProperty("Files", out var files) || files.ValueKind != JsonValueKind.Object ||
             files.EnumerateObject().Count() != 3)
-            throw new InvalidDataException("Invalid catalog manifest or revision mismatch.");
+            throw new InvalidDataException("Invalid catalog manifest.");
 
         var hashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (string file in new[] { VerifiedFile, NonVerifiedFile, EvidenceFile })
@@ -115,6 +127,8 @@ public sealed partial class PublishedCatalog
                 throw new InvalidDataException("Invalid catalog manifest file digest.");
             hashes.Add(file, Convert.FromHexString(hex));
         }
+        if (!string.Equals(manifestRevision.GetString(), revision, StringComparison.OrdinalIgnoreCase))
+            throw PinMismatch("--revision does not match the trusted manifest. Use the catalog revision in the independently trusted manifest.");
 
         var catalog = LoadSnapshot(snapshotDirectory, revision, hashes, selectedIds);
         if (publicScopeExportPath != null)
@@ -142,7 +156,7 @@ public sealed partial class PublishedCatalog
     {
         var bytes = ReadBoundedBytes(Path.Combine(directory, file), MaxSnapshotBytes);
         if (hashes != null && !SHA256.HashData(bytes).AsSpan().SequenceEqual(hashes[file]))
-            throw new InvalidDataException("Published catalog file digest does not match the trusted manifest.");
+            throw PinMismatch($"The digest of {file} does not match the trusted manifest. Restore that file from the pinned revision.");
         return ParseBytes(bytes);
     }
 

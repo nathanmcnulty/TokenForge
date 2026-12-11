@@ -65,7 +65,7 @@ public sealed partial class PublishedCatalog
 
         var bytes = ReadBoundedBytes(path, MaxScopeExportBytes);
         if (!SHA256.HashData(bytes).AsSpan().SequenceEqual(Convert.FromHexString(hex)))
-            throw new InvalidDataException("Public scope export digest does not match the trusted manifest.");
+            throw PinMismatch("The public scope export digest does not match the trusted manifest. Restore the pinned export or correct --public-scope-export.");
 
         using var document = ParseBytes(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = document.RootElement;

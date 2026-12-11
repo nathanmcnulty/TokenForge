@@ -17,8 +17,8 @@ def check_startup_errors(snapshot, revision):
         "Files": {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in a1["FILES"]},
     }), encoding="utf-8")
 
-    def run(operation, *options):
-        command = [*sys.argv[1:], "catalog", operation, "--snapshot", str(snapshot), "--revision", revision]
+    def run(operation, *options, expected_revision=revision):
+        command = [*sys.argv[1:], "catalog", operation, "--snapshot", str(snapshot), "--revision", expected_revision]
         return subprocess.run([*command, *options], input="", capture_output=True, text=True, timeout=10)
 
     expected = {
@@ -36,18 +36,37 @@ def check_startup_errors(snapshot, revision):
     assert unexpected.returncode == 1 and not unexpected.stdout
     assert "Catalog check accepts" in json.loads(unexpected.stderr)["Message"]
 
-    def check_error(reason, *options):
-        check, mcp = (run(operation, *options) for operation in ("check", "mcp"))
+    def check_error(reason, *options, message=None, expected_revision=revision):
+        check, mcp = (run(operation, *options, expected_revision=expected_revision) for operation in ("check", "mcp"))
         assert (check.returncode, check.stdout, check.stderr) == (mcp.returncode, mcp.stdout, mcp.stderr)
         assert check.returncode == 1 and not check.stdout
         assert "synthetic-path-marker-" not in check.stderr
         assert "synthetic-content-marker" not in check.stderr
         error = json.loads(check.stderr)
         assert error["Code"] == "OperationFailed" and error["Reason"] == reason, error
+        if message is not None:
+            assert error["Message"] == message, error
+
+    trusted = ("--trusted-manifest", str(manifest))
+    check_error("InvalidCatalogInput", *trusted, expected_revision="a" * 40,
+                message="--revision does not match the trusted manifest. "
+                        "Use the catalog revision in the independently trusted manifest.")
+    for name in a1["FILES"]:
+        path = snapshot / name
+        original = path.read_bytes()
+        path.write_bytes(original + b" ")
+        check_error("InvalidCatalogInput", *trusted,
+                    message=f"The digest of {name} does not match the trusted manifest. "
+                            "Restore that file from the pinned revision.")
+        path.write_bytes(original)
+
+    original_manifest = manifest.read_bytes()
+    manifest.write_text('{"CatalogRevision":"synthetic-content-marker"}', encoding="utf-8")
+    check_error("InvalidCatalogInput", *trusted,
+                message="Check the published catalog files, revision and any explicitly supplied manifest.")
+    manifest.write_bytes(original_manifest)
 
     evidence = snapshot / "applications.verified-evidence.json"
-    evidence.write_bytes(evidence.read_bytes() + b" ")
-    check_error("InvalidCatalogInput", "--trusted-manifest", str(manifest))
     evidence.unlink()
 
     for content, reason in (

@@ -86,10 +86,21 @@ internal static class NativePublishedCatalogCommand
         if (mcp)
             return StartMcp(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport);
 
-        PublishedCatalog catalog;
+        PublishedCatalog? catalog = null;
+        IReadOnlyDictionary<Guid, PublishedCatalogResult>? lookups = null;
         try
         {
-            catalog = Load(snapshot, revision, trustedManifest, publicScopeExport);
+            if (publicScopeExport == null && (detail || batch))
+            {
+                CheckRevision(revision);
+                if (detail)
+                    ids.Add(id!.Value);
+                lookups = PublishedCatalog.LookupApplications(snapshot, revision, ids, includeNonVerified, trustedManifest);
+            }
+            else
+            {
+                catalog = Load(snapshot, revision, trustedManifest, publicScopeExport);
+            }
         }
         catch (Exception error) when (publicScopeExport != null && IsInvalidCatalogInput(error))
         {
@@ -108,29 +119,24 @@ internal static class NativePublishedCatalogCommand
         {
             // Check each distinct result with the single-lookup serializer before emitting stdout.
             // Reuse the validated objects for repeated IDs without buffering their serialized JSON.
-            var byId = new Dictionary<Guid, PublishedCatalogResult>();
-            foreach (Guid appId in ids.Distinct())
-            {
-                var lookup = catalog.GetApplication(appId, includeNonVerified);
+            foreach (var lookup in lookups!.Values)
                 JsonSerializer.Serialize(Stream.Null, lookup);
-                byId.Add(appId, lookup);
-            }
             var results = ids.Select(appId => new
             {
                 AppId = appId,
-                Result = byId[appId]
+                Result = lookups[appId]
             }).ToArray();
             using var stdout = Console.OpenStandardOutput();
-            JsonSerializer.Serialize(stdout, new { SchemaVersion = 1, CatalogRevision = catalog.Revision, Results = results },
+            JsonSerializer.Serialize(stdout, new { SchemaVersion = 1, CatalogRevision = results[0].Result.CatalogRevision, Results = results },
                 BatchJsonOptions);
             stdout.WriteByte((byte)'\n');
             return 0;
         }
 
         object result = publicScopeExport != null
-            ? catalog.GetScopeEvidence(id!.Value, resource!.Value, includeNonVerified)
-            : detail ? catalog.GetApplication(id!.Value, includeNonVerified)
-            : catalog.Search(new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified));
+            ? catalog!.GetScopeEvidence(id!.Value, resource!.Value, includeNonVerified)
+            : detail ? lookups![id!.Value]
+            : catalog!.Search(new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified));
         Console.WriteLine(JsonSerializer.Serialize(result));
         return 0;
     }
@@ -206,8 +212,7 @@ internal static class NativePublishedCatalogCommand
     private static PublishedCatalog Load(string snapshot, string revision, string? trustedManifest,
         string? publicScopeExport)
     {
-        if (!PublishedCatalog.IsValidRevision(revision))
-            throw new NativeCatalogArgumentException("--revision requires a full 40-character hexadecimal catalog revision.");
+        CheckRevision(revision);
 
         if (publicScopeExport != null)
             return PublishedCatalog.LoadVerifiedScopeEvidence(snapshot, revision, trustedManifest!, publicScopeExport);
@@ -215,6 +220,12 @@ internal static class NativePublishedCatalogCommand
         return trustedManifest == null
             ? PublishedCatalog.Load(snapshot, revision)
             : PublishedCatalog.LoadVerified(snapshot, revision, trustedManifest);
+    }
+
+    private static void CheckRevision(string revision)
+    {
+        if (!PublishedCatalog.IsValidRevision(revision))
+            throw new NativeCatalogArgumentException("--revision requires a full 40-character hexadecimal catalog revision.");
     }
 }
 

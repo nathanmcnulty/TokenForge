@@ -1,4 +1,5 @@
 """A1 acceptance against the pinned Git blobs and an isolated synthetic snapshot."""
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -307,6 +308,44 @@ def check_empty_catalog(executable):
     print("Synthetic CLI empty snapshot, miss, exact match and provenance contract passed")
 
 
+def check_exact_validates_unrequested_rows(executable):
+    with tempfile.TemporaryDirectory(prefix="catalog selective ") as directory:
+        snapshot = Path(directory)
+        revision = contract_fixture(snapshot)["revision"]
+        requested = "abcdef00-0000-0000-0000-000000000001"
+        unrequested = "abcdef00-0000-0000-0000-000000000002"
+        docs = {name: json.loads((snapshot / name).read_bytes()) for name in FILES}
+        manifest = snapshot / "trusted.json"
+        malformed_partition = deepcopy(docs["applications.non-verified.json"])
+        malformed_partition["Applications"][SYNTHETIC_NON_VERIFIED]["CatalogRecord"]["Records"] = None
+        duplicate_partition = deepcopy(docs["applications.non-verified.json"])
+        duplicate = next(iter(duplicate_partition["Applications"].values())).copy()
+        duplicate["CatalogRecord"] = docs["applications.json"]["Applications"][unrequested]
+        duplicate_partition["Applications"][unrequested] = duplicate
+        missing_evidence = deepcopy(docs["applications.verified-evidence.json"])
+        del missing_evidence["Applications"][unrequested]
+
+        for changes in (
+            {"applications.non-verified.json": malformed_partition},
+            {"applications.non-verified.json": duplicate_partition},
+            {"applications.verified-evidence.json": missing_evidence},
+        ):
+            for name, content in (docs | changes).items():
+                (snapshot / name).write_text(json.dumps(content), encoding="utf-8")
+            manifest.write_text(json.dumps({
+                "SchemaVersion": 1, "CatalogRevision": revision,
+                "Files": {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in FILES},
+            }), encoding="utf-8")
+            for operation in ("get", "get-many"):
+                result = run_bounded(f"catalog {operation} rejects invalid snapshot", [
+                    *executable, "catalog", operation, "--snapshot", directory, "--revision", revision,
+                    "--id", requested, "--trusted-manifest", str(manifest),
+                ], capture_output=True)
+                assert result.returncode == 1 and not result.stdout
+                assert json.loads(result.stderr)["Code"] == "OperationFailed"
+    print("Exact CLI lookup rejects malformed or duplicate unrequested rows and missing evidence")
+
+
 def check_input_errors(executable):
     with tempfile.TemporaryDirectory(prefix="synthetic-private-path-") as directory:
         snapshot = Path(directory) / "snapshot"
@@ -516,6 +555,7 @@ if __name__ == "__main__":
     check_synthetic(executable)
     check_batch_lookup(executable)
     check_empty_catalog(executable)
+    check_exact_validates_unrequested_rows(executable)
     check_input_errors(executable)
     if not synthetic_only:
         with tempfile.TemporaryDirectory() as directory:

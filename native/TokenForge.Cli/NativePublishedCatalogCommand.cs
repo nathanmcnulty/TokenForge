@@ -17,7 +17,7 @@ internal static class NativePublishedCatalogCommand
         Guid? id = null, resource = null, authorizedClient = null;
         CatalogTenancyEvidence? tenancy = null;
         bool includeNonVerified = false;
-        bool structuredCatalogResults = false;
+        bool structuredCatalogResults = false, batchCatalogLookups = false;
         var ids = new List<Guid>();
         var scopes = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -32,8 +32,8 @@ internal static class NativePublishedCatalogCommand
         for (int i = 2; i < args.Length; i++)
         {
             string option = args[i];
-            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--structured-catalog-results"))
-                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, and --structured-catalog-results.");
+            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--structured-catalog-results" or "--batch-catalog-lookups"))
+                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, --structured-catalog-results, and --batch-catalog-lookups.");
             if (!seen.Add(option) && option != "--scope" && !(batch && option == "--id"))
                 throw new NativeCatalogArgumentException(batch
                     ? "An option may only be specified once, except --id."
@@ -52,6 +52,7 @@ internal static class NativePublishedCatalogCommand
                 case "--trusted-manifest": trustedManifest = ReadValue(ref i); break;
                 case "--public-scope-export" when detail || mcp: publicScopeExport = ReadValue(ref i); break;
                 case "--structured-catalog-results" when mcp: structuredCatalogResults = true; break;
+                case "--batch-catalog-lookups" when mcp: batchCatalogLookups = true; break;
                 case "--authorized-client-id" when mcp:
                     if (!Guid.TryParseExact(ReadValue(ref i), "D", out var client) || client == Guid.Empty)
                         throw new NativeCatalogArgumentException("--authorized-client-id requires a non-empty GUID.");
@@ -86,7 +87,8 @@ internal static class NativePublishedCatalogCommand
             throw new NativeCatalogArgumentException("Scope evidence lookup requires --public-scope-export and non-empty --id and --resource GUIDs.");
 
         if (mcp)
-            return StartMcp(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport, structuredCatalogResults);
+            return StartMcp(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport,
+                structuredCatalogResults, batchCatalogLookups);
 
         PublishedCatalog? catalog = null;
         IReadOnlyDictionary<Guid, PublishedCatalogResult>? lookups = null;
@@ -144,7 +146,7 @@ internal static class NativePublishedCatalogCommand
     }
 
     private static int StartMcp(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient,
-        string? publicScopeExport, bool structuredCatalogResults)
+        string? publicScopeExport, bool structuredCatalogResults, bool batchCatalogLookups)
     {
         PublishedCatalog catalog;
         try
@@ -164,7 +166,7 @@ internal static class NativePublishedCatalogCommand
                 : "Check the published catalog files, revision and any explicitly supplied manifest.");
         }
 
-        return NativeCatalogMcpServer.Run(catalog, authorizedClient, structuredCatalogResults);
+        return NativeCatalogMcpServer.Run(catalog, authorizedClient, structuredCatalogResults, batchCatalogLookups);
     }
 
     private static bool IsInvalidCatalogInput(Exception error) =>

@@ -315,6 +315,73 @@ def check_protocol(executable, snapshot, revision):
             assert streamlined["result"] == {"content": [], "structuredContent": data}
     print("Synthetic MCP: error codes, ID correlation, notification silence, recovery, and legacy payloads passed")
 
+    a1["contract_fixture"](snapshot)
+    verified = "abcdef00-0000-0000-0000-000000000001"
+    large = "abcdef00-0000-0000-0000-000000000002"
+    ids = [a1["SYNTHETIC_NON_VERIFIED"], large, a1["OTHER"], verified, verified.upper()]
+    evidence_path = snapshot / "applications.verified-evidence.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    nested = "leaf"
+    for _ in range(58):
+        nested = [nested]
+    evidence["Applications"][verified]["Extra"] = nested
+    evidence["Applications"][large]["Extra"] = "x" * 220_000
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+
+    def batch(request_id, arguments):
+        return request("tools/call", request_id, params={"name": "get_applications", "arguments": arguments})
+
+    expected = {}
+    for include in (False, True):
+        singles = {app_id: cli(command, "get", {"appId": app_id, "includeNonVerified": include})
+                   for app_id in dict.fromkeys(value.lower() for value in ids)}
+        expected[include] = [
+            {"AppId": value.lower(), "Application": next(iter(singles[value.lower()]["Applications"]), None)}
+            for value in ids
+        ]
+
+    for protocol, mode in (("2025-03-26", []), ("2025-11-25", []),
+                           ("2025-11-25", ["--structured-catalog-results"])):
+        query = [
+            request("initialize", 1, params={"protocolVersion": protocol}),
+            initialized,
+            request("tools/list", 2),
+            batch(3, {"appIds": ids}),
+            batch(4, {"appIds": ids, "includeNonVerified": True}),
+            *(batch(index, arguments) for index, arguments in enumerate(
+                ({}, {"appIds": []}, {"appIds": [None]}, {"appIds": [verified, "bad-id"]},
+                 {"appIds": [verified] * 26}, {"appIds": [large] * 25},
+                 {"appIds": ids, "includeNonVerified": None}), start=5)),
+            batch(12, {"appIds": [a1["OTHER"]] * 25}),
+            request("ping", 13),
+        ]
+        replies = exchange("MCP batch lookups", query, "--batch-catalog-lookups", *mode)
+        tool, = [tool for tool in replies[1]["result"]["tools"] if tool["name"] == "get_applications"]
+        schema = tool["inputSchema"]["properties"]["appIds"]
+        assert (schema["minItems"], schema["maxItems"]) == (1, 25)
+        for response, include in zip(replies[2:4], (False, True), strict=True):
+            result = response["result"]
+            if mode:
+                assert result["content"] == []
+                data = result["structuredContent"]
+            else:
+                data = json.loads(result["content"][0]["text"])
+                if protocol == "2025-03-26":
+                    assert "structuredContent" not in result
+                else:
+                    assert result["structuredContent"] == data
+            assert data == {"SchemaVersion": 1, "CatalogRevision": revision, "Results": expected[include]}
+        assert all(response["error"]["code"] == -32602 for response in replies[4:-2])
+        assert "4 MiB" in replies[-4]["error"]["message"]
+        accepted = replies[-2]["result"]
+        limit = accepted["structuredContent"] if mode else json.loads(accepted["content"][0]["text"])
+        assert limit["Results"] == [{"AppId": a1["OTHER"], "Application": None}] * 25
+        assert replies[-1]["result"] == {}
+    disabled = exchange("MCP batch lookups disabled", query[:4])
+    assert all(tool["name"] != "get_applications" for tool in disabled[1]["result"]["tools"])
+    assert disabled[-1]["error"]["code"] == -32602
+    print("Opt-in MCP batch order, evidence parity, limits, and protocol modes passed")
+
 
 def check_snapshot(executable, directory, fixture, *, published, trust_options=()):
     def command(operation):

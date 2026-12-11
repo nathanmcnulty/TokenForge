@@ -1,5 +1,39 @@
 # Linux x64 installed catalog qualification
 
+## 2026-12-11 qualification at `c8f9d59de7b023f2415dae6154ce2ba12973ab23`
+
+The installed harness ran as `python3 -I tests/InstalledCatalog.test.py` with
+the full source revision and the four artifacts below. The recorded versions
+were TokenForge 0.48.0, PowerShell 7.6.6, Python 3.13.5, .NET SDK 10.0.401
+and runtime 10.0.12.
+
+| Retained file | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0.zip` | `cc9fd1100682bba0c178e76cde53a4b8d76819f4824e61daa9b86d776f0317d9` |
+| `TokenForge-0.48.0.zip.sha256` | `ab9cc63206170b2948a2bbdf791df6e01f45cf13de2a863242462649854c9adc` |
+| `TokenForge-linux-x64.tar.gz` | `e0aaeff51c88a25fa97d00f12ae4186d65d94bb61ee9e1bd6bdcafeb1be5cfcb` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `10a13e89a2dd3cc70a89fc5be7d3c689ecec4fc04cd7222a60e900d9b29424cc` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `6425c8594ed5851b73b2ded4fc0c3fa94ad80e812ed17045f68c029cd02f587c` |
+
+- **`installed.log`** records PASS for caller-labelled queries, trusted-manifest
+  queries and tampered-snapshot refusal on native CLI, stdio MCP, the extracted
+  PowerShell module, the installed Python wheel and the local-feed NuGet consumer.
+- **`current-features.log`** records the installed Python smoke (seven searches,
+  four lookups and five failure cases), extracted PowerShell search, lookup and
+  terminating errors, CLI/MCP evidence and pagination parity, compact and legacy
+  output, argument validation, page projection bounds, and pinned public scope
+  evidence checks through CLI and MCP.
+- **`mcp-protocol.log`** records synthetic MCP error codes, ID correlation,
+  notification silence, recovery and legacy payloads, plus opt-in batch order,
+  evidence parity, limits and protocol modes.
+
+The local retention directory is `linux-installed-c8f9d59.sLNbGW`. Read-only
+`sha256sum -c ../artifact-SHA256SUMS` from its `artifacts/` directory verified
+all five manifest entries. The ZIP also matched its checksum sidecar. The four
+package digests agree with the installed harness header. The receipt reuses
+those successful checks and covers Linux x64 offline behavior at the pinned
+revision. Real provider and live tenant qualification remain separate open work.
+
 ## Pack the local unsigned Catalog NuGet package
 
 From the repository root, use the SDK pinned by `global.json` and a NuGet

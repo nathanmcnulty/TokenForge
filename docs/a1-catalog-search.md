@@ -64,24 +64,23 @@ verify provenance. Set `TF` to the installed executable and `snapshot` to the co
 TF=/absolute/installed/VERSION-linux-x64/tokenforge
 snapshot=/absolute/path/to/snapshot
 revision=0000000000000000000000000000000000000000
+"$TF" catalog check --snapshot "$snapshot" --revision "$revision"
 "$TF" catalog search --snapshot "$snapshot" --revision "$revision" --name 'Paper Lantern Archive'
 "$TF" catalog get --snapshot "$snapshot" --revision "$revision" --id 00000000-0000-4000-8000-000000000001
 ```
 
-Both return one fictional entry. Try a different name to see an ordinary miss:
-exit 0, `"Count": 0` and `"Applications": []`. Broaden the search or check
-whether the entry is in the non-verified partition. An empty result is not an
-input failure.
+The check reports the revision, the two application counts, and
+`"ManifestValidated": false` for this caller-labelled fixture. The search and
+lookup each return one fictional entry. A different name can return
+`"Count": 0` and `"Applications": []` with exit 0. Broaden the search or include
+the non-verified partition if needed.
 
 For a real snapshot, obtain its revision and trusted manifest independently as
-described below. A full but incorrect revision paired with a trusted manifest,
-or a missing snapshot directory, can both exit 1 with the same generic
-`OperationFailed` JSON. Check that the directory contains all three named files;
-then compare the requested revision with the independently trusted manifest's
-`CatalogRevision` and verify its file hashes. Restore missing inputs or use the
-correct trusted revision and retry. Do not change the manifest to make a mismatch
-pass. A malformed revision instead reports the required 40-character format.
-JSON remains the command output; these recovery instructions are separate.
+described below. Run `catalog check` with that revision and
+`--trusted-manifest PATH`. If the check reports `MissingCatalogInput`, restore
+the missing files. For `InvalidCatalogInput`, verify the requested revision and
+snapshot hashes against the independently trusted manifest. Then rerun the
+check. A malformed revision reports the required 40-character format.
 
 ## Plan
 

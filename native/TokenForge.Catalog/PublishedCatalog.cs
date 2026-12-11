@@ -43,6 +43,8 @@ public sealed partial class PublishedCatalog
     private const string EvidenceFile = "applications.verified-evidence.json";
 
     public string Revision { get; }
+    public int VerifiedApplicationCount => orderedVerifiedEntries.Length;
+    public int NonVerifiedApplicationCount => orderedEntries.Length - orderedVerifiedEntries.Length;
     private readonly Dictionary<Guid, Entry> entries = new();
     private readonly Lazy<Dictionary<Guid, List<Entry>>?> resourceCandidates;
     private readonly Lazy<List<NamedEntry>?> nameCandidates;

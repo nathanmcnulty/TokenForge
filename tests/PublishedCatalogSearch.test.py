@@ -413,7 +413,7 @@ def check_help(snapshot):
     catalog_help = help_text("catalog", "--help")
     assert catalog_help == help_text("help", "catalog")
     assert all(file in catalog_help for file in FILES)
-    for operation in ("search", "get", "mcp"):
+    for operation in ("search", "get", "check", "mcp"):
         assert f"catalog {operation} --help" in catalog_help
         usage = help_text("catalog", operation, "--help")
         assert usage == help_text("help", "catalog", operation)

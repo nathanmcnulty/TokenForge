@@ -46,6 +46,19 @@ PY
 
 ### Configure and browse
 
+Check the snapshot in a terminal before configuring the client. Use the same
+executable, revision, and input paths that the client will use.
+
+```sh
+"/path/to/Local Tools/tokenforge" catalog check \
+  --snapshot "/path/to/Local Catalog" --revision 0123456789abcdef0123456789abcdef01234567
+```
+
+The practice snapshot reports three verified applications. If the client will
+use `--trusted-manifest` or `--public-scope-export`, pass those options to the
+check too. It runs the same input checks as MCP startup and prints a summary
+without starting a server.
+
 Configure a stdio server with this command and argument array, using absolute
 paths to the executable and snapshot directory. Replace the snapshot path
 with the path printed above. Keep each path, including any spaces, in a single

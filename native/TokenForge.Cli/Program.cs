@@ -37,7 +37,7 @@ try
     if (args[0] == "logout") return NativeProfileCommand.Run(new[]{"profile","logout"}.Concat(args.Skip(1)).ToArray());
     if (args.Length > 1 && args[0] == "token" && args[1] == "acquire") return NativeTokenCommand.Run(args);
     if (args.Length > 1 && args[0] == "profile" && args[1] is "create" or "show" or "forget-key" or "inspect-vault") return NativeProfileCommand.Run(args);
-    if (args.Length > 1 && args[0] == "catalog" && args[1] is "search" or "get" or "get-many" or "mcp") return NativePublishedCatalogCommand.Run(args);
+    if (args.Length > 1 && args[0] == "catalog" && args[1] is "search" or "get" or "get-many" or "check" or "mcp") return NativePublishedCatalogCommand.Run(args);
     if (args[0] == "catalog")
     {
         if(args.Length<4 || args[2]!="--database")throw new InvalidOperationException();

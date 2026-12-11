@@ -109,9 +109,18 @@ class DirectoryHostedHandoffTests(unittest.TestCase):
             self.assertNotIn(BOTH, log.getvalue())
             prefix = 'Graph discovery coverage receipt '
             self.assertTrue(log.getvalue().startswith(prefix))
-            aggregate, detail = log.getvalue().splitlines()
+            aggregate, detail, handoff = log.getvalue().splitlines()
             receipt = json.loads(aggregate.removeprefix(prefix))
             detail = json.loads(detail.removeprefix('Graph discovery window receipt '))
+            handoff = json.loads(handoff.removeprefix('Graph discovery handoff receipt '))
+            self.assertEqual({key: handoff[key] for key in ('catalogCommit', 'since', 'until')},
+                             {key: receipt[key] for key in ('catalogCommit', 'since', 'until')})
+            self.assertEqual(handoff['version'], 1)
+            self.assertEqual(handoff['stages'].keys(), {'enrichment', 'seal', 'write'})
+            for stage in handoff['stages'].values():
+                self.assertEqual(stage['status'], 'completed')
+                self.assertGreaterEqual(stage['elapsedMs'], 0)
+            self.assertEqual(handoff['stages']['enrichment']['lookupCount'], 3)
             self.assertEqual(receipt_span(detail)[1], end)
             self.assertEqual(detail['windowCounts'], receipt['windowCounts'])
             self.assertEqual(detail['windows']['Directory provisioning'][0]['pagesReturned'], 2)
@@ -489,6 +498,31 @@ with (patch.object(http.client.HTTPConnection, 'connect', side_effect=AssertionE
         self.assertEqual(receipt['windowCounts']['Directory provisioning'],
                          {'Incomplete traversal (HTTP 503)': 1, 'Terminal page, unresolved AppIds': 1,
                           'Terminal page, no rows': 28})
+
+
+class HandoffTimingFailureTests(unittest.TestCase):
+    def test_seal_failure_preserves_coverage_and_omits_write_stage(self):
+        with TemporaryDirectory() as folder:
+            output = Path(folder) / 'github-output'
+            context = ENV | {'GITHUB_OUTPUT': str(output), 'TF_HANDOFF_RECIPIENT': 'fixture',
+                             'GITHUB_STEP_SUMMARY': str(Path(folder) / 'summary')}
+            log = StringIO()
+            with (redirect_stdout(log), patch.object(review_ci, 'graph_reader', return_value=lambda _: {'value': []}),
+                  patch.object(review_ci, 'pinned_catalog_app_ids', return_value=set()),
+                  patch.object(review_ci, 'collection_end', return_value=END),
+                  patch.object(review_ci, 'seal', side_effect=ValueError('private-test-canary'))):
+                with self.assertRaisesRegex(ValueError, 'private-test-canary'):
+                    review_ci.collect_job(context, directory=True)
+            self.assertFalse(output.exists())
+        aggregate, detail, handoff = log.getvalue().splitlines()
+        self.assertTrue(aggregate.startswith('Graph discovery coverage receipt '))
+        self.assertNotIn('private-test-canary', log.getvalue())
+        receipt_span(json.loads(detail.removeprefix('Graph discovery window receipt ')))
+        stages = json.loads(handoff.removeprefix('Graph discovery handoff receipt '))['stages']
+        self.assertEqual(stages.keys(), {'enrichment', 'seal'})
+        self.assertEqual(stages['enrichment']['status'], 'completed')
+        self.assertEqual(stages['enrichment']['lookupCount'], 0)
+        self.assertEqual(stages['seal']['status'], 'incomplete')
 
 
 if __name__ == '__main__':

@@ -107,11 +107,12 @@ def check_projection(directory):
     ids = [f"abcdef00-0000-0000-0000-{index:012d}" for index in range(1, 8)]
     projected = ids[2:4]
     resource = MCP["CATALOG"]["RESOURCE"]
+    names = {ids[1]: "Unrelated", ids[2]: "Sample Édition", ids[4]: "Unrelated"}
     applications = {
         app_id: {"AppId": app_id, "Records": {"Fixture": {
             "LastSeenAt": "2026-01-01T00:00:00Z" if app_id in projected else 0,
             "Attributes": {"SourceClaims": [{
-                "Name": "Unrelated" if app_id in (ids[1], ids[4]) else "Sample",
+                "Name": names.get(app_id, "Sample"),
                 "Grants": [{"ResourceId": f" {resource.upper()} ", "Scopes": ["Read", "Prøfile.Read"]}],
             }]},
         }}}
@@ -152,6 +153,10 @@ def check_projection(directory):
             first, = compact["Applications"]
             assert first["AppId"] == ids[0] and first["MatchedNames"] == ["Sample"]
             assert "MatchingEvidence" not in first
+        unicode_match = client.result("search_applications", {"name": "édition", "projection": "compact"})
+        assert unicode_match["Count"] == 1
+        assert unicode_match["Applications"][0]["AppId"] == ids[2]
+        assert unicode_match["Applications"][0]["MatchedNames"] == ["Sample Édition"]
     print("Projection bounds passed for two-row pages and empty pages; off-page matches counted")
 
     # Building candidate buckets must not surface metadata errors from an excluded partition.
@@ -159,16 +164,17 @@ def check_projection(directory):
     nonverified = json.loads(nonverified_file.read_bytes())
     other = MCP["CATALOG"]["OTHER"]
     nonverified["Applications"][other] = {"CatalogRecord": {
-        "AppId": other, "Records": {"Fixture": {"Attributes": {"SourceClaims": [{"Grants": {}}]}}},
+        "AppId": other, "Records": {"Fixture": {"Attributes": {"SourceClaims": [{"Name": 42, "Grants": {}}]}}},
     }}
     nonverified_file.write_text(json.dumps(nonverified), encoding="utf-8")
     with catalog(directory) as (_, client):
-        filters = {"resourceId": resource, "projection": "compact"}
-        first = client.result("search_applications", filters)
-        assert first["Count"] == len(ids)
-        assert client.result("search_applications", filters) == first
-        assert "error" in client.call("search_applications", dict(filters, includeNonVerified=True))
-        assert client.result("search_applications", filters) == first
+        for selector, count in (({"resourceId": resource}, len(ids)), ({"name": "sample"}, 5)):
+            filters = dict(selector, projection="compact")
+            first = client.result("search_applications", filters)
+            assert first["Count"] == count
+            assert client.result("search_applications", filters) == first
+            assert "error" in client.call("search_applications", dict(filters, includeNonVerified=True))
+            assert client.result("search_applications", filters) == first
 
 
 def main():

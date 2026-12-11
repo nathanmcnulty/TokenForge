@@ -36,6 +36,8 @@ public sealed partial class PublishedCatalog
     private const int MaxManifestBytes = 16 * 1024;
     private const int MaxIndexedResources = 4096;
     private const int MaxIndexedResourceMemberships = 250_000;
+    private const int MaxIndexedNames = 50_000;
+    private const int MaxIndexedNameCharacters = 4 * 1024 * 1024;
     private const string VerifiedFile = "applications.json";
     private const string NonVerifiedFile = "applications.non-verified.json";
     private const string EvidenceFile = "applications.verified-evidence.json";
@@ -43,12 +45,15 @@ public sealed partial class PublishedCatalog
     public string Revision { get; }
     private readonly Dictionary<Guid, Entry> entries = new();
     private readonly Lazy<Dictionary<Guid, List<Entry>>?> resourceCandidates;
+    private readonly Lazy<List<NamedEntry>?> nameCandidates;
     private int resourceSearchSeen;
+    private int nameSearchSeen;
     private Entry[] orderedEntries = [];
     private Entry[] orderedVerifiedEntries = [];
 
     private sealed record Entry(Guid Id, bool Verified, JsonElement Records,
         JsonElement? Evidence, string? Disposition, string? Reason);
+    private readonly record struct NamedEntry(Entry Entry, string[] Names);
 
     public static bool IsValidRevision(string? revision) =>
         revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
@@ -177,6 +182,7 @@ public sealed partial class PublishedCatalog
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
         Revision = revision.ToLowerInvariant();
         resourceCandidates = new(BuildResourceCandidates);
+        nameCandidates = new(BuildNameCandidates);
     }
 
     private void AddVerified(JsonElement verified, JsonElement verifiedEvidence,
@@ -283,6 +289,9 @@ public sealed partial class PublishedCatalog
         IEnumerable<Entry> candidates = partition;
         if (query.AppId is Guid id)
             candidates = entries.TryGetValue(id, out var entry) ? new[] { entry } : Array.Empty<Entry>();
+        else if (query.Name is string name && Interlocked.Exchange(ref nameSearchSeen, 1) != 0 &&
+            nameCandidates.Value is { } named)
+            candidates = MatchNames(named, name, query.IncludeNonVerified);
         else if (query.ResourceId is Guid resource && query.Name == null &&
             Interlocked.Exchange(ref resourceSearchSeen, 1) != 0 &&
             resourceCandidates.Value is { } index)
@@ -312,6 +321,63 @@ public sealed partial class PublishedCatalog
             }
         }
         return (count, matches);
+    }
+
+    private static IEnumerable<Entry> MatchNames(List<NamedEntry> candidates, string name, bool includeNonVerified)
+    {
+        // This only narrows candidates. The normal search still matches grants and name on one claim.
+        foreach (var candidate in candidates)
+        {
+            if (!candidate.Entry.Verified && !includeNonVerified)
+                continue;
+            foreach (var value in candidate.Names)
+            {
+                if (value.Contains(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    yield return candidate.Entry;
+                    break;
+                }
+            }
+        }
+    }
+
+    private List<NamedEntry>? BuildNameCandidates()
+    {
+        var index = new List<NamedEntry>();
+        var names = new List<string>();
+        int nameCount = 0, characterCount = 0;
+        try
+        {
+            foreach (var entry in orderedEntries)
+            {
+                if (entry.Evidence is JsonElement evidence && evidence.ValueKind != JsonValueKind.Object)
+                    return null;
+                foreach (var record in entry.Records.EnumerateObject())
+                {
+                    foreach (var claim in ArrayField(record.Value.GetProperty("Attributes"), "SourceClaims"))
+                    {
+                        if (Text(claim, "Name") is not string name)
+                            continue;
+                        if (++nameCount > MaxIndexedNames ||
+                            name.Length > MaxIndexedNameCharacters - characterCount)
+                            return null;
+                        characterCount += name.Length;
+                        names.Add(name);
+                    }
+                }
+                if (names.Count > 0)
+                {
+                    index.Add(new NamedEntry(entry, names.ToArray()));
+                    names.Clear();
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Preserve the scan's behavior when a query would skip malformed metadata.
+            return null;
+        }
+        return index;
     }
 
     private Dictionary<Guid, List<Entry>>? BuildResourceCandidates()

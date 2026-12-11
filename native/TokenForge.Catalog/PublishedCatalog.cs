@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace TokenForge.Core;
@@ -421,7 +422,9 @@ public sealed partial class PublishedCatalog
 
     private static bool MatchesGrant(JsonElement grant, Guid? resource, IReadOnlyList<string> scopes)
     {
-        if (!Guid.TryParseExact(Text(grant, "ResourceId"), "D", out var grantResource) ||
+        if (Field(grant, "ResourceId") is not JsonElement resourceValue ||
+            (!resourceValue.TryGetGuid(out var grantResource) &&
+                !Guid.TryParseExact(resourceValue.GetString(), "D", out grantResource)) ||
             (resource.HasValue && resource.Value != grantResource))
             return false;
         var observed = ArrayField(grant, "Scopes");
@@ -435,9 +438,12 @@ public sealed partial class PublishedCatalog
 
     private static bool ContainsScope(JsonElement.ArrayEnumerator observed, string scope)
     {
+        bool ascii = scope != null && Ascii.IsValid(scope);
         foreach (var value in observed)
         {
-            if (string.Equals(value.GetString(), scope, StringComparison.Ordinal))
+            if (ascii && value.ValueKind == JsonValueKind.String
+                ? value.ValueEquals(scope)
+                : string.Equals(value.GetString(), scope, StringComparison.Ordinal))
                 return true;
         }
         return false;

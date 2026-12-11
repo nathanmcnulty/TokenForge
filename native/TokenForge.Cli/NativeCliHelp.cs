@@ -27,6 +27,7 @@ internal static class NativeCliHelp
         Offline published catalog
           tokenforge catalog search --help   Search and filter application evidence
           tokenforge catalog get --help      Look up an exact application ID
+          tokenforge catalog get-many --help Look up several exact application IDs
           tokenforge catalog mcp --help      Serve the local snapshot over MCP stdio
 
         Supply the directory containing applications.json, applications.non-verified.json,
@@ -57,6 +58,15 @@ internal static class NativeCliHelp
         with a version 2 --trusted-manifest.
         """;
 
+    private static readonly string GetMany = $$"""
+        tokenforge catalog get-many --snapshot DIRECTORY --revision REVISION --id GUID [--id GUID]...
+          [--trusted-manifest PATH] [--include-non-verified] [--json]
+
+        Loads the snapshot once and looks up 1–{{NativePublishedCatalogCommand.MaxBatchIds}} application IDs.
+        JSON Results preserve input order and duplicates. Each includes the requested
+        AppId and the regular catalog get result, including empty results for misses.
+        """;
+
     private const string Mcp = """
         tokenforge catalog mcp --snapshot DIRECTORY --revision REVISION
           [--trusted-manifest PATH] [--authorized-client-id GUID]
@@ -82,6 +92,7 @@ internal static class NativeCliHelp
             ["catalog", "--help"] or ["help", "catalog"] => Catalog,
             ["catalog", "search", "--help"] or ["help", "catalog", "search"] => Search,
             ["catalog", "get", "--help"] or ["help", "catalog", "get"] => Get,
+            ["catalog", "get-many", "--help"] or ["help", "catalog", "get-many"] => GetMany,
             ["catalog", "mcp", "--help"] or ["help", "catalog", "mcp"] => Mcp,
             ["storage", "--help"] or ["help", "storage"] or
                 ["storage", "snapshot", "--help"] or ["help", "storage", "snapshot"] => StorageSnapshot,

@@ -197,6 +197,76 @@ def check_synthetic(executable):
     print("Synthetic CLI catalog contract passed")
 
 
+def check_batch_lookup(executable):
+    with tempfile.TemporaryDirectory(prefix="catalog batch ") as directory:
+        snapshot = Path(directory)
+        data = contract_fixture(snapshot)
+        revision = data["revision"]
+        verified = "abcdef00-0000-0000-0000-000000000001"
+        ids = [SYNTHETIC_NON_VERIFIED, verified.upper(), OTHER, verified]
+        manifest = snapshot / "trusted manifest.json"
+        files = {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in FILES}
+        manifest.write_text(json.dumps({
+            "SchemaVersion": 1, "CatalogRevision": revision, "Files": files,
+        }), encoding="utf-8")
+
+        def invoke(operation, *options):
+            return run_bounded(f"catalog {operation}", [
+                *executable, "catalog", operation, "--snapshot", directory,
+                "--revision", revision.upper(), *options,
+            ], capture_output=True)
+
+        def batch_options(app_ids):
+            return [arg for app_id in app_ids for arg in ("--id", app_id)]
+
+        for options in ([], ["--include-non-verified", "--trusted-manifest", str(manifest)]):
+            batch = invoke("get-many", *batch_options(ids), *options)
+            assert (batch.returncode, batch.stderr) == (0, b""), batch
+            expected = [json.loads(invoke("get", "--id", app_id, *options).stdout) for app_id in ids]
+            assert json.loads(batch.stdout) == {
+                "SchemaVersion": 1, "CatalogRevision": revision,
+                "Results": [{"AppId": app_id.lower(), "Result": result}
+                            for app_id, result in zip(ids, expected)],
+            }
+            assert [result["Count"] for result in expected] == [int(bool(options)), 1, 0, 1]
+
+        limit = invoke("get-many", *batch_options([OTHER] * 100))
+        assert limit.returncode == 0 and len(json.loads(limit.stdout)["Results"]) == 100
+        for options in ([], ["--id", OTHER, "--id"], ["--id", "invalid"],
+                        ["--id", OTHER, "--resource", RESOURCE], batch_options([OTHER] * 101)):
+            rejected = invoke("get-many", *options)
+            assert rejected.returncode == 1 and not rejected.stdout and rejected.stderr, rejected
+
+        evidence_file = snapshot / "applications.verified-evidence.json"
+        evidence = json.loads(evidence_file.read_bytes())
+        large = "abcdef00-0000-0000-0000-000000000002"
+        evidence["Applications"][large]["Extra"] = "x" * 66000
+        nested = "leaf"
+        for _ in range(58):
+            nested = [nested]
+        evidence["Applications"][verified]["Extra"] = nested
+        evidence_file.write_text(json.dumps(evidence), encoding="utf-8")
+        files[evidence_file.name] = hashlib.sha256(evidence_file.read_bytes()).hexdigest()
+        manifest.write_text(json.dumps({
+            "SchemaVersion": 1, "CatalogRevision": revision, "Files": files,
+        }), encoding="utf-8")
+        trusted = ["--trusted-manifest", str(manifest)]
+        single_results = []
+        for app_id in (large, verified):
+            single = invoke("get", "--id", app_id, *trusted)
+            assert single.returncode == 0 and not single.stderr, single.stderr
+            single_results.append(json.loads(single.stdout))
+        batch = invoke("get-many", *batch_options([large, verified]), *trusted)
+        assert batch.returncode == 0 and not batch.stderr, (batch.returncode, len(batch.stdout), batch.stderr)
+        assert [item["Result"] for item in json.loads(batch.stdout)["Results"]] == single_results
+
+        (snapshot / "applications.json").write_bytes((snapshot / "applications.json").read_bytes() + b" ")
+        rejected = invoke("get-many", "--id", verified, "--trusted-manifest", str(manifest))
+        assert rejected.returncode == 1 and not rejected.stdout
+        assert json.loads(rejected.stderr)["Code"] == "OperationFailed"
+    print("Batch CLI lookup order, misses, duplicates, limits and trusted snapshot parity passed")
+
+
 def check_empty_catalog(executable):
     with tempfile.TemporaryDirectory(prefix="catalog journey ") as directory:
         snapshot = Path(directory) / "empty snapshot"
@@ -444,6 +514,7 @@ if __name__ == "__main__":
     if not executable:
         raise SystemExit("Usage: python3 tests/PublishedCatalogSearch.test.py [--synthetic-only] <tokenforge command...>")
     check_synthetic(executable)
+    check_batch_lookup(executable)
     check_empty_catalog(executable)
     check_input_errors(executable)
     if not synthetic_only:

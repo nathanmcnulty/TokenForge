@@ -61,8 +61,19 @@ public sealed partial class PublishedCatalog
     public static PublishedCatalog LoadVerified(string snapshotDirectory, string revision, string trustedManifestPath)
         => LoadVerified(snapshotDirectory, revision, trustedManifestPath, null);
 
+    /// <summary>Validates the complete snapshot and returns exact results for the distinct requested IDs.</summary>
+    public static IReadOnlyDictionary<Guid, PublishedCatalogResult> LookupApplications(string snapshotDirectory,
+        string revision, IEnumerable<Guid> appIds, bool includeNonVerified = false, string? trustedManifestPath = null)
+    {
+        var selectedIds = appIds.ToHashSet();
+        var catalog = trustedManifestPath == null
+            ? LoadSnapshot(snapshotDirectory, revision, null, selectedIds)
+            : LoadVerified(snapshotDirectory, revision, trustedManifestPath, null, selectedIds);
+        return selectedIds.ToDictionary(id => id, id => catalog.GetApplication(id, includeNonVerified));
+    }
+
     private static PublishedCatalog LoadVerified(string snapshotDirectory, string revision,
-        string trustedManifestPath, string? publicScopeExportPath)
+        string trustedManifestPath, string? publicScopeExportPath, HashSet<Guid>? selectedIds = null)
     {
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
@@ -90,14 +101,14 @@ public sealed partial class PublishedCatalog
             hashes.Add(file, Convert.FromHexString(hex));
         }
 
-        var catalog = LoadSnapshot(snapshotDirectory, revision, hashes);
+        var catalog = LoadSnapshot(snapshotDirectory, revision, hashes, selectedIds);
         if (publicScopeExportPath != null)
             catalog.scopeEvidence = ReadScopeEvidence(publicScopeExportPath, root.GetProperty("PublicScopeExportSha256"));
         return catalog;
     }
 
     private static PublishedCatalog LoadSnapshot(string snapshotDirectory, string revision,
-        Dictionary<string, byte[]>? hashes)
+        Dictionary<string, byte[]>? hashes, HashSet<Guid>? selectedIds = null)
     {
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
@@ -105,7 +116,7 @@ public sealed partial class PublishedCatalog
         using var verified = ReadSnapshotFile(snapshotDirectory, VerifiedFile, hashes);
         using var nonVerified = ReadSnapshotFile(snapshotDirectory, NonVerifiedFile, hashes);
         using var evidence = ReadSnapshotFile(snapshotDirectory, EvidenceFile, hashes);
-        return new PublishedCatalog(revision, verified.RootElement, nonVerified.RootElement, evidence.RootElement);
+        return new PublishedCatalog(revision, verified.RootElement, nonVerified.RootElement, evidence.RootElement, selectedIds);
     }
 
     private static JsonDocument ReadSnapshotFile(string directory, string file, Dictionary<string, byte[]>? hashes)
@@ -150,11 +161,19 @@ public sealed partial class PublishedCatalog
     // Revision is the identity of the caller-supplied snapshot.
     public PublishedCatalog(string revision, JsonElement verified, JsonElement nonVerified,
         JsonElement verifiedEvidence)
+        : this(revision, verified, nonVerified, verifiedEvidence, null)
+    {
+    }
+
+    private PublishedCatalog(string revision, JsonElement verified, JsonElement nonVerified,
+        JsonElement verifiedEvidence, HashSet<Guid>? selectedIds)
     {
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
         Revision = revision.ToLowerInvariant();
 
+        // A selective lookup still checks duplicates across the complete snapshot.
+        var seenIds = selectedIds == null ? null : new HashSet<Guid>();
         var evidence = Applications(verifiedEvidence, "TokenForgeVerifiedApplicationEvidence", 1)
             .EnumerateObject().ToDictionary(row => Guid.ParseExact(row.Name, "D"), row => row.Value);
         foreach (var row in Applications(verified, "TokenForgeApplicationMetadata", 2).EnumerateObject())
@@ -164,7 +183,7 @@ public sealed partial class PublishedCatalog
                 string.IsNullOrWhiteSpace(Text(observation, "EvidenceSource")) ||
                 string.IsNullOrWhiteSpace(Text(observation, "ObservedAtUtc")))
                 throw new InvalidDataException("Verified application has no observation.");
-            Add(id, true, row.Value, observation, null, null);
+            Add(id, true, row.Value, observation, null, null, selectedIds, seenIds);
         }
         if (evidence.Count != 0)
             throw new InvalidDataException("Verified evidence does not match the verified partition.");
@@ -173,12 +192,12 @@ public sealed partial class PublishedCatalog
         {
             var id = Guid.ParseExact(row.Name, "D");
             Add(id, false, row.Value.GetProperty("CatalogRecord"), Field(row.Value, "Evidence"),
-                Text(row.Value, "Disposition"), Text(row.Value, "Reason"));
+                Text(row.Value, "Disposition"), Text(row.Value, "Reason"), selectedIds, seenIds);
         }
     }
 
     private void Add(Guid id, bool verified, JsonElement application, JsonElement? evidence,
-        string? disposition, string? reason)
+        string? disposition, string? reason, HashSet<Guid>? selectedIds, HashSet<Guid>? seenIds)
     {
         if (Guid.ParseExact(application.GetProperty("AppId").GetString()!, "D") != id)
             throw new InvalidDataException("Catalog AppId mismatch.");
@@ -193,7 +212,10 @@ public sealed partial class PublishedCatalog
                 throw new InvalidDataException("Catalog record Attributes must be an object.");
         }
 
-        entries.Add(id.ToString("D"), new Entry(id, verified, records.Clone(), evidence?.Clone(), disposition, reason));
+        if (seenIds != null && !seenIds.Add(id))
+            throw new InvalidDataException("Duplicate catalog application ID.");
+        if (selectedIds == null || selectedIds.Contains(id))
+            entries.Add(id.ToString("D"), new Entry(id, verified, records.Clone(), evidence?.Clone(), disposition, reason));
     }
 
     public PublishedCatalogResult GetApplication(Guid id, bool includeNonVerified = false) =>

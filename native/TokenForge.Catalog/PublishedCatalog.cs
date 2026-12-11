@@ -55,7 +55,7 @@ public sealed partial class PublishedCatalog
         => LoadSnapshot(snapshotDirectory, revision, null);
 
     /// <summary>Checks the expected revision and all three file digests against an independently
-    /// trusted local manifest before constructing the catalog.</summary>
+    /// trusted local manifest before returning the catalog.</summary>
     /// <remarks>The caller supplies the manifest through a trusted channel and protects it from
     /// modification. The loader checks integrity against its contents.</remarks>
     public static PublishedCatalog LoadVerified(string snapshotDirectory, string revision, string trustedManifestPath)
@@ -110,30 +110,23 @@ public sealed partial class PublishedCatalog
     private static PublishedCatalog LoadSnapshot(string snapshotDirectory, string revision,
         Dictionary<string, byte[]>? hashes, HashSet<Guid>? selectedIds = null)
     {
-        if (!IsValidRevision(revision))
-            throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
-
-        using var verified = ReadSnapshotFile(snapshotDirectory, VerifiedFile, hashes);
-        using var nonVerified = ReadSnapshotFile(snapshotDirectory, NonVerifiedFile, hashes);
-        using var evidence = ReadSnapshotFile(snapshotDirectory, EvidenceFile, hashes);
-        return new PublishedCatalog(revision, verified.RootElement, nonVerified.RootElement, evidence.RootElement, selectedIds);
+        var catalog = new PublishedCatalog(revision);
+        // A selective lookup still checks duplicates across the complete snapshot.
+        var seenIds = selectedIds == null ? null : new HashSet<Guid>();
+        using (var verified = ReadSnapshotFile(snapshotDirectory, VerifiedFile, hashes))
+        using (var evidence = ReadSnapshotFile(snapshotDirectory, EvidenceFile, hashes))
+            catalog.AddVerified(verified.RootElement, evidence.RootElement, selectedIds, seenIds);
+        using (var nonVerified = ReadSnapshotFile(snapshotDirectory, NonVerifiedFile, hashes))
+            catalog.AddNonVerified(nonVerified.RootElement, selectedIds, seenIds);
+        return catalog;
     }
 
     private static JsonDocument ReadSnapshotFile(string directory, string file, Dictionary<string, byte[]>? hashes)
     {
-        string path = Path.Combine(directory, file);
-        if (hashes != null)
-        {
-            var bytes = ReadBoundedBytes(path, MaxSnapshotBytes);
-            if (!SHA256.HashData(bytes).AsSpan().SequenceEqual(hashes[file]))
-                throw new InvalidDataException("Published catalog file digest does not match the trusted manifest.");
-            return ParseBytes(bytes);
-        }
-
-        using var stream = File.OpenRead(path);
-        if (stream.Length > MaxSnapshotBytes)
-            throw new InvalidDataException("Published catalog file exceeds the size limit.");
-        return JsonDocument.Parse(stream);
+        var bytes = ReadBoundedBytes(Path.Combine(directory, file), MaxSnapshotBytes);
+        if (hashes != null && !SHA256.HashData(bytes).AsSpan().SequenceEqual(hashes[file]))
+            throw new InvalidDataException("Published catalog file digest does not match the trusted manifest.");
+        return ParseBytes(bytes);
     }
 
     private static byte[] ReadBoundedBytes(string path, int maxBytes)
@@ -161,19 +154,22 @@ public sealed partial class PublishedCatalog
     // Revision is the identity of the caller-supplied snapshot.
     public PublishedCatalog(string revision, JsonElement verified, JsonElement nonVerified,
         JsonElement verifiedEvidence)
-        : this(revision, verified, nonVerified, verifiedEvidence, null)
+        : this(revision)
     {
+        AddVerified(verified, verifiedEvidence, null, null);
+        AddNonVerified(nonVerified, null, null);
     }
 
-    private PublishedCatalog(string revision, JsonElement verified, JsonElement nonVerified,
-        JsonElement verifiedEvidence, HashSet<Guid>? selectedIds)
+    private PublishedCatalog(string revision)
     {
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
         Revision = revision.ToLowerInvariant();
+    }
 
-        // A selective lookup still checks duplicates across the complete snapshot.
-        var seenIds = selectedIds == null ? null : new HashSet<Guid>();
+    private void AddVerified(JsonElement verified, JsonElement verifiedEvidence,
+        HashSet<Guid>? selectedIds, HashSet<Guid>? seenIds)
+    {
         var evidence = Applications(verifiedEvidence, "TokenForgeVerifiedApplicationEvidence", 1)
             .EnumerateObject().ToDictionary(row => Guid.ParseExact(row.Name, "D"), row => row.Value);
         foreach (var row in Applications(verified, "TokenForgeApplicationMetadata", 2).EnumerateObject())
@@ -187,7 +183,10 @@ public sealed partial class PublishedCatalog
         }
         if (evidence.Count != 0)
             throw new InvalidDataException("Verified evidence does not match the verified partition.");
+    }
 
+    private void AddNonVerified(JsonElement nonVerified, HashSet<Guid>? selectedIds, HashSet<Guid>? seenIds)
+    {
         foreach (var row in Applications(nonVerified, "TokenForgeNonVerifiedApplications", 1).EnumerateObject())
         {
             var id = Guid.ParseExact(row.Name, "D");

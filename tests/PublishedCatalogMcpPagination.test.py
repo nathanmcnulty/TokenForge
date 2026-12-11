@@ -128,6 +128,7 @@ def check_projection(directory):
     with catalog(directory) as (_, client):
         for filters, offset, count in (
             ({}, 2, 7),
+            ({"resourceId": resource}, 2, 7),
             ({"name": "sample"}, 1, 5),
             ({"name": "sample", "resourceId": resource, "scopes": ["Read"]}, 1, 5),
             ({"name": "sample", "resourceId": resource, "scopes": ["Read", "Prøfile.Read"]}, 1, 5),
@@ -152,6 +153,22 @@ def check_projection(directory):
             assert first["AppId"] == ids[0] and first["MatchedNames"] == ["Sample"]
             assert "MatchingEvidence" not in first
     print("Projection bounds passed for two-row pages and empty pages; off-page matches counted")
+
+    # Building candidate buckets must not surface metadata errors from an excluded partition.
+    nonverified_file = directory / "applications.non-verified.json"
+    nonverified = json.loads(nonverified_file.read_bytes())
+    other = MCP["CATALOG"]["OTHER"]
+    nonverified["Applications"][other] = {"CatalogRecord": {
+        "AppId": other, "Records": {"Fixture": {"Attributes": {"SourceClaims": [{"Grants": {}}]}}},
+    }}
+    nonverified_file.write_text(json.dumps(nonverified), encoding="utf-8")
+    with catalog(directory) as (_, client):
+        filters = {"resourceId": resource, "projection": "compact"}
+        first = client.result("search_applications", filters)
+        assert first["Count"] == len(ids)
+        assert client.result("search_applications", filters) == first
+        assert "error" in client.call("search_applications", dict(filters, includeNonVerified=True))
+        assert client.result("search_applications", filters) == first
 
 
 def main():

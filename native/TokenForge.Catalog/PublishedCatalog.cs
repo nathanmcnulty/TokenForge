@@ -34,12 +34,16 @@ public sealed partial class PublishedCatalog
 {
     private const int MaxSnapshotBytes = 128 * 1024 * 1024;
     private const int MaxManifestBytes = 16 * 1024;
+    private const int MaxIndexedResources = 4096;
+    private const int MaxIndexedResourceMemberships = 250_000;
     private const string VerifiedFile = "applications.json";
     private const string NonVerifiedFile = "applications.non-verified.json";
     private const string EvidenceFile = "applications.verified-evidence.json";
 
     public string Revision { get; }
     private readonly Dictionary<Guid, Entry> entries = new();
+    private readonly Lazy<Dictionary<Guid, List<Entry>>?> resourceCandidates;
+    private int resourceSearchSeen;
     private Entry[] orderedEntries = [];
     private Entry[] orderedVerifiedEntries = [];
 
@@ -172,6 +176,7 @@ public sealed partial class PublishedCatalog
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
         Revision = revision.ToLowerInvariant();
+        resourceCandidates = new(BuildResourceCandidates);
     }
 
     private void AddVerified(JsonElement verified, JsonElement verifiedEvidence,
@@ -278,6 +283,10 @@ public sealed partial class PublishedCatalog
         IEnumerable<Entry> candidates = partition;
         if (query.AppId is Guid id)
             candidates = entries.TryGetValue(id, out var entry) ? new[] { entry } : Array.Empty<Entry>();
+        else if (query.ResourceId is Guid resource && query.Name == null &&
+            Interlocked.Exchange(ref resourceSearchSeen, 1) != 0 &&
+            resourceCandidates.Value is { } index)
+            candidates = index.TryGetValue(resource, out var bucket) ? bucket : Array.Empty<Entry>();
 
         foreach (var candidate in candidates)
         {
@@ -303,6 +312,50 @@ public sealed partial class PublishedCatalog
             }
         }
         return (count, matches);
+    }
+
+    private Dictionary<Guid, List<Entry>>? BuildResourceCandidates()
+    {
+        // A single broad query, including CLI search, uses the normal scan.
+        var index = new Dictionary<Guid, List<Entry>>();
+        int memberships = 0;
+        try
+        {
+            foreach (var entry in orderedEntries)
+            {
+                if (entry.Evidence is JsonElement evidence && evidence.ValueKind != JsonValueKind.Object)
+                    return null;
+                foreach (var record in entry.Records.EnumerateObject())
+                {
+                    var attributes = record.Value.GetProperty("Attributes");
+                    foreach (var claim in ArrayField(attributes, "SourceClaims"))
+                    {
+                        foreach (var grant in ArrayField(claim, "Grants"))
+                        {
+                            if (!TryReadGrantResource(grant, out var resource))
+                                continue;
+                            if (!index.TryGetValue(resource, out var bucket))
+                            {
+                                if (index.Count == MaxIndexedResources)
+                                    return null;
+                                index.Add(resource, bucket = []);
+                            }
+                            if (bucket.Count > 0 && bucket[^1].Id == entry.Id)
+                                continue;
+                            if (++memberships > MaxIndexedResourceMemberships)
+                                return null;
+                            bucket.Add(entry);
+                        }
+                    }
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Preserve the normal scan's error behavior for malformed metadata.
+            return null;
+        }
+        return index;
     }
 
     private static CatalogTenancyEvidence ReadTenancy(Entry candidate)
@@ -422,9 +475,7 @@ public sealed partial class PublishedCatalog
 
     private static bool MatchesGrant(JsonElement grant, Guid? resource, IReadOnlyList<string> scopes)
     {
-        if (Field(grant, "ResourceId") is not JsonElement resourceValue ||
-            (!resourceValue.TryGetGuid(out var grantResource) &&
-                !Guid.TryParseExact(resourceValue.GetString(), "D", out grantResource)) ||
+        if (!TryReadGrantResource(grant, out var grantResource) ||
             (resource.HasValue && resource.Value != grantResource))
             return false;
         var observed = ArrayField(grant, "Scopes");
@@ -434,6 +485,13 @@ public sealed partial class PublishedCatalog
                 return false;
         }
         return true;
+    }
+
+    private static bool TryReadGrantResource(JsonElement grant, out Guid resource)
+    {
+        resource = Guid.Empty;
+        return Field(grant, "ResourceId") is JsonElement value &&
+            (value.TryGetGuid(out resource) || Guid.TryParseExact(value.GetString(), "D", out resource));
     }
 
     private static bool ContainsScope(JsonElement.ArrayEnumerator observed, string scope)

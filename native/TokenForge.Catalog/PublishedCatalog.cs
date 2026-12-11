@@ -270,9 +270,7 @@ public sealed partial class PublishedCatalog
             // Outside the requested page, only establish whether the application matches.
             if (count < offset || matches.Count == pageSize)
             {
-                if (!metadataFilter || candidate.Records.EnumerateObject().Any(record =>
-                    MatchingClaims(record.Value.GetProperty("Attributes"), query.Name)
-                        .Any(claim => !grantFilter || MatchingGrants(claim, query.ResourceId, scopes).Any())))
+                if (!metadataFilter || HasMatchingClaim(candidate, query, scopes, grantFilter))
                     count++;
                 continue;
             }
@@ -287,6 +285,22 @@ public sealed partial class PublishedCatalog
         return (count, matches);
     }
 
+    private static bool HasMatchingClaim(Entry candidate, PublishedCatalogQuery query,
+        IReadOnlyList<string> scopes, bool grantFilter)
+    {
+        foreach (var record in candidate.Records.EnumerateObject())
+        {
+            var attributes = record.Value.GetProperty("Attributes");
+            foreach (var claim in ArrayField(attributes, "SourceClaims"))
+            {
+                if (MatchesName(claim, query.Name) &&
+                    (!grantFilter || HasMatchingGrant(claim, query.ResourceId, scopes)))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     private static PublishedCatalogMatch? ProjectFull(Entry candidate, PublishedCatalogQuery query,
         IReadOnlyList<string> scopes, bool grantFilter, bool metadataFilter, CatalogTenancyEvidence tenancy)
     {
@@ -295,9 +309,11 @@ public sealed partial class PublishedCatalog
         {
             var attributes = record.Value.GetProperty("Attributes");
             var claims = new List<PublishedCatalogClaim>();
-            foreach (var claim in MatchingClaims(attributes, query.Name))
+            foreach (var claim in ArrayField(attributes, "SourceClaims"))
             {
-                var grants = MatchingGrants(claim, query.ResourceId, scopes).ToArray();
+                if (!MatchesName(claim, query.Name))
+                    continue;
+                var grants = MatchingGrants(claim, query.ResourceId, scopes);
                 if (grantFilter && grants.Length == 0)
                     continue;
                 var fields = claim.EnumerateObject().Where(field => field.Name != "Grants")
@@ -323,9 +339,10 @@ public sealed partial class PublishedCatalog
         bool matchedClaim = false;
         foreach (var record in candidate.Records.EnumerateObject())
         {
-            foreach (var claim in MatchingClaims(record.Value.GetProperty("Attributes"), query.Name))
+            foreach (var claim in ArrayField(record.Value.GetProperty("Attributes"), "SourceClaims"))
             {
-                if (grantFilter && !MatchingGrants(claim, query.ResourceId, scopes).Any())
+                if (!MatchesName(claim, query.Name) ||
+                    (grantFilter && !HasMatchingGrant(claim, query.ResourceId, scopes)))
                     continue;
                 matchedClaim = true;
                 if (Field(claim, "Name") is { ValueKind: JsonValueKind.String } name)
@@ -347,20 +364,52 @@ public sealed partial class PublishedCatalog
         tenancy == CatalogTenancyEvidence.Unknown
             ? ["SignInAudience", "OwnerOutsideTargetTenant"] : ["SignInAudience"];
 
-    private static IEnumerable<JsonElement> MatchingClaims(JsonElement attributes, string? name) =>
-        ArrayField(attributes, "SourceClaims").Where(claim =>
-            name == null || Text(claim, "Name")?.Contains(name, StringComparison.OrdinalIgnoreCase) == true);
+    private static bool MatchesName(JsonElement claim, string? name) =>
+        name == null || Text(claim, "Name")?.Contains(name, StringComparison.OrdinalIgnoreCase) == true;
 
-    private static IEnumerable<JsonElement> MatchingGrants(JsonElement claim, Guid? resource, IReadOnlyList<string> scopes) =>
-        ArrayField(claim, "Grants").Where(grant => MatchesGrant(grant, resource, scopes));
+    private static bool HasMatchingGrant(JsonElement claim, Guid? resource, IReadOnlyList<string> scopes)
+    {
+        foreach (var grant in ArrayField(claim, "Grants"))
+        {
+            if (MatchesGrant(grant, resource, scopes))
+                return true;
+        }
+        return false;
+    }
+
+    private static JsonElement[] MatchingGrants(JsonElement claim, Guid? resource, IReadOnlyList<string> scopes)
+    {
+        List<JsonElement>? matches = null;
+        foreach (var grant in ArrayField(claim, "Grants"))
+        {
+            if (MatchesGrant(grant, resource, scopes))
+                (matches ??= []).Add(grant);
+        }
+        return matches?.ToArray() ?? [];
+    }
 
     private static bool MatchesGrant(JsonElement grant, Guid? resource, IReadOnlyList<string> scopes)
     {
         if (!Guid.TryParseExact(Text(grant, "ResourceId"), "D", out var grantResource) ||
             (resource.HasValue && resource.Value != grantResource))
             return false;
-        var observed = ArrayField(grant, "Scopes").Select(scope => scope.GetString());
-        return scopes.All(scope => observed.Contains(scope, StringComparer.Ordinal));
+        var observed = ArrayField(grant, "Scopes");
+        foreach (var scope in scopes)
+        {
+            if (!ContainsScope(observed, scope))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool ContainsScope(JsonElement.ArrayEnumerator observed, string scope)
+    {
+        foreach (var value in observed)
+        {
+            if (string.Equals(value.GetString(), scope, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
     }
 
     private static JsonElement Applications(JsonElement root, string format, int version)
@@ -375,6 +424,6 @@ public sealed partial class PublishedCatalog
 
     private static string? Text(JsonElement row, string name) => Field(row, name)?.GetString();
 
-    private static IEnumerable<JsonElement> ArrayField(JsonElement row, string name) =>
-        Field(row, name) is JsonElement value ? value.EnumerateArray() : Array.Empty<JsonElement>();
+    private static JsonElement.ArrayEnumerator ArrayField(JsonElement row, string name) =>
+        Field(row, name) is JsonElement value ? value.EnumerateArray() : default;
 }

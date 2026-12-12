@@ -178,7 +178,7 @@ def report(args):
     if args.previous_candidate:
         _, prior = staging.previous_review(args.previous_candidate, args.previous_candidate_sha256, new.receipt)
         dates = {app: rounds.plain_date(entry['reviewedValue']['source']['evidenceDate']) for app, entry in prior.items()}
-    accepted = {row['appId'] for row in candidate['changes']} if candidate else set()
+    accepted = {row['appId'] for row in candidate['changes'] if row.get('decision') != 'carried'} if candidate else set()
     queue = [{'caseId': row['caseId'], 'state': row['state'], 'reason': row['reason'],
               'evidenceSha256': row['evidenceSha256'],
               'stagedInCandidate': row['field'] == 'SignInAudience' and row['appId'] in accepted,
@@ -286,6 +286,7 @@ def main():
     parser.add_argument('--candidate-sha256')
     parser.add_argument('--previous-candidate', type=Path)
     parser.add_argument('--previous-candidate-sha256')
+    parser.add_argument('--rebase', action='store_true', help='Verify a candidate carried onto a new public catalog')
     parser.add_argument('--saved-report', type=Path, help='Read a saved full packet without rebuilding it')
     parser.add_argument('--saved-report-sha256', help='Independent SHA-256 of the saved full packet')
     views = parser.add_mutually_exclusive_group()
@@ -299,6 +300,8 @@ def main():
             parser.error(f'Supply a path and its SHA-256 for --{name.replace("_", "-")}')
     if args.saved_report and any(getattr(args, name) for name in round_options):
         parser.error('Use a saved report or the original round inputs')
+    if args.rebase and not (args.candidate and args.previous_candidate):
+        parser.error('Use --rebase with a pinned current and previous candidate')
     if not args.saved_report and not (args.baseline and args.review_bundle):
         parser.error('Supply both pinned review rounds or a pinned saved report')
     if args.saved_report and not (args.summary or args.app_id):

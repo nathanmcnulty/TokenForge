@@ -153,7 +153,8 @@ manifest and audit digests with `rollback.json` before switching.
 
 Prepare a follow-up round from the exact review bundle that backed the
 previous candidate. Keep the same public catalog pin for the candidate
-chain. Pass `--previous-candidate` and `--previous-candidate-sha256` to
+chain or use the rebase procedure below when it advances. Pass
+`--previous-candidate` and `--previous-candidate-sha256` to
 `cases --actionable`, `stage` and `verify`. The previous candidate stays
 available as its own trusted snapshot and has an independently retained
 digest.
@@ -166,6 +167,26 @@ be staged again, and conflicting latest observations stay open. The Git
 candidate is a child of the previous private candidate. Use the earlier
 private candidate's snapshot, manifest, audit and revision for rollback
 and check its exact pin and hashes against the new `rollback.json`.
+
+### Carry decisions onto a newer public catalog
+
+Prepare the next review round with the new public commit and use the
+previous candidate's review round as `--previous`. The new commit must
+descend from the earlier public pin. Use `--rebase` with the previous
+candidate flags when staging or verifying. To carry decisions without a
+new readback, use an acceptance file with the new round digest and an empty
+`decisions` array.
+
+The candidate starts from the new public tree and reapplies only the
+previously reviewed private audience fields. If a reviewed AppId has left
+the verified partition or its public audience evidence has changed, staging
+stops with the exact AppId for reconciliation. It also stops if the app
+has left the review cohort. A carried decision retains its original date
+and appears as `carried` in the candidate diff.
+
+The new public commit is the Git parent. The rollback receipt still points
+to the earlier private candidate and its exact manifest and audit digests.
+Use `--rebase` when including the rebased candidate in a refresh report.
 
 ## Measure the refresh
 

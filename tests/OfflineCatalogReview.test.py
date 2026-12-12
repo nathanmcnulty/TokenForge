@@ -524,6 +524,45 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(result['baseline']['catalogCommit'], first_receipt['catalogCommit'])
         self.assertEqual(result['current']['catalogCommit'], self.pin)
 
+    def test_token_freshness_uses_observation_dates_and_pinned_sources(self):
+        first, first_receipt = self.prepare('before-freshness', self.plan())
+        fixture = FIXTURE['FIXTURE']
+        observation = fixture['observation']
+        self.write(fixture['FIRST'], fixture['chunk'](
+            observation(ObservedAt='2026-11-12T00:00:00Z', Scopes=['Example.Read']),
+            observation(ObservedAt='2026-12-01T00:00:00Z', Scopes=['Recent.Read'], SignatureValidated=True),
+        ))
+        self.write(fixture['SECOND'], fixture['chunk'](
+            observation(ObservedAt='2026-10-13T00:00:00Z', Scopes=['Example.Read'], SignatureValidated=True),
+            observation(ObservedAt='2026-12-13T00:00:00Z', Scopes=['Example.Read', 'Future.Read'], SignatureValidated=True),
+        ))
+        self.commit()
+        second, second_receipt = self.prepare('after-freshness', self.plan(), (first, first_receipt))
+        args = [sys.executable, '-B', FILES / 'scripts/Report-TokenForgeCatalogRefresh.py',
+                '--catalog-repo', self.repo, '--baseline', first, '--baseline-sha256', first_receipt['bundleSha256'],
+                '--review-bundle', second, '--review-bundle-sha256', second_receipt['bundleSha256'], '--token-freshness']
+        raw = subprocess.check_output([*args, '--token-freshness-days', '30'], timeout=20)
+        self.assertEqual(raw, subprocess.check_output([*args, '--token-freshness-days', '30'], timeout=20))
+        result = json.loads(raw)
+        self.assertEqual(result['asOf'], '2026-12-12')
+        self.assertEqual(result['current']['statuses'], {'recent': 1, 'stale': 1, 'futureOnly': 1})
+        self.assertEqual(result['current']['pairScopesWithFutureObservations'], 2)
+        self.assertEqual(result['current']['pairScopesWithSignatureValidatedObservation'], 2)
+        example, future, removed = result['reviewQueue']
+        self.assertEqual([row['scope'] for row in result['reviewQueue']], ['Example.Read', 'Future.Read', 'openid'])
+        self.assertEqual(example['current']['ageDays'], 30)
+        self.assertEqual(example['current']['latestObservation']['sourceSha256'], digest(self.repo / fixture['FIRST']))
+        self.assertEqual(example['current']['latestObservation']['observedAt'], '2026-11-12T00:00:00.0000000Z')
+        self.assertEqual(example['current']['latestSignatureValidated']['observedAt'], '2026-10-13T00:00:00.0000000Z')
+        self.assertEqual(example['current']['latestFuture']['observedAt'], '2026-12-13T00:00:00.0000000Z')
+        self.assertIsNone(future['current']['latestSignatureValidated'])
+        self.assertIsNone(removed['current'])
+        self.assertIn({'baseline': 'stale', 'current': 'absentFromSuppliedAudit', 'count': 1}, result['statusChanges'])
+        limited = json.loads(subprocess.check_output([*args, '--token-freshness-limit', '1'], timeout=20))
+        self.assertEqual(limited['staleAfterDays'], 365)
+        self.assertEqual(limited['matchingReviewItems'], 3)
+        self.assertEqual([row['scope'] for row in limited['reviewQueue']], ['Example.Read'])
+
     def test_rebase_preflight_lists_all_blockers_without_writing_candidate(self):
         fixture = FIXTURE['FIXTURE']
         path = fixture['FIRST']

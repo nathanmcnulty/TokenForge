@@ -300,7 +300,101 @@ def scope_gaps(old, new, baseline_pin, current_pin, limit, source):
     }
 
 
+def token_dates(audit, as_of, stale_days):
+    dates = defaultdict(dict)
+    sources = {entry['path']: entry['sha256'] for entry in audit['scopeSources']}
+    cutoff = as_of.isoformat()
+    for pair in audit['pairs']:
+        for row in pair['tokenScopeObservations']:
+            observed = utc_timestamp(row['ObservedAt']) + 'Z'
+            location = row['SourcePath']
+            if location not in sources or not rounds.SHA256.fullmatch(sources[location]):
+                raise rounds.ReviewInputError('A token observation is missing its pinned scope export')
+            future = observed[:10] > cutoff
+            roles = ['latestFuture'] if future else ['latestObservation']
+            if not future and row['SignatureValidated']:
+                roles.append('latestSignatureValidated')
+            entry = {'observedAt': observed, 'sourcePath': location, 'sourceSha256': sources[location],
+                     'signatureValidated': row['SignatureValidated']}
+            order = observed, row['SignatureValidated'], location
+            for scope in row['Scopes']:
+                scope_dates = dates[pair['AppId'], pair['ResourceId'], scope]
+                for role in roles:
+                    if role not in scope_dates or order > scope_dates[role][0]:
+                        scope_dates[role] = order, entry
+
+    result = {}
+    for key, observations in dates.items():
+        values = {role: observations[role][1] if role in observations else None
+                  for role in ('latestObservation', 'latestSignatureValidated', 'latestFuture')}
+        latest = values['latestObservation']
+        age = (as_of - rounds.plain_date(latest['observedAt'][:10])).days if latest else None
+        state = 'futureOnly' if age is None else 'stale' if age >= stale_days else 'recent'
+        result[key] = {'status': state, 'ageDays': age, **values}
+    return result
+
+
+def token_freshness(args):
+    catalog_pins = {}
+    verifier = rounds.AuditVerifier()
+    baseline_catalog, old_receipt, old_audit, _, _ = pinned_round(
+        args.catalog_repo, args.baseline, args.baseline_sha256, catalog_pins, verifier)
+    current_catalog, new_receipt, new_audit, _, plan = pinned_round(
+        args.catalog_repo, args.review_bundle, args.review_bundle_sha256, catalog_pins, verifier)
+    require_adjacent(old_receipt, new_receipt, args.baseline_sha256)
+    verified = set(baseline_catalog.partition(True)['Applications'])
+    current_verified = verified if current_catalog.commit == baseline_catalog.commit else set(
+        current_catalog.partition(True)['Applications'])
+    if verified != set(old_audit['catalog']['verifiedIds']) or current_verified != set(new_audit['catalog']['verifiedIds']):
+        raise rounds.ReviewInputError('Verified AppIds differ from the audit denominator')
+    as_of = rounds.plain_date(plan['asOf'])
+    stale_days = args.token_freshness_days if args.token_freshness_days is not None else plan['staleAfterDays']
+    before = token_dates(old_audit, as_of, stale_days)
+    current = token_dates(new_audit, as_of, stale_days)
+
+    def totals(receipt, pin, rows):
+        return {
+            'bundleSha256': pin, 'catalogCommit': receipt['catalogCommit'], 'pairScopes': len(rows),
+            'statuses': {status: sum(row['status'] == status for row in rows.values())
+                         for status in ('recent', 'stale', 'futureOnly')},
+            'pairScopesWithSignatureValidatedObservation': sum(
+                row['latestSignatureValidated'] is not None for row in rows.values()),
+            'pairScopesWithFutureObservations': sum(row['latestFuture'] is not None for row in rows.values()),
+        }
+
+    missing = 'absentFromSuppliedAudit'
+    transitions = Counter()
+    queue = []
+    for app, resource, scope in sorted(before.keys() | current.keys()):
+        key = app, resource, scope
+        old, new = before.get(key), current.get(key)
+        old_state, new_state = (row['status'] if row else missing for row in (old, new))
+        if old_state != new_state:
+            transitions[old_state, new_state] += 1
+        if new is None or new_state != 'recent' or new['latestFuture'] is not None:
+            queue.append({'appId': app, 'resourceId': resource, 'scope': scope, 'baseline': old, 'current': new})
+    queue.sort(key=lambda row: (
+        0 if row['current'] and row['current']['latestFuture'] else 1 if row['current'] else 2,
+        -(row['current']['ageDays'] or 0) if row['current'] else 0, row['appId'], row['resourceId'], row['scope'],
+    ))
+    limit = args.token_freshness_limit if args.token_freshness_limit is not None else 50
+    return {
+        'format': 'TokenForgeCatalogTokenFreshness', 'schemaVersion': 1,
+        'asOf': as_of.isoformat(), 'staleAfterDays': stale_days,
+        'baseline': totals(old_receipt, args.baseline_sha256, before),
+        'current': totals(new_receipt, args.review_bundle_sha256, current),
+        'statusChanges': [{'baseline': old, 'current': new, 'count': count}
+                          for (old, new), count in sorted(transitions.items())],
+        'matchingReviewItems': len(queue), 'reviewLimit': limit or None,
+        'reviewQueue': queue[:limit] if limit else queue,
+        'meaning': 'Freshness measures UTC dates of supplied token observations. Future-dated observations do not '
+                   'contribute to age. Absence from a round does not demonstrate revocation or loss of access.',
+    }
+
+
 def report(args):
+    if args.token_freshness:
+        return token_freshness(args)
     catalog_pins = {}
     audit_verifier = rounds.AuditVerifier()
     selection = (args.app_id, args.resource_id) if args.app_id else None
@@ -626,6 +720,10 @@ def main():
     views.add_argument('--sources', action='store_true', help='Attribute scope and configuration coverage to individual sources')
     views.add_argument('--scope-gaps', action='store_true',
                        help='Rank exact pairs by scopes with only one supplied evidence category')
+    views.add_argument('--token-freshness', action='store_true',
+                       help='Review stale, future-dated, or missing token observations by exact pair and scope')
+    parser.add_argument('--token-freshness-days', type=int, help='Use this stale threshold in days instead of the current plan')
+    parser.add_argument('--token-freshness-limit', type=int, help='Return up to this many review items (default 50, 0 for all)')
     parser.add_argument('--scope-gap-limit', type=int, help='Return up to this many queued pairs (default 50, 0 for all)')
     parser.add_argument('--scope-gap-source', choices=KINDS, help='Rank single-category scopes from this source category')
     pair_views = parser.add_mutually_exclusive_group()
@@ -651,8 +749,15 @@ def main():
         parser.error('Use a saved report or the original round inputs')
     if args.rebase and not (args.candidate and args.previous_candidate):
         parser.error('Use --rebase with a pinned current and previous candidate')
-    if (args.sources or args.scope_gaps) and (args.saved_report or args.candidate or args.previous_candidate):
-        parser.error('Use --sources or --scope-gaps with the two pinned input rounds')
+    if (args.sources or args.scope_gaps or args.token_freshness) and (
+            args.saved_report or args.candidate or args.previous_candidate):
+        parser.error('Use --sources, --scope-gaps, or --token-freshness with the two pinned input rounds')
+    if (args.token_freshness_days is not None or args.token_freshness_limit is not None) and not args.token_freshness:
+        parser.error('Use token freshness options with --token-freshness')
+    if args.token_freshness_days is not None and not 1 <= args.token_freshness_days <= 3650:
+        parser.error('--token-freshness-days must be from 1 to 3650')
+    if args.token_freshness_limit is not None and args.token_freshness_limit < 0:
+        parser.error('--token-freshness-limit must be zero or positive')
     if (args.scope_gap_limit is not None or args.scope_gap_source) and not args.scope_gaps:
         parser.error('Use scope gap options with --scope-gaps')
     if args.scope_gap_limit is not None and args.scope_gap_limit < 0:
@@ -673,7 +778,7 @@ def main():
     args.queue_limit = args.queue_limit if args.queue_limit is not None else MAX_TIMELINE_PAIRS
     if pair_view and (not (args.pair or args.pair_queue or args.resource_id and args.app_id)
                       or args.saved_report or args.candidate or args.previous_candidate or args.summary
-                      or args.sources or args.scope_gaps):
+                      or args.sources or args.scope_gaps or args.token_freshness):
         parser.error('Use --timeline or --scope-evidence with pinned rounds and exact pair selectors')
     if args.via_round and not pair_view:
         parser.error('Use --via-round with --timeline or --scope-evidence')

@@ -357,6 +357,9 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertNotEqual(reopened['evidenceSha256'], audited['evidenceSha256'])
         self.assertEqual(reopened['history'], carried['history'])
         self.assertEqual(self.case(refreshed[0], 'IdentifierUris')['state'], 'cleared')
+        self.run_command('draft-decisions', '--bundle', refreshed[0], '--bundle-sha256',
+                         refreshed[1]['bundleSha256'], '--decided-on', '2026-12-12', '--decision',
+                         self.case(refreshed[0], 'IdentifierUris')['caseId'], 'open', 'Check again.', ok=False)
 
         stale = self.decision(refreshed[1]['bundleSha256'], audited)
         rejected, _ = self.review(refreshed, 'rejected', stale, ok=False)
@@ -388,6 +391,78 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(b'Review cases and history do not reproduce', result.stderr)
         self.assertFalse(result.stdout)
+
+    def test_draft_explicit_decisions_then_review_and_replay(self):
+        bundle, receipt = self.prepare('prepared', self.plan(
+            self.readback('2025-12-01', 'AzureADMyOrg'),
+            self.readback('2026-12-10', 'AzureADMultipleOrgs'),
+        ))
+        pin = receipt['bundleSha256']
+        first, second = json.loads((bundle / 'cases.json').read_bytes())[:2]
+        first_args = ('--decision', first['caseId'], 'acknowledged', 'Preserve the conflicting claims.')
+        second_args = ('--decision', second['caseId'], 'needsFollowup', 'Check the remaining evidence.')
+        command = (sys.executable, '-B', SCRIPT, 'draft-decisions', '--bundle', bundle)
+
+        def run_draft(*arguments, pin=pin, status=0):
+            result = subprocess.run([*command, '--bundle-sha256', pin, *arguments],
+                                    cwd=self.repo, capture_output=True, timeout=25)
+            self.assertEqual(result.returncode, status, result.stderr.decode())
+            if status:
+                self.assertEqual(result.stdout, b'')
+            else:
+                self.assertEqual(result.stderr, b'')
+            return result.stdout
+
+        def inputs():
+            paths = [*bundle.rglob('*'), self.repo / 'plan.json', self.repo / 'capture.json', self.baseline]
+            return {path: digest(path) for path in paths if path.is_file()}
+
+        original = inputs()
+        date_args = ('--decided-on', '2026-12-13')
+        raw = run_draft(*date_args, *second_args, *first_args)
+        self.assertEqual(json.loads(raw), {
+            'format': 'TokenForgeCatalogReviewDecisions', 'schemaVersion': 1,
+            'bundleSha256': pin, 'decidedOn': date_args[1], 'decisions': [
+                {'caseId': row['caseId'], 'evidenceSha256': row['evidenceSha256'],
+                 'state': args[2], 'reason': args[3]}
+                for row, args in ((second, second_args), (first, first_args))
+            ],
+        })
+        for invalid in (('--decision', f'{APP}/not-a-field', 'open', 'Unknown case.'),
+                        ('--decision', '', 'open', 'Missing case ID.'),
+                        first_args, (*second_args[:2], 'cleared', second_args[3]),
+                        (*second_args[:3], '   ')):
+            with self.subTest(invalid=invalid):
+                run_draft(*date_args, *first_args, *invalid, status=1)
+        run_draft('--decided-on', '2026-12-11', *first_args, status=1)
+        run_draft('--decided-on', '20261213', *first_args, status=1)
+        run_draft(*date_args, status=2)
+        run_draft(*first_args, status=2)
+        run_draft(*date_args, *(first_args * 26), status=2)
+        run_draft(*date_args, *first_args, pin='0' * 64, status=1)
+        self.assertEqual(inputs(), original)
+
+        tampered = bundle / 'baseline.json'
+        baseline_raw = tampered.read_bytes()
+        tampered.write_bytes(baseline_raw + b'\n')
+        run_draft(*date_args, *first_args, status=1)
+        tampered.write_bytes(baseline_raw)
+
+        draft = self.repo / 'draft.json'
+        draft.write_bytes(raw)
+        reviewed, reviewed_receipt = self.review((bundle, receipt), 'reviewed', draft)
+        reviewed_pin = reviewed_receipt['bundleSha256']
+        self.assertEqual((reviewed / 'review-decisions.json').read_bytes(), raw)
+        rows = {row['caseId']: row for row in json.loads((reviewed / 'cases.json').read_bytes())}
+        self.assertEqual(rows[first['caseId']]['state'], 'acknowledged')
+        self.assertEqual(rows[second['caseId']]['state'], 'needsFollowup')
+        self.run_command('draft-decisions', '--bundle', reviewed, '--bundle-sha256', reviewed_pin,
+                         '--decided-on', '2026-12-12', *first_args, ok=False)
+        replayed = json.loads(self.replay_chain_cli('--round', bundle, pin, '--round', reviewed, reviewed_pin))
+        self.assertEqual(replayed['rounds'][-1]['decisionSha256'], digest(draft))
+        self.assertEqual(replayed['rounds'][-1]['casesSha256'], digest(reviewed / 'cases.json'))
+        self.assertEqual(draft.read_bytes(), raw)
+        self.assertEqual(inputs(), original)
 
     def test_case_progress_from_verified_prepared_and_decision_rounds(self):
         old = self.readback('2025-12-01', 'AzureADMyOrg')

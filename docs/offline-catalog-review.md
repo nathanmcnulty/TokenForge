@@ -65,7 +65,11 @@ python3 -B scripts/Run-TokenForgeCatalogReview.py cases \
 
 Use `nextOffset` with the same filters to continue. `--case-id` retrieves
 one exact case with claims and decision history. To list cleared cases,
-select `--state cleared`.
+select `--state cleared`. Add `--actionable` to list active sign-in audience
+conflicts with a dated directory readback that supports a private candidate.
+The latest observations must agree as of the round date. Open the exact case
+to review its full evidence and use the returned `eligibleClaimSha256`
+to bind your selection.
 
 To inspect the same results through CLI or MCP, first verify the bundle, then
 use its `snapshot/`, `trusted-v3.json` and `audit.json` with the trusted local
@@ -101,3 +105,46 @@ Each step works with local inputs. The manifest verifies integrity and
 internal evidence bindings. The provenance and meaning of a source still
 require review. Follow the [retention runbook](evidence-retention.md) to keep
 the output pin, source revision and decision history findable.
+
+## Stage and verify a private audience candidate
+
+An acceptance records the latest supported configuration as of its
+observation date. The prior claims and their dates stay visible alongside the
+selected value. Review the exact AppId, value, readback source and date
+before selecting it. If the latest observations disagree, leave the case open.
+An app with an existing catalog audience decision needs separate reconciliation.
+
+Create a private acceptance JSON file with `format` set to
+`TokenForgePrivateAudienceAcceptance`, integer `schemaVersion` 1, the
+`reviewBundleSha256`, and an ISO date `acceptedOn` on or after the review
+date. Every entry in `decisions` supplies the exact `caseId`, the
+`caseEvidenceSha256` from the case's `evidenceSha256`, a selected
+`claimSha256` and a short `reason`.
+
+```sh
+python3 -B scripts/Stage-TokenForgeCatalogAudienceReview.py stage \
+  --catalog-repo "$catalog_repo" \
+  --review-bundle "$private_root/round-001" --review-bundle-sha256 "$round_sha256" \
+  --acceptance "$acceptance" --acceptance-sha256 "$acceptance_sha256" \
+  --output "$private_root/audience-candidate"
+```
+
+The result includes the candidate Git commit, exact parent and
+`candidateBundleSha256`. The directory contains a local Git bundle, a semantic
+`candidate-diff.json` and a trusted v3 snapshot for CLI and MCP. The existing
+source repository refs are untouched. Store the candidate and its digest
+privately. Public release requires its own review.
+
+```sh
+python3 -B scripts/Stage-TokenForgeCatalogAudienceReview.py verify \
+  --catalog-repo "$catalog_repo" \
+  --review-bundle "$private_root/round-001" --review-bundle-sha256 "$round_sha256" \
+  --candidate "$private_root/audience-candidate" --candidate-sha256 "$candidate_sha256"
+```
+
+Run the exact-pair CLI and MCP lookups using the candidate's snapshot,
+manifest, audit and revision. Read the selected value at
+`Audit.Metadata.SignInAudience.reviewedValue` and check the prior claims
+under `claims`. To roll back, use the original round's snapshot, manifest,
+audit and revision together. Verify the original bundle and compare its
+manifest and audit digests with `rollback.json` before switching.

@@ -261,6 +261,28 @@ def state_counts(rows):
     return {state: sum(row['state'] == state for row in rows) for state in sorted(CASE_STATES)}
 
 
+def eligible_audience_claims(case, as_of):
+    if (case['field'] != 'SignInAudience' or case['reason'] != 'conflict'
+            or case['state'] in ('cleared', 'outsideCurrentCohort')):
+        return {}
+    observed = [claim for claim in case['metadata']['claims']
+                if claim['source'].get('evidenceDateKind') == 'observation']
+    if not observed:
+        return {}
+    latest = max(plain_date(claim['source']['evidenceDate']) for claim in observed)
+    if latest > as_of:
+        return {}
+    latest_claims = [claim for claim in observed if claim['source']['evidenceDate'] == latest.isoformat()]
+    if len({claim['value'] for claim in latest_claims}) != 1:
+        return {}
+    return {digest(canonical(claim)): claim for claim in latest_claims
+            if claim['value'] in audit_tool.AUDIENCES
+            and claim['source']['kind'] == 'approvedDirectoryReadback'
+            and claim['source'].get('locator') == 'signInAudience'
+            and claim['source'].get('recordKind') in ('applicationRegistration', 'applicationBackedServicePrincipal')
+            and isinstance(claim['source'].get('sha256'), str) and SHA256.fullmatch(claim['source']['sha256'])}
+
+
 def seal(stage, revision, previous, decisions, cases):
     receipt = {'format': 'TokenForgeCatalogReviewBundle', 'schemaVersion': 1, 'catalogCommit': revision,
                'previousBundleSha256': previous, 'decisionSha256': decisions,
@@ -358,13 +380,20 @@ def browse(args, receipt, cases):
                 (row['state'] == args.state if args.state else row['state'] not in ('cleared', 'outsideCurrentCohort'))
                 and (args.reason is None or row['reason'] == args.reason)
                 and (args.field is None or row['field'] == args.field)]
+    eligible = {}
+    if args.actionable:
+        plan = decode(file_bytes(args.bundle / 'plan.json', MAX_RECEIPT, receipt['files']['plan.json']))
+        as_of = plain_date(plan['asOf'])
+        eligible = {row['caseId']: sorted(eligible_audience_claims(row, as_of)) for row in filtered}
+        filtered = [row for row in filtered if eligible[row['caseId']]]
     page = filtered[args.offset:args.offset + args.limit]
     result.update(count=len(filtered), offset=args.offset,
                   nextOffset=args.offset + len(page) if args.offset + len(page) < len(filtered) else None,
                   cases=[{'caseId': row['caseId'], 'evidenceSha256': row['evidenceSha256'],
                           'state': row['state'], 'reason': row['reason'],
                           'latestObservationDate': row['latestObservationDate'],
-                          'claimCount': len(row['metadata']['claims'])} for row in page])
+                          'claimCount': len(row['metadata']['claims']),
+                          **({'eligibleClaimSha256': eligible[row['caseId']]} if args.actionable else {})} for row in page])
     return result
 
 
@@ -395,6 +424,7 @@ def main():
             target.add_argument('--case-id')
             target.add_argument('--state', choices=sorted(CASE_STATES))
             target.add_argument('--reason', choices=CASE_REASONS)
+            target.add_argument('--actionable', action='store_true', help='List audience cases with an eligible dated readback')
             target.add_argument('--field', choices=audit_tool.FIELDS)
             target.add_argument('--offset', type=int, default=0)
             target.add_argument('--limit', type=int, default=25)
@@ -405,7 +435,8 @@ def main():
                 parser.error(f'Supply --{name} with --{name}-sha256')
     if args.command == 'cases' and (not 1 <= args.limit <= 100 or args.offset < 0):
         parser.error('Use a limit from 1 to 100 and a non-negative offset')
-    if args.command == 'cases' and args.case_id and (args.state or args.reason or args.field or args.offset or args.limit != 25):
+    if args.command == 'cases' and args.case_id and (args.state or args.reason or args.field or args.actionable
+                                                   or args.offset or args.limit != 25):
         parser.error('Use --case-id alone for exact case details')
     try:
         if args.command in ('verify', 'cases'):

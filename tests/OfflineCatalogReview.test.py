@@ -131,6 +131,74 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         rejected, _ = self.review(refreshed, 'rejected', stale, ok=False)
         self.assertFalse(rejected.exists())
 
+    def test_stage_private_audience_and_verify_exact_parent(self):
+        old = self.readback('2025-12-01', 'AzureADMyOrg')
+        current = self.readback('2026-12-10', 'AzureADMultipleOrgs')
+        bundle, summary = self.prepare('round', self.plan(old, current))
+        pin = summary['bundleSha256']
+        case_args = ('--bundle', bundle, '--bundle-sha256', pin)
+        page = self.run_command('cases', *case_args, '--actionable')
+        self.assertEqual(page['count'], 1)
+        row = page['cases'][0]
+        case = self.case(bundle, 'SignInAudience')
+        self.assertEqual(row['caseId'], case['caseId'])
+        selected, = row['eligibleClaimSha256']
+        approval = {'format': 'TokenForgePrivateAudienceAcceptance', 'schemaVersion': 1,
+                    'reviewBundleSha256': pin, 'acceptedOn': '2026-12-12',
+                    'decisions': [{'caseId': row['caseId'], 'caseEvidenceSha256': row['evidenceSha256'],
+                                   'claimSha256': selected, 'reason': 'Prefer the latest dated observation.'}]}
+        acceptance = self.repo / 'acceptance.json'
+        candidate = self.repo / 'candidate'
+        tool = FILES / 'scripts/Stage-TokenForgeCatalogAudienceReview.py'
+
+        def stage(command, *options, ok=True):
+            run = subprocess.run([sys.executable, '-B', tool, command, '--catalog-repo', self.repo,
+                                  '--review-bundle', bundle, '--review-bundle-sha256', pin, *options],
+                                 capture_output=True, timeout=25)
+            self.assertEqual(run.returncode, 0 if ok else 1, run.stderr.decode())
+            if ok:
+                return json.loads(run.stdout)
+            self.assertFalse(run.stdout)
+
+        def stage_approval(output, ok=True):
+            self.write(acceptance.name, approval)
+            return stage('stage', '--acceptance', acceptance, '--acceptance-sha256',
+                         digest(acceptance), '--output', output, ok=ok)
+
+        refs = subprocess.check_output(['git', '-C', self.repo, 'show-ref'])
+        receipt = stage_approval(candidate)
+        self.assertEqual(receipt, stage('verify', '--candidate', candidate,
+                                        '--candidate-sha256', receipt['candidateBundleSha256']))
+        self.assertEqual(receipt['parentCommit'], self.pin)
+        self.assertEqual(receipt['changedApps'], 1)
+        self.assertEqual(receipt['rollback']['trustedManifestSha256'], digest(bundle / 'trusted-v3.json'))
+        for name in ('applications.json', 'applications.non-verified.json'):
+            self.assertEqual((candidate / 'snapshot' / name).read_bytes(), (bundle / 'snapshot' / name).read_bytes())
+        audit = json.loads((candidate / 'audit.json').read_bytes())
+        entry = next(client for client in audit['clients'] if client['AppId'] == APP)
+        self.assertEqual(entry['catalogVerification']['SignInAudience'], current['signInAudience'])
+        audience = entry['after']['SignInAudience']
+        self.assertEqual(audience['reviewedValue']['value'], current['signInAudience'])
+        self.assertEqual(audience['claims'], case['metadata']['claims'])
+        self.assertEqual(audience['status'], 'conflicting')
+        self.assertEqual(refs, subprocess.check_output(['git', '-C', self.repo, 'show-ref']))
+
+        approval['decisions'][0]['claimSha256'] = '0' * 64
+        rejected = self.repo / 'rejected'
+        stage_approval(rejected, ok=False)
+        self.assertFalse(rejected.exists())
+        (candidate / 'rollback.json').write_text('{}')
+        stage('verify', '--candidate', candidate, '--candidate-sha256',
+              receipt['candidateBundleSha256'], ok=False)
+
+    def test_actionable_skips_disagreeing_latest_observations(self):
+        rows = [self.readback('2026-12-10', 'AzureADMyOrg'),
+                self.readback('2026-12-10', 'AzureADMultipleOrgs')]
+        bundle, receipt = self.prepare('round', self.plan(*rows))
+        args = ('--bundle', bundle, '--bundle-sha256', receipt['bundleSha256'], '--reason', 'conflict')
+        self.assertGreater(self.run_command('cases', *args)['count'], 0)
+        self.assertEqual(self.run_command('cases', *args, '--actionable')['count'], 0)
+
     def test_refuses_changed_input_pin_and_output_collision(self):
         plan = self.plan(self.readback('2026-12-12', 'AzureADMyOrg'))
         bundle, summary = self.prepare('stage', plan)

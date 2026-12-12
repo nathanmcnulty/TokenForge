@@ -204,6 +204,24 @@ The new public commit is the Git parent. The rollback receipt still points
 to the earlier private candidate and its exact manifest and audit digests.
 Use `--rebase` when including the rebased candidate in a refresh report.
 
+Run preflight before creating an acceptance or staging the candidate:
+
+```sh
+python3 -B scripts/Stage-TokenForgeCatalogAudienceReview.py preflight \
+  --catalog-repo "$catalog_repo" \
+  --review-bundle "$private_root/round-002" --review-bundle-sha256 "$next_round_sha256" \
+  --previous-candidate "$private_root/audience-candidate" \
+  --previous-candidate-sha256 "$candidate_sha256"
+```
+
+The JSON result lists all previous decisions with their blockers and the
+names of any changed public audience fields. It also shows the earliest
+acceptance date and newer eligible claim digests for carryable apps.
+Automated callers can gate staging on `canCarryAll`. A valid preflight
+returns JSON even with blockers. Invalid inputs produce a nonzero exit.
+Preflight imports the previous bundle into temporary Git storage for
+verification. It leaves the source repository and candidate files untouched.
+
 ## Measure the refresh
 
 Generate the private refresh packet for adjacent rounds. It includes the

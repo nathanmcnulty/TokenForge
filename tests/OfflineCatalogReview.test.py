@@ -285,6 +285,61 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         ], timeout=20))
         return snapshot, evidence
 
+    def test_rebase_preflight_lists_all_blockers_without_writing_candidate(self):
+        fixture = FIXTURE['FIXTURE']
+        path = fixture['FIRST']
+        chunk = json.loads((self.repo / path).read_bytes())
+        chunk['Observations'].extend((fixture['observation'](APP, APP), fixture['observation'](RESOURCE, APP)))
+        self.write(path, chunk)
+        snapshot, evidence = self.make_native_snapshot()
+        older = self.readback('2026-12-09', 'AzureADMyOrg')
+        newer = self.readback('2026-12-12', 'AzureADMultipleOrgs')
+        first, baseline = self.prepare('prior-round', self.plan(older, newer, dict(older, appId=RESOURCE),
+                                                                dict(newer, appId=RESOURCE)))
+        pin = baseline['bundleSha256']
+        choices = self.run_command('cases', '--bundle', first, '--bundle-sha256', pin, '--actionable')['cases']
+        self.assertEqual(len(choices), 2)
+        acceptance = self.repo / 'selection.json'
+        self.write(acceptance.name, {'format': 'TokenForgePrivateAudienceAcceptance', 'schemaVersion': 1,
+                                     'reviewBundleSha256': pin, 'acceptedOn': '2026-12-12',
+                                     'decisions': [{'caseId': row['caseId'], 'caseEvidenceSha256': row['evidenceSha256'],
+                                                    'claimSha256': row['eligibleClaimSha256'][0],
+                                                    'reason': 'Synthetic approved observation.'} for row in choices]})
+        executable = (sys.executable, '-B', FILES / 'scripts/Stage-TokenForgeCatalogAudienceReview.py')
+        candidate = self.repo / 'prior-candidate'
+        raw = subprocess.check_output([*executable, 'stage', '--catalog-repo', self.repo, '--review-bundle', first,
+                                       '--review-bundle-sha256', pin, '--acceptance', acceptance,
+                                       '--acceptance-sha256', digest(acceptance), '--output', candidate], timeout=20)
+        previous = json.loads(raw)
+        del snapshot['Applications'][RESOURCE]
+        del evidence['Applications'][RESOURCE]
+        evidence['Applications'][APP]['SignInAudience'] = 'AzureADMyOrg'
+        self.write('applications.json', snapshot)
+        self.write('applications.verified-evidence.json', evidence)
+        self.git('add', '--', 'applications.json', 'applications.verified-evidence.json')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Advance the public fixture')
+        self.pin = self.git('rev-parse', 'HEAD')
+        next_round, summary = self.prepare('next-round', self.plan(as_of='2026-12-13'), (first, baseline))
+        refs = self.git('show-ref')
+        object_counts = self.git('count-objects', '-v')
+        arguments = ('--catalog-repo', self.repo, '--review-bundle', next_round,
+                     '--review-bundle-sha256', summary['bundleSha256'],
+                     '--previous-candidate', candidate, '--previous-candidate-sha256', previous['candidateBundleSha256'])
+        raw = subprocess.check_output([*executable, 'preflight', *arguments], timeout=20)
+        self.assertEqual(raw, subprocess.check_output([*executable, 'preflight', *arguments], timeout=20))
+        result = json.loads(raw)
+        self.assertFalse(result['canCarryAll'])
+        self.assertEqual(result['blockedCount'], 2)
+        rows = {row['appId']: row for row in result['decisions']}
+        self.assertEqual(rows[APP]['blockers'], ['publishedAudienceChanged'])
+        self.assertEqual(rows[APP]['changedPublicFields'], ['SignInAudience'])
+        self.assertEqual(rows[RESOURCE]['blockers'], ['verifiedMembershipChanged', 'outsideReviewCohort'])
+        self.assertEqual(result['earliestAcceptanceDate'], '2026-12-13')
+        self.assertEqual(result['rollback']['catalogCommit'], previous['candidateCommit'])
+        self.assertEqual(refs, self.git('show-ref'))
+        self.assertEqual(object_counts, self.git('count-objects', '-v'))
+
     def test_successive_refresh_confirms_supersedes_and_measures_grant_only_pair(self):
         snapshot, evidence = self.make_native_snapshot()
 
@@ -450,6 +505,13 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         attrs['SourceClaims'][0]['Name'] = 'Fresh public catalog label'
         bump_public('applications.json', snapshot)
         new_public = self.prepare('round-new-public', self.plan(as_of='2026-12-14'), third)
+        preflight = json.loads(execute('Stage-TokenForgeCatalogAudienceReview.py', 'preflight',
+                                       '--review-bundle', new_public[0],
+                                       '--review-bundle-sha256', new_public[1]['bundleSha256'],
+                                       '--previous-candidate', three[0],
+                                       '--previous-candidate-sha256', three[1]['candidateBundleSha256']))
+        self.assertTrue(preflight['canCarryAll'])
+        self.assertEqual(preflight['carryableCount'], 1)
         stage(new_public, 'candidate-implicit-rebase', three, ok=False)
         rebased = stage(new_public, 'candidate-rebased', three, rebase=True)
         self.assertEqual(rebased[1]['parentCommit'], self.pin)

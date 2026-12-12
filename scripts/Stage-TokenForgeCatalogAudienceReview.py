@@ -29,6 +29,7 @@ class CandidateParent:
     prior: dict
     rollback: dict
     carried: dict
+    rebase_rows: list | None = None
 
 
 def selected_claims(acceptance, parent_pin, case_rows, *, allow_empty=False):
@@ -57,6 +58,10 @@ def selected_claims(acceptance, parent_pin, case_rows, *, allow_empty=False):
 
 
 def candidate_documents(context, selected, acceptance_sha, day):
+    blocked = [row for row in (context.rebase_rows or ()) if row['blockers']]
+    if blocked:
+        raise ERROR(f'Cannot carry {len(blocked)} prior audience decisions, starting with {blocked[0]["appId"]}. '
+                    'Run preflight for details.')
     documents = [decode(read_blob(context.parent, name)[0]) for name in CATALOG_PATHS]
     evidence = documents[2]['Applications']
     changes = []
@@ -208,25 +213,37 @@ def previous_review(root, pin, round_receipt):
     return previous, prior
 
 
-def carry_audience(old_public, new_public, private_evidence, app_ids):
+def assess_carry(old_public, new_public, private_evidence, app_ids, cohort):
     old = old_public.verified_evidence()
     new = new_public.verified_evidence()
     retained = new_public.partition(True)['Applications']
     carried = {}
+    rows = []
     for app in sorted(app_ids):
-        if app not in retained or app not in old or app not in new:
-            raise ERROR(f'Cannot carry the decision for {app}: verified membership changed')
-        old_fields = {key: old[app][key] for key in AUDIENCE_FIELDS if key in old[app]}
-        new_fields = {key: new[app][key] for key in AUDIENCE_FIELDS if key in new[app]}
-        if old_fields != new_fields or new[app].get('AudienceReviewedEvidenceIds'):
-            raise ERROR(f'Cannot carry the decision for {app}: published audience evidence needs review')
-        private = private_evidence[app]
-        carried[app] = {key: private[key] for key in AUDIENCE_FIELDS[:-1] if key in private}
-    return carried
+        blockers = []
+        changed = []
+        if app not in retained:
+            blockers.append('verifiedMembershipChanged')
+        elif app not in old or app not in new:
+            blockers.append('missingVerifiedEvidence')
+        else:
+            changed = [key for key in AUDIENCE_FIELDS
+                       if (key in old[app], old[app].get(key)) != (key in new[app], new[app].get(key))]
+            if new[app].get('AudienceReviewedEvidenceIds'):
+                blockers.append('signedPublicAudienceReview')
+            if changed:
+                blockers.append('publishedAudienceChanged')
+        if app not in cohort:
+            blockers.append('outsideReviewCohort')
+        if not blockers:
+            private = private_evidence[app]
+            carried[app] = {key: private[key] for key in AUDIENCE_FIELDS[:-1] if key in private}
+        rows.append({'appId': app, 'blockers': blockers, 'changedPublicFields': changed})
+    return carried, rows
 
 
 @contextmanager
-def candidate_parent(args, source, round_receipt, scratch_parent):
+def candidate_parent(args, source, round_receipt, current, scratch_parent):
     with TemporaryDirectory(dir=scratch_parent) as scratch:
         git, repository = isolated_git(Path(scratch), source)
         if not args.previous_candidate:
@@ -255,12 +272,39 @@ def candidate_parent(args, source, round_receipt, scratch_parent):
         rollback = {'candidateBundleSha256': pin, 'catalogCommit': parent.commit,
                     'auditSha256': files['audit.json'], 'trustedManifestSha256': files['trusted-v3.json']}
         carried = {}
+        assessments = None
         if args.rebase:
             if git._read('merge-base', old_commit, source.commit).decode().strip() != old_commit:
                 raise ERROR('The new public catalog must descend from the prior pin')
-            carried = carry_audience(OfflineCatalog(repository, old_commit), git, evidence, prior_audience)
+            cohort = {client['AppId'] for client in current['clients']}
+            carried, assessments = assess_carry(OfflineCatalog(repository, old_commit), git, evidence,
+                                                 prior_audience, cohort)
             parent = git
-        yield CandidateParent(git, repository, parent, prior_audience, rollback, carried)
+        yield CandidateParent(git, repository, parent, prior_audience, rollback, carried, assessments)
+
+
+def preflight(args):
+    base, receipt, current, cases, as_of = inputs(args)
+    with candidate_parent(args, base, receipt, current, None) as context:
+        by_id = {case['caseId']: case for case in cases}
+        eligible_from = as_of
+        for row in context.rebase_rows:
+            app = row['appId']
+            prior = context.prior[app]['reviewedValue']
+            eligible_from = max(eligible_from, rounds.plain_date(prior['acceptedOn']))
+            observation_date = rounds.plain_date(prior['source']['evidenceDate'])
+            row['previousObservationDate'] = observation_date.isoformat()
+            case = by_id.get(f'{app}/SignInAudience')
+            row['eligibleClaimSha256'] = (sorted(rounds.eligible_audience_claims(case, as_of, observation_date))
+                                          if case and not row['blockers'] else [])
+        return {'format': 'TokenForgeAudienceRebasePreflight', 'schemaVersion': 1,
+                'reviewBundleSha256': args.review_bundle_sha256,
+                'previousCandidateBundleSha256': args.previous_candidate_sha256,
+                'newPublicCatalogCommit': base.commit, 'rollback': context.rollback,
+                'earliestAcceptanceDate': eligible_from.isoformat(),
+                'canCarryAll': len(context.carried) == len(context.rebase_rows),
+                'carryableCount': len(context.carried),
+                'blockedCount': len(context.rebase_rows) - len(context.carried), 'decisions': context.rebase_rows}
 
 
 def stage(args, output):
@@ -269,7 +313,7 @@ def stage(args, output):
     day, selected = selected_claims(decode(raw), args.review_bundle_sha256, case_rows, allow_empty=args.rebase)
     if day < as_of:
         raise ERROR('An acceptance cannot predate the review round')
-    with candidate_parent(args, base, receipt, output.parent) as context:
+    with candidate_parent(args, base, receipt, current, output.parent) as context:
         documents, changes = candidate_documents(context, selected, args.acceptance_sha256, day)
         revision = staging.candidate_commit(context.parent, documents, {2},
                                              datetime.combine(day, time.min, timezone.utc),
@@ -317,7 +361,7 @@ def verify(args, root, pin):
     if day < as_of:
         raise ERROR('An acceptance cannot predate the review round')
     revision = outer['candidateCommit']
-    with candidate_parent(args, base, receipt, None) as context:
+    with candidate_parent(args, base, receipt, current, None) as context:
         if outer['parentCommit'] != context.parent.commit:
             raise ERROR('The candidate parent differs from the pinned starting point')
         documents, changes = candidate_documents(context, selected, actual['acceptance.json'], day)
@@ -344,27 +388,36 @@ def verify(args, root, pin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for mode in ('stage', 'verify'):
+    for mode in ('stage', 'verify', 'preflight'):
         command = commands.add_parser(mode)
         command.add_argument('--catalog-repo', type=Path, default=Path('.'))
         command.add_argument('--review-bundle', type=Path, required=True)
         command.add_argument('--review-bundle-sha256', required=True)
         command.add_argument('--previous-candidate', type=Path)
         command.add_argument('--previous-candidate-sha256')
-        command.add_argument('--rebase', action='store_true', help='Carry private audience decisions onto a newer public catalog')
+        if mode == 'preflight':
+            command.set_defaults(rebase=True)
+        else:
+            command.add_argument('--rebase', action='store_true', help='Carry private audience decisions onto a newer public catalog')
         if mode == 'stage':
             command.add_argument('--acceptance', type=Path, required=True)
             command.add_argument('--acceptance-sha256', required=True)
             command.add_argument('--output', type=Path, required=True)
-        else:
+        elif mode == 'verify':
             command.add_argument('--candidate', type=Path, required=True)
             command.add_argument('--candidate-sha256', required=True)
     args = parser.parse_args()
     if bool(args.previous_candidate) != bool(args.previous_candidate_sha256):
         parser.error('Supply --previous-candidate and --previous-candidate-sha256 together')
+    if args.command == 'preflight' and not args.previous_candidate:
+        parser.error('Preflight requires the pinned previous candidate')
     try:
-        result = (rounds.output_transaction(args.output, lambda output: stage(args, output)) if args.command == 'stage'
-                  else verify(args, args.candidate, args.candidate_sha256))
+        if args.command == 'stage':
+            result = rounds.output_transaction(args.output, lambda output: stage(args, output))
+        elif args.command == 'verify':
+            result = verify(args, args.candidate, args.candidate_sha256)
+        else:
+            result = preflight(args)
         print(rounds.encoded(result).decode('utf-8'), end='')
     except ERROR as exc:
         parser.exit(1, f'error: {exc}\n')

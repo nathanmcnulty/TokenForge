@@ -1430,10 +1430,10 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
     def test_successive_refresh_confirms_supersedes_and_measures_grant_only_pair(self):
         snapshot, evidence = self.make_native_snapshot()
 
-        def execute(script, *args, ok=True):
+        def execute(script, *args, ok=True, error_code=1):
             result = subprocess.run([sys.executable, '-B', FILES / 'scripts' / script,
                                      *args, '--catalog-repo', self.repo], capture_output=True, timeout=30)
-            self.assertEqual(result.returncode, 0 if ok else 1, result.stderr.decode())
+            self.assertEqual(result.returncode, 0 if ok else error_code, result.stderr.decode())
             return result.stdout
 
         def stage(source, output, previous=None, *, ok=True, case_source=None, rebase=False):
@@ -1563,14 +1563,54 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
         self.assertEqual(absent['pairs'], [])
         self.assertEqual(absent['review']['candidateCommit'], two[1]['candidateCommit'])
         missing = json.loads(execute(report_tool, *saved_args, '--app-id', FIXTURE['EXCLUDED']))
-        for app_id, resource_id in ((APP, None), (RESOURCE, APP), (RESOURCE, RESOURCE),
-                                    (APP, APP), (APP, FIXTURE['EXCLUDED']), (FIXTURE['EXCLUDED'], RESOURCE)):
+        selectors_to_compare = ((APP, None), (RESOURCE, APP), (RESOURCE, RESOURCE),
+                                (APP, APP), (APP, FIXTURE['EXCLUDED']), (FIXTURE['EXCLUDED'], RESOURCE),
+                                (FIXTURE['EXCLUDED'], None), (RESOURCE, RESOURCE))
+        batch_args = []
+        expected = []
+        for app_id, resource_id in selectors_to_compare:
             with self.subTest(app_id=app_id, resource_id=resource_id):
                 selectors = ('--app-id', app_id)
+                batch_args += ['--lookup', app_id.upper()]
                 if resource_id is not None:
                     selectors += ('--resource-id', resource_id)
-                self.assertEqual(execute(report_tool, *report_args, *selectors),
-                                 execute(report_tool, *saved_args, *selectors))
+                    batch_args.append(resource_id)
+                single = execute(report_tool, *saved_args, *selectors)
+                self.assertEqual(execute(report_tool, *report_args, *selectors), single)
+                expected.append(json.loads(single))
+        self.assertEqual(json.loads(execute(report_tool, *saved_args, *batch_args)), expected)
+        maximum = ('--lookup', APP) * 25
+        self.assertEqual(json.loads(execute(report_tool, *saved_args, *maximum)), [expected[0]] * 25)
+        bad_format = self.repo / 'wrong-refresh-format.json'
+        bad_format.write_text(json.dumps(packet | {'format': 'OtherReport'}))
+        for invalid in (
+                (*saved_args, *maximum, '--lookup', APP),
+                (*saved_args, '--lookup'),
+                (*saved_args, '--lookup', APP, 'invalid'),
+                (*saved_args, '--lookup', APP, RESOURCE, APP),
+                (*saved_args, '--lookup', APP, '--app-id', APP),
+                (*saved_args, '--lookup', APP, '--resource-id', RESOURCE),
+                (*saved_args, '--lookup', APP, '--summary'),
+                (*saved_args, '--lookup', APP, '--timeline'),
+                (*report_args, '--lookup', APP),
+                (*saved_args, *source_args[:-1], '--lookup', APP),
+                ('--saved-report', saved, '--lookup', APP)):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(execute(report_tool, *invalid, ok=False, error_code=2), b'')
+        for invalid in (
+                ('--saved-report', saved, '--saved-report-sha256', '0' * 64, '--lookup', APP),
+                ('--saved-report', bad_format, '--saved-report-sha256', digest(bad_format), '--lookup', APP)):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(execute(report_tool, *invalid, ok=False), b'')
+        malformed_queue = self.repo / 'malformed-refresh-queue.json'
+        for case_id in ([], {}):
+            review = packet['review']
+            malformed = packet | {'review': review | {'queue': [review['queue'][0] | {'caseId': case_id}]}}
+            malformed_queue.write_text(json.dumps(malformed))
+            pinned = ('--saved-report', malformed_queue, '--saved-report-sha256', digest(malformed_queue))
+            for flag in ('--app-id', '--lookup'):
+                with self.subTest(case_id=case_id, flag=flag):
+                    self.assertEqual(execute(report_tool, *pinned, flag, APP, ok=False), b'')
         self.assertIsNone(missing['application'])
         self.assertFalse(execute(report_tool, '--saved-report', saved, '--saved-report-sha256', '0' * 64, '--summary', ok=False))
 

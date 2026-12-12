@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 
 from tokenforge_offline_catalog import CATALOG_PATHS, app_id_is_canonical, canonical, decode, OfflineCatalog, read_blob
+from tokenforge_refresh_sources import SourceCoverage, compare_sources
 
 rounds = import_module('Run-TokenForgeCatalogReview')
 staging = import_module('Stage-TokenForgeCatalogAudienceReview')
@@ -24,6 +25,7 @@ class RoundCoverage:
     apps: dict
     pairs: dict
     stats: dict
+    sources: SourceCoverage | None
 
 
 def scope_state():
@@ -40,7 +42,7 @@ def accumulate(scopes, values):
         scopes['known'] = True
 
 
-def round_coverage(repo, path, pin):
+def round_coverage(repo, path, pin, *, attribute_sources=False):
     receipt, audit, cases = rounds.verify_bundle(path, pin)
     files = receipt['files']
     catalog = OfflineCatalog(repo, receipt['catalogCommit'])
@@ -50,10 +52,12 @@ def round_coverage(repo, path, pin):
     plan = decode(rounds.file_bytes(path / 'plan.json', rounds.MAX_RECEIPT, files['plan.json']))
     pairs = defaultdict(lambda: {kind: scope_state() | {'rows': []} for kind in KINDS})
     clients = catalog.partition(True)['Applications']
+    attribution = SourceCoverage() if attribute_sources else None
+    scope_artifacts = {entry['path']: entry['sha256'] for entry in audit['scopeSources']} if attribution else {}
     if clients.keys() != set(audit['catalog']['verifiedIds']):
         raise rounds.ReviewInputError('Verified AppIds differ from the audit denominator')
 
-    def add(pair, kind, record, *scope_lists):
+    def add(pair, kind, record, *scope_lists, location=None, artifact=None):
         if pair[0] not in clients or pair[1] not in clients:
             excluded[kind] += 1
             return
@@ -61,20 +65,27 @@ def round_coverage(repo, path, pin):
         source['rows'].append(rounds.digest(canonical(record)))
         for scopes in scope_lists:
             accumulate(source, scopes)
+        if attribution is not None:
+            attribution.scopes(kind, location, artifact, pair, scope_lists)
 
     excluded = {kind: 0 for kind in KINDS}
     excluded['tokenObservation'] = audit['coverage']['excludedObservations']
     for pair in audit['pairs']:
         key = pair['AppId'], pair['ResourceId']
         for row in pair['tokenScopeObservations']:
-            add(key, 'tokenObservation', row, row['Scopes'])
+            location = row.get('SourcePath')
+            if attribution is not None and location not in scope_artifacts:
+                raise rounds.ReviewInputError('A token observation is missing its pinned scope export')
+            add(key, 'tokenObservation', row, row['Scopes'], location=location,
+                artifact=scope_artifacts.get(location))
     attributes = {app: entry.get('Records', {}).get('Discovery///', {}).get('Attributes', {})
                   for app, entry in clients.items()}
     for app, attrs in attributes.items():
         for claim in attrs.get('SourceClaims') or ():
             for grant in claim.get('Grants') or ():
                 add((app, grant['ResourceId']), 'publishedPermissionClaim',
-                    {'grant': grant, 'source': claim['Location'], 'label': claim['Evidence']}, grant['Scopes'])
+                    {'grant': grant, 'source': claim['Location'], 'label': claim['Evidence']}, grant['Scopes'],
+                    location=claim['Location'], artifact=files['snapshot/applications.json'])
     grant_input = plan['inputs'].get('approvedGrantAudit')
     if grant_input:
         name = f'inputs/{grant_input["file"]}'
@@ -84,7 +95,8 @@ def round_coverage(repo, path, pin):
         for row in events:
             key = row['ClientAppId'], row['ResourceAppId']
             minimal = {name: value for name, value in row.items() if name != 'GrantId'}
-            add(key, 'directoryGrantEvent', minimal, row['ScopesBefore'], row['ScopesAfter'])
+            add(key, 'directoryGrantEvent', minimal, row['ScopesBefore'], row['ScopesAfter'],
+                location='reviewed directory grant audit', artifact=grant_input['sha256'])
 
     audited_fields = {client['AppId']: client['after'] for client in audit['clients']}
     verification = catalog.verified_evidence()
@@ -96,6 +108,7 @@ def round_coverage(repo, path, pin):
     for app, resource in by_pair:
         by_app[app].append(resource)
     apps = {}
+    catalog_files = {name: files[f'snapshot/{name}'] for name in CATALOG_PATHS} if attribution else {}
     for app in sorted(clients):
         fields = audited_fields.get(app)
         if fields is None:
@@ -103,6 +116,10 @@ def round_coverage(repo, path, pin):
         apps[app] = {'appId': app, 'metadataBasis': 'reviewAudit' if app in audited_fields else 'publishedCatalog',
                      'metadataFields': {field: value['status'] for field, value in fields.items()},
                      'resources': by_app[app]}
+        if attribution is not None:
+            for field, metadata in fields.items():
+                for claim in metadata['claims']:
+                    attribution.configuration(app, field, claim, catalog_files)
     per_source = {}
     for kind in KINDS:
         observed = [pair for pair, sources in by_pair.items() if sources[kind]['records']]
@@ -124,7 +141,7 @@ def round_coverage(repo, path, pin):
         'bySource': per_source,
     }
     comparison = decode(rounds.file_bytes(path / 'comparison.json', rounds.MAX_FILE, files['comparison.json']))
-    return RoundCoverage(receipt, plan, cases, comparison, apps, by_pair, stats)
+    return RoundCoverage(receipt, plan, cases, comparison, apps, by_pair, stats, attribution)
 
 
 def changes(before, after):
@@ -161,11 +178,25 @@ def changes(before, after):
 
 
 def report(args):
-    old = round_coverage(args.catalog_repo, args.baseline, args.baseline_sha256)
-    new = round_coverage(args.catalog_repo, args.review_bundle, args.review_bundle_sha256)
+    old = round_coverage(args.catalog_repo, args.baseline, args.baseline_sha256, attribute_sources=args.sources)
+    new = round_coverage(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, attribute_sources=args.sources)
     if (new.receipt['previousBundleSha256'] != args.baseline_sha256
             or new.receipt['files']['baseline.json'] != old.receipt['files']['audit.json']):
         raise rounds.ReviewInputError('The current round must directly follow the pinned baseline round')
+    if args.sources:
+        totals, sources = compare_sources(old.sources, new.sources)
+        def scope(coverage, pin):
+            return {'bundleSha256': pin, 'catalogCommit': coverage.receipt['catalogCommit'],
+                    'verifiedApps': coverage.stats['verifiedApps'],
+                    'appsWithoutAnyPairEvidence': coverage.stats['appsWithoutAnyPairEvidence'],
+                    'configurationFieldCoverage': coverage.stats['metadataFields'],
+                    'directoryGrantInputSupplied': coverage.stats['directoryGrantInputSupplied']}
+
+        return {'format': 'TokenForgeCatalogSourceCoverage', 'schemaVersion': 1, 'asOf': new.plan['asOf'],
+                'baseline': scope(old, args.baseline_sha256), 'current': scope(new, args.review_bundle_sha256),
+                'categoryTotals': totals, 'sources': sources,
+                'meaning': 'Coverage within the pinned evidence inventory. Source overlap does not establish independent '
+                           'corroboration, and scope claims do not establish current access.'}
     candidate = None
     if args.candidate:
         candidate = staging.verify(args, args.candidate, args.candidate_sha256)
@@ -292,6 +323,7 @@ def main():
     views = parser.add_mutually_exclusive_group()
     views.add_argument('--summary', action='store_true', help='Show coverage, change counts and action counts')
     views.add_argument('--app-id', type=canonical_id, help='Show one verified client and its evidence')
+    views.add_argument('--sources', action='store_true', help='Attribute scope and configuration coverage to individual sources')
     parser.add_argument('--resource-id', type=canonical_id, help='Restrict pair evidence to this exact resource')
     args = parser.parse_args()
     round_options = ('baseline', 'review_bundle', 'candidate', 'previous_candidate')
@@ -302,6 +334,8 @@ def main():
         parser.error('Use a saved report or the original round inputs')
     if args.rebase and not (args.candidate and args.previous_candidate):
         parser.error('Use --rebase with a pinned current and previous candidate')
+    if args.sources and (args.saved_report or args.candidate or args.previous_candidate):
+        parser.error('Use --sources with the two pinned input rounds')
     if not args.saved_report and not (args.baseline and args.review_bundle):
         parser.error('Supply both pinned review rounds or a pinned saved report')
     if args.saved_report and not (args.summary or args.app_id):

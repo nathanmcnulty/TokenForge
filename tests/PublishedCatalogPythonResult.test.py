@@ -49,6 +49,41 @@ class CatalogResultTests(unittest.TestCase):
         stdout = json.dumps(self.envelope, ensure_ascii=False).encode("utf-8")
         self.assertEqual(self.query(stdout), self.envelope)
 
+    def test_batch_preserves_order_and_validates_nested_results(self):
+        one = "abcdef00-0000-0000-0000-000000000001"
+        missing = "abcdef00-0000-0000-0000-000000000002"
+        requested = (one.upper(), missing, one)
+        hit = dict(self.envelope, Applications=[{"AppId": one, "MatchingEvidence": []}])
+        miss = dict(self.envelope, Count=0, Applications=[])
+        batch = {"SchemaVersion": 1, "CatalogRevision": REVISION,
+                 "Results": [{"AppId": one, "Result": hit}, {"AppId": missing, "Result": miss},
+                             {"AppId": one, "Result": hit}]}
+        with patch("tokenforge_catalog._run_catalog", return_value=json.dumps(batch).encode()) as run:
+            self.assertEqual(self.catalog.get_applications(iter(requested), include_non_verified=True), batch)
+            options = run.call_args.args[0]
+            self.assertEqual(options[2], "get-many")
+            self.assertEqual([options[i + 1] for i, value in enumerate(options) if value == "--id"], list(requested))
+            self.assertIn("--include-non-verified", options)
+        for broken in (
+            dict(batch, Results=[]),
+            dict(batch, Results=batch["Results"][::-1][1:]),
+            dict(batch, Results=[*batch["Results"][:2], {"AppId": missing, "Result": hit}]),
+            dict(batch, Results=[*batch["Results"][:2], {"AppId": one, "Result": dict(hit, CatalogRevision="b" * 40)}]),
+            dict(batch, Results=[*batch["Results"][:2], {"AppId": one, "Result": dict(hit, SchemaVersion=True)}]),
+            dict(batch, Results=[*batch["Results"][:2], {"AppId": one,
+                 "Result": dict(hit, Applications=[{"AppId": missing, "MatchingEvidence": []}])}]),
+        ):
+            with self.subTest(broken=broken), patch("tokenforge_catalog._run_catalog", return_value=json.dumps(broken).encode()):
+                with self.assertRaises(CatalogResultError):
+                    self.catalog.get_applications(requested)
+        with patch("tokenforge_catalog._run_catalog") as run:
+            for invalid in ([], ["invalid"], [one] * 26):
+                with self.assertRaises(ValueError):
+                    self.catalog.get_applications(invalid)
+            with self.assertRaises(TypeError):
+                self.catalog.get_applications(one)
+            run.assert_not_called()
+
     def test_requires_requested_projection(self):
         compact = dict(self.envelope, Applications=[{"MatchedNames": ["Synthetic"]}])
         self.assertEqual(self.query(json.dumps(compact).encode(), projection="compact"), compact)

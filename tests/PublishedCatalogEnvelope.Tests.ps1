@@ -43,7 +43,26 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
     }
 
     It 'accepts an application object' {
-        $result = Invoke-StubCatalog 1 1 '[{"Name":"Synthetic application"}]'
+        $result = Invoke-StubCatalog 1 1 '[{"Name":"Synthetic application","MatchingEvidence":[]}]'
         $result['Applications'][0]['Name'] | Should -BeExactly 'Synthetic application'
+    }
+
+    It 'validates batch result identifiers and nested projections before returning any rows' {
+        $id = 'abcdef00-0000-0000-0000-000000000001'
+        $detail = @{ SchemaVersion = 1; CatalogRevision = $revision; Count = 1
+            Applications = @(@{ AppId = $id; MatchingEvidence = @() }) }
+        $envelope = @{ SchemaVersion = 1; CatalogRevision = $revision; Results = @(@{ AppId = $id; Result = $detail }) }
+        $invoke = {
+            $json = ConvertTo-Json -InputObject $envelope -Depth 8 -Compress
+            Set-Content -LiteralPath $stub -Value ("#!/bin/sh", "cat <<'JSON'", $json, 'JSON')
+            [IO.File]::SetUnixFileMode($stub, 'UserRead, UserWrite, UserExecute')
+            Invoke-TokenForgePublishedCatalog -NativeExecutablePath $stub -ArgumentList @('catalog', 'get-many') -CatalogRevision $revision -BatchAppIds @($id)
+        }
+        (& $invoke).Results[0].Result.Count | Should -Be 1
+        $detail.Applications[0].AppId = '00000000-0000-4000-8000-000000000002'
+        $invoke | Should -Throw -ExpectedMessage $failure
+        $detail.Applications[0].AppId = $id
+        $detail.Applications[0].MatchedNames = @()
+        $invoke | Should -Throw -ExpectedMessage $failure
     }
 }

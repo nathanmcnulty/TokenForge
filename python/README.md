@@ -24,14 +24,15 @@ For your own snapshot, pass its directory and full 40-character revision to
 as `trusted_manifest` to verify the requested revision and all three files on
 every query.
 
-Both methods return the CLI's v1 result as a dictionary. Empty results
+Search and single lookup return the CLI's v1 result as a dictionary. Empty results
 have `Count` set to zero and `Applications` set to an empty list.
 A nonzero exit raises `subprocess.CalledProcessError`. Invalid result JSON,
 an invalid result envelope, or an unsupported version raises
 `tokenforge_catalog.CatalogResultError`.
 
 The binding stops the CLI if stdout exceeds 128 MiB while reading. This
-raises `CatalogResultError`. Try a smaller page or the compact projection.
+raises `CatalogResultError`. Try a smaller page, a smaller batch or the
+compact search projection.
 The 30-second deadline starts before launch and includes reading both
 streams and waiting for exit. Python cannot interrupt OS process creation,
 so a slow launch can delay `subprocess.TimeoutExpired` until launch returns.
@@ -64,6 +65,21 @@ if page["NextOffset"] is not None:
 
 `Count` is the total across pages. An offset alone uses a page size of 25.
 The default search still returns all matches with full evidence.
+
+## Look up several AppIds
+
+With a native executable that supports `catalog get-many`, submit up to
+25 exact AppIds in one query.
+
+```python
+batch = catalog.get_applications([first_app_id, second_app_id])
+for row in batch["Results"]:
+    print(row["AppId"], row["Result"]["Count"])
+```
+
+The binding returns one result per requested AppId, in order. Duplicate IDs
+remain in the response. A miss contains the same empty result as
+`get_application`. Use `include_non_verified=True` to include that partition.
 
 ## Local package validation
 

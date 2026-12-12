@@ -2,6 +2,7 @@
 
 from contextlib import suppress
 import io
+from itertools import islice
 import json
 import os
 import re
@@ -14,6 +15,8 @@ _MAX_STDOUT_BYTES = 128 * 1024 * 1024
 _MAX_STDERR_BYTES = 64 * 1024
 _TIMEOUT_SECONDS = 30
 _CLEANUP_SECONDS = 0.25
+_MAX_BATCH_IDS = 25
+_APP_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 
 class CatalogResultError(ValueError):
@@ -184,7 +187,31 @@ class PublishedCatalog:
             options.append("--evidence-summary")
         return self._query("get", options, include_non_verified, evidence_summary=evidence_summary)
 
-    def _query(self, operation, options, include_non_verified, page=None, projection="full", evidence_summary=False):
+    def get_applications(self, app_ids, *, include_non_verified=False):
+        """Return up to 25 exact lookups in one call, preserving order, duplicates and misses."""
+        if isinstance(app_ids, (str, bytes)):
+            raise TypeError("Pass app_ids as an iterable of AppId strings")
+        ids = list(islice(app_ids, _MAX_BATCH_IDS + 1))
+        if not 1 <= len(ids) <= _MAX_BATCH_IDS:
+            raise ValueError(f"Pass from 1 to {_MAX_BATCH_IDS} AppIds")
+        if any(not isinstance(value, str) or not _APP_ID.fullmatch(value) for value in ids):
+            raise ValueError("Each AppId must be a hyphenated GUID")
+        batch = self._read_result("get-many", [item for value in ids for item in ("--id", value)], include_non_verified)
+        self._validate_version(batch)
+        rows = batch.get("Results")
+        if batch.get("CatalogRevision") != self._revision or not isinstance(rows, list) or len(rows) != len(ids):
+            raise CatalogResultError("Invalid catalog batch envelope")
+        for expected, row in zip(ids, rows):
+            expected = expected.lower()
+            if not isinstance(row, dict) or row.get("AppId") != expected:
+                raise CatalogResultError("Catalog batch result does not match the requested AppId")
+            detail = row.get("Result")
+            self._validate_result(detail, None, "full", False)
+            if detail["Count"] > 1 or any(app.get("AppId") != expected for app in detail["Applications"]):
+                raise CatalogResultError("Catalog batch lookup returned an unexpected application")
+        return batch
+
+    def _read_result(self, operation, options, include_non_verified):
         command = [
             self._executable, "catalog", operation, "--snapshot", self._snapshot,
             "--revision", self._revision, *options,
@@ -202,11 +229,22 @@ class PublishedCatalog:
             )
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise CatalogResultError("Invalid catalog result JSON") from exc
+        return result
+
+    @staticmethod
+    def _validate_version(result):
         if not isinstance(result, dict):
             raise CatalogResultError("Expected a catalog result object")
         version = result.get("SchemaVersion")
         if type(version) is not int or version != 1:
             raise CatalogResultError("Unsupported catalog result schema version")
+    def _query(self, operation, options, include_non_verified, page=None, projection="full", evidence_summary=False):
+        result = self._read_result(operation, options, include_non_verified)
+        self._validate_result(result, page, projection, evidence_summary)
+        return result
+
+    def _validate_result(self, result, page, projection, evidence_summary):
+        self._validate_version(result)
         count = result.get("Count")
         applications = result.get("Applications")
         if (result.get("CatalogRevision") != self._revision
@@ -240,4 +278,3 @@ class PublishedCatalog:
                     "SnapshotTrust": trust, "LookupStatus": "matched" if count else "noMatchInSelectedPartition",
                     "TokenScopeStatus": "scopeEvidenceNotRequested", "TenantConsentStatus": "scopeEvidenceNotRequested"}:
                 raise CatalogResultError("Invalid catalog evidence summary")
-        return result

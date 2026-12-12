@@ -60,6 +60,20 @@ foreach ($kind in 'searches', 'details') {
 }
 
 $validLookup = $catalog + @{Lookup=$true; AppId=$contract.details[0].arguments.appId}
+$batchIds = @($contract.details[0].arguments.appId.ToUpperInvariant(), $contract.details[-1].arguments.appId,
+              '00000000-0000-4000-8000-000000000001', $contract.details[0].arguments.appId)
+foreach ($include in $false, $true) {
+    $batch = Find-TokenForgeApplicationEvidence @catalog -AppIds $batchIds -IncludeNonVerified:$include
+    if ($batch.Results.Length -ne $batchIds.Length) { throw 'Batch result count differs.' }
+    for ($index = 0; $index -lt $batchIds.Length; $index++) {
+        $single = Find-TokenForgeApplicationEvidence @catalog -Lookup -AppId $batchIds[$index] -IncludeNonVerified:$include
+        $row = $batch.Results[$index]
+        if ($row.AppId -cne $batchIds[$index].ToLowerInvariant() -or
+            (ConvertTo-Json -InputObject $row.Result -Compress -Depth 32) -cne
+            (ConvertTo-Json -InputObject $single -Compress -Depth 32)) { throw 'Batch lookup differs from single result.' }
+    }
+}
+Assert-TerminatingError ($catalog + @{AppIds=@($batchIds[0]) * 26})
 if ($BadPageExecutable) {
     $page = Find-TokenForgeApplicationEvidence @catalog -IncludeNonVerified -Projection Compact -PageSize 2
     $next = Find-TokenForgeApplicationEvidence @catalog -IncludeNonVerified -Projection Compact -PageSize 2 -Offset $page.NextOffset
@@ -108,7 +122,8 @@ if ($DepthSnapshot) {
     $id = $contract.details[0].arguments.appId
     $lookup = Find-TokenForgeApplicationEvidence @deep -Lookup -AppId $id
     $compact = Find-TokenForgeApplicationEvidence @deep -Projection Compact -AppId $id
-    foreach ($result in $lookup, $compact) {
+    $batch = Find-TokenForgeApplicationEvidence @deep -AppIds @($id, $id)
+    foreach ($result in $lookup, $compact, $batch.Results[1].Result) {
         $extra = $result.Applications[0].VerificationEvidence.Extra
         for ($level = 0; $level -lt 59; $level++) {
             if ($extra -isnot [array] -or $extra.Length -ne 1) { throw 'Lost nested evidence.' }

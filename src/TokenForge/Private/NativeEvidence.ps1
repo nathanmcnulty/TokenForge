@@ -89,7 +89,8 @@ function Invoke-TokenForgeNativeJsonProcess {
 
 function Invoke-TokenForgePublishedCatalog {
     param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision,
-        [int]$PageSize, [int]$Offset, [string]$Projection, [switch]$EvidenceSummary, [switch]$ManifestExpected)
+        [int]$PageSize, [int]$Offset, [string]$Projection, [switch]$EvidenceSummary, [switch]$ManifestExpected,
+        [guid[]]$BatchAppIds)
 
     $file = Get-Item -LiteralPath $NativeExecutablePath -ErrorAction SilentlyContinue
     if ($file -isnot [IO.FileInfo]) {
@@ -100,12 +101,41 @@ function Invoke-TokenForgePublishedCatalog {
     foreach ($argument in $ArgumentList) { $start.ArgumentList.Add($argument) }
     try {
         $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog'
-        # Match the native serializer's depth limit for a standalone catalog result.
-        $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth 64 -DateKind String -NoEnumerate -ErrorAction Stop
+        # The batch envelope adds three levels to standalone results.
+        $isBatch = $null -ne $BatchAppIds -and $BatchAppIds.Length -gt 0
+        $depth = if ($isBatch) { 67 } else { 64 }
+        $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth $depth -DateKind String -NoEnumerate -ErrorAction Stop
         if ($result -isnot [Collections.IDictionary] -or
             $result['SchemaVersion'] -isnot [long] -or $result['SchemaVersion'] -ne 1 -or
-            $result['CatalogRevision'] -cne $CatalogRevision.ToLowerInvariant() -or $result['Applications'] -isnot [array] -or
-            $result['Count'] -isnot [long] -or $result['Count'] -lt 0) {
+            $result['CatalogRevision'] -cne $CatalogRevision.ToLowerInvariant()) {
+            throw 'Invalid catalog result.'
+        }
+        if ($isBatch) {
+            $rows = $result['Results']
+            if ($rows -isnot [array] -or $rows.Length -ne $BatchAppIds.Count) { throw 'Invalid catalog batch.' }
+            for ($index = 0; $index -lt $rows.Length; $index++) {
+                $row = $rows[$index]
+                $expectedId = $BatchAppIds[$index].ToString()
+                if ($row -isnot [Collections.IDictionary] -or $row['AppId'] -cne $expectedId) {
+                    throw 'Invalid catalog batch application.'
+                }
+                $detail = $row['Result']
+                if ($detail -isnot [Collections.IDictionary] -or $detail['SchemaVersion'] -isnot [long] -or
+                    $detail['SchemaVersion'] -ne 1 -or $detail['CatalogRevision'] -cne $result['CatalogRevision'] -or
+                    $detail['Applications'] -isnot [array] -or $detail['Count'] -isnot [long] -or
+                    $detail['Count'] -gt 1 -or $detail['Count'] -ne $detail['Applications'].Length) {
+                    throw 'Invalid catalog batch result.'
+                }
+                foreach ($application in $detail['Applications']) {
+                    if ($application -isnot [Collections.IDictionary] -or $application['AppId'] -cne $expectedId -or
+                        $application['MatchingEvidence'] -isnot [array] -or $application.Contains('MatchedNames')) {
+                        throw 'Invalid catalog batch application.'
+                    }
+                }
+            }
+            return $result
+        }
+        if ($result['Applications'] -isnot [array] -or $result['Count'] -isnot [long] -or $result['Count'] -lt 0) {
             throw 'Invalid catalog result.'
         }
         $count = $result['Count']

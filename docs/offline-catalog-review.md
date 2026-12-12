@@ -112,7 +112,7 @@ An acceptance records the latest supported configuration as of its
 observation date. The prior claims and their dates stay visible alongside the
 selected value. Review the exact AppId, value, readback source and date
 before selecting it. If the latest observations disagree, leave the case open.
-An app with an existing catalog audience decision needs separate reconciliation.
+An existing signed public audience decision needs separate reconciliation.
 
 Create a private acceptance JSON file with `format` set to
 `TokenForgePrivateAudienceAcceptance`, integer `schemaVersion` 1, the
@@ -148,3 +148,49 @@ manifest, audit and revision. Read the selected value at
 under `claims`. To roll back, use the original round's snapshot, manifest,
 audit and revision together. Verify the original bundle and compare its
 manifest and audit digests with `rollback.json` before switching.
+
+## Continue a prior candidate
+
+Prepare a follow-up round from the exact review bundle that backed the
+previous candidate. Keep the same public catalog pin for the candidate
+chain. Pass `--previous-candidate` and `--previous-candidate-sha256` to
+`cases --actionable`, `stage` and `verify`. The previous candidate stays
+available as its own trusted snapshot and has an independently retained
+digest.
+
+A newer approved readback can confirm the same value or supersede it.
+Confirmation advances the evidence date. Supersession changes the selected
+value. Both preserve earlier decisions under
+`Audit.Metadata.SignInAudience.reviewHistory`. A stale observation cannot
+be staged again, and conflicting latest observations stay open. The Git
+candidate is a child of the previous private candidate. Use the earlier
+private candidate's snapshot, manifest, audit and revision for rollback
+and check its exact pin and hashes against the new `rollback.json`.
+
+## Measure the refresh
+
+Generate the private refresh packet for adjacent rounds. It includes the
+current queue, changes to observed configuration, and the coverage gained
+or lost per evidence source. To include a verified local candidate and its
+exact diff, supply `--candidate` and `--candidate-sha256`. If continuing
+a candidate chain, also supply the previous candidate options.
+
+```sh
+umask 077
+python3 -B scripts/Report-TokenForgeCatalogRefresh.py \
+  --catalog-repo "$catalog_repo" \
+  --baseline "$private_root/round-001" --baseline-sha256 "$round_sha256" \
+  --review-bundle "$private_root/round-002" --review-bundle-sha256 "$next_round_sha256" \
+  > "$private_root/refresh-002.json"
+```
+
+The denominator includes every verified AppId at each pin. The report
+identifies which apps use enriched review data and which use published
+metadata alone. It counts exact verified app/resource pairs separately for
+token observations, published permission claims, and supplied directory
+grant events. Declaration-only and grant-only pairs count even when absent
+from the existing token observation audit. Each scope list is a historical
+union for its source. `null` means unknown, while `[]` means explicit
+evidence with no named scopes. The report flags whether a grant audit was
+supplied. A pair leaving that evidence window is a coverage change and
+does not establish revocation. Archive the packet with its pinned inputs.

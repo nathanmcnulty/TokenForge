@@ -261,7 +261,7 @@ def state_counts(rows):
     return {state: sum(row['state'] == state for row in rows) for state in sorted(CASE_STATES)}
 
 
-def eligible_audience_claims(case, as_of):
+def eligible_audience_claims(case, as_of, after=None):
     if (case['field'] != 'SignInAudience' or case['reason'] != 'conflict'
             or case['state'] in ('cleared', 'outsideCurrentCohort')):
         return {}
@@ -270,7 +270,7 @@ def eligible_audience_claims(case, as_of):
     if not observed:
         return {}
     latest = max(plain_date(claim['source']['evidenceDate']) for claim in observed)
-    if latest > as_of:
+    if latest > as_of or (after is not None and latest <= after):
         return {}
     latest_claims = [claim for claim in observed if claim['source']['evidenceDate'] == latest.isoformat()]
     if len({claim['value'] for claim in latest_claims}) != 1:
@@ -384,7 +384,13 @@ def browse(args, receipt, cases):
     if args.actionable:
         plan = decode(file_bytes(args.bundle / 'plan.json', MAX_RECEIPT, receipt['files']['plan.json']))
         as_of = plain_date(plan['asOf'])
-        eligible = {row['caseId']: sorted(eligible_audience_claims(row, as_of)) for row in filtered}
+        dates = {}
+        if args.previous_candidate:
+            staging = import_module('Stage-TokenForgeCatalogAudienceReview')
+            _, prior = staging.previous_review(args.previous_candidate, args.previous_candidate_sha256, receipt)
+            dates = {app: plain_date(entry['reviewedValue']['source']['evidenceDate']) for app, entry in prior.items()}
+        eligible = {row['caseId']: sorted(eligible_audience_claims(row, as_of, dates.get(row['appId'])))
+                    for row in filtered}
         filtered = [row for row in filtered if eligible[row['caseId']]]
     page = filtered[args.offset:args.offset + args.limit]
     result.update(count=len(filtered), offset=args.offset,
@@ -425,6 +431,8 @@ def main():
             target.add_argument('--state', choices=sorted(CASE_STATES))
             target.add_argument('--reason', choices=CASE_REASONS)
             target.add_argument('--actionable', action='store_true', help='List audience cases with an eligible dated readback')
+            target.add_argument('--previous-candidate', type=Path, help='Exclude decisions already evidenced in this candidate')
+            target.add_argument('--previous-candidate-sha256')
             target.add_argument('--field', choices=audit_tool.FIELDS)
             target.add_argument('--offset', type=int, default=0)
             target.add_argument('--limit', type=int, default=25)
@@ -435,6 +443,9 @@ def main():
                 parser.error(f'Supply --{name} with --{name}-sha256')
     if args.command == 'cases' and (not 1 <= args.limit <= 100 or args.offset < 0):
         parser.error('Use a limit from 1 to 100 and a non-negative offset')
+    if args.command == 'cases' and (bool(args.previous_candidate) != bool(args.previous_candidate_sha256)
+                                     or (args.previous_candidate and not args.actionable)):
+        parser.error('Use --actionable with both previous candidate options')
     if args.command == 'cases' and args.case_id and (args.state or args.reason or args.field or args.actionable
                                                    or args.offset or args.limit != 25):
         parser.error('Use --case-id alone for exact case details')

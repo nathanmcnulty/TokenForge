@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -12,6 +13,7 @@ import unittest
 FILES = Path(__file__).resolve().parents[1]
 FIXTURE = runpy.run_path(str(FILES / 'tests/ObservedClientAudit.test.py'))
 APP = FIXTURE['CLIENT']
+RESOURCE = FIXTURE['RESOURCE']
 SCRIPT = FILES / 'scripts/Run-TokenForgeCatalogReview.py'
 
 
@@ -198,6 +200,172 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         args = ('--bundle', bundle, '--bundle-sha256', receipt['bundleSha256'], '--reason', 'conflict')
         self.assertGreater(self.run_command('cases', *args)['count'], 0)
         self.assertEqual(self.run_command('cases', *args, '--actionable')['count'], 0)
+
+    def test_successive_refresh_confirms_supersedes_and_measures_grant_only_pair(self):
+        snapshot = json.loads((self.repo / 'applications.json').read_bytes())
+        for app, row in snapshot['Applications'].items():
+            row.update(AppId=app)
+            row.setdefault('Records', {})
+        snapshot['Applications'][RESOURCE]['Records']['Discovery///'] = {'Attributes': {'SourceClaims': [
+            {'Name': 'Synthetic resource', 'Location': 'https://example.org/declared',
+             'Evidence': 'PublishedFixture', 'Grants': [{'ResourceId': APP, 'Scopes': ['Declared.Only']}]},
+        ]}}
+        self.write('applications.json', snapshot)
+        self.write('applications.non-verified.json', {
+            'Format': 'TokenForgeNonVerifiedApplications', 'SchemaVersion': 1, 'Applications': {},
+        })
+        path = 'applications.verified-evidence.json'
+        evidence = json.loads((self.repo / path).read_bytes())
+        for row in evidence['Applications'].values():
+            row.update(EvidenceSource='Synthetic ownership', ObservedAtUtc='2026-11-22')
+        self.write(path, evidence)
+        (self.repo / 'seed-audit.json').unlink()
+        self.commit()
+        self.baseline.write_bytes(subprocess.check_output([
+            sys.executable, '-B', FILES / 'scripts/Measure-TokenForgeObservedClientAudit.py',
+            '--catalog-repo', self.repo, '--catalog-commit', self.pin,
+        ], timeout=20))
+
+        def execute(script, *args, ok=True):
+            result = subprocess.run([sys.executable, '-B', FILES / 'scripts' / script,
+                                     *args, '--catalog-repo', self.repo], capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0 if ok else 1, result.stderr.decode())
+            return result.stdout
+
+        def stage(source, output, previous=None, *, ok=True, case_source=None):
+            bundle, summary = source
+            case_bundle, case_summary = case_source or source
+            candidate = self.repo / output
+            plan = json.loads((bundle / 'plan.json').read_bytes())
+            rows = self.run_command('cases', '--bundle', case_bundle, '--bundle-sha256',
+                                    case_summary['bundleSha256'], '--actionable')['cases']
+            row, = rows
+            self.write('acceptance.json', {
+                'format': 'TokenForgePrivateAudienceAcceptance', 'schemaVersion': 1,
+                'reviewBundleSha256': summary['bundleSha256'], 'acceptedOn': plan['asOf'],
+                'decisions': [{'caseId': row['caseId'], 'caseEvidenceSha256': row['evidenceSha256'],
+                               'claimSha256': row['eligibleClaimSha256'][0], 'reason': 'Synthetic dated readback'}],
+            })
+            acceptance = self.repo / 'acceptance.json'
+            chain = () if previous is None else ('--previous-candidate', previous[0],
+                                                '--previous-candidate-sha256', previous[1]['candidateBundleSha256'])
+            common = ('--review-bundle', bundle, '--review-bundle-sha256', summary['bundleSha256'], *chain)
+            tool = 'Stage-TokenForgeCatalogAudienceReview.py'
+            raw = execute(tool, 'stage', *common, '--acceptance', acceptance,
+                          '--acceptance-sha256', digest(acceptance), '--output', candidate, ok=ok)
+            if not ok:
+                self.assertFalse(raw)
+                self.assertFalse(candidate.exists())
+                return
+            receipt = json.loads(raw)
+            self.assertEqual(raw, execute(tool, 'verify', *common, '--candidate', candidate,
+                                          '--candidate-sha256', receipt['candidateBundleSha256']))
+            return candidate, receipt
+
+        refs = self.git('show-ref')
+        historical = self.readback('2026-12-01', 'AzureADMyOrg')
+        observed = self.readback('2026-12-10', 'AzureADMultipleOrgs')
+        first = self.prepare('round-1', self.plan(historical, observed))
+        one = stage(first, 'candidate-1')
+        no_new = self.prepare('round-no-new', self.plan(), first)
+        filtered = self.run_command('cases', '--bundle', no_new[0], '--bundle-sha256', no_new[1]['bundleSha256'],
+                                    '--actionable', '--previous-candidate', one[0],
+                                    '--previous-candidate-sha256', one[1]['candidateBundleSha256'])
+        self.assertEqual(filtered['count'], 0)
+        stage(no_new, 'candidate-no-new', one, ok=False)
+        self.write('consent.json', {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 2, 'Events': [
+            {'Activity': 'Remove delegated permission grant', 'ObservedAt': '2026-12-12T03:00:00Z',
+             'Result': 'success', 'ClientAppId': RESOURCE, 'ResourceAppId': RESOURCE,
+             'GrantId': 'synthetic-grant', 'ScopesBefore': [], 'ScopesAfter': []},
+            {'Activity': 'Remove delegated permission grant', 'ObservedAt': '2026-12-12T03:00:00Z',
+             'Result': 'success', 'ClientAppId': RESOURCE, 'ResourceAppId': APP,
+             'GrantId': 'synthetic-grant-unknown', 'ScopesBefore': None, 'ScopesAfter': None},
+        ]})
+        confirmed = self.readback('2026-12-12', 'AzureADMultipleOrgs')
+        plan_path = self.plan(confirmed)
+        plan = json.loads(plan_path.read_bytes())
+        plan['inputs']['approvedGrantAudit'] = {'file': 'consent.json', 'sha256': digest(self.repo / 'consent.json')}
+        self.write(plan_path.name, plan)
+        second = self.prepare('round-2', plan_path, first)
+        two = stage(second, 'candidate-2', one)
+        self.assertEqual(two[1]['parentCommit'], one[1]['candidateCommit'])
+        self.assertEqual(two[1]['rollback']['trustedManifestSha256'], digest(one[0] / 'trusted-v3.json'))
+        same = stage(second, 'candidate-2-repeat', one)
+        self.assertEqual(same[1], two[1])
+
+        report_args = ('--baseline', first[0], '--baseline-sha256', first[1]['bundleSha256'],
+                       '--review-bundle', second[0], '--review-bundle-sha256', second[1]['bundleSha256'],
+                       '--candidate', two[0], '--candidate-sha256', two[1]['candidateBundleSha256'],
+                       '--previous-candidate', one[0], '--previous-candidate-sha256', one[1]['candidateBundleSha256'])
+        raw = execute('Report-TokenForgeCatalogRefresh.py', *report_args)
+        self.assertEqual(raw, execute('Report-TokenForgeCatalogRefresh.py', *report_args))
+        packet = json.loads(raw)
+        self.assertEqual(packet['review']['candidate']['changes'][0]['decision'], 'confirmed')
+        token = packet['current']['coverage']['bySource']['tokenObservation']
+        self.assertEqual((token['records'], token['signatureValidatedRecords']), (2, 1))
+        scopes = {(row['appId'], row['resourceId']): row['sources'] for row in packet['pairs']}
+        self.assertEqual(scopes[RESOURCE, RESOURCE]['directoryGrantEvent']['scopes'], [])
+        self.assertIsNone(scopes[RESOURCE, APP]['directoryGrantEvent']['scopes'])
+        self.assertEqual(scopes[RESOURCE, APP]['publishedPermissionClaim']['scopes'], ['Declared.Only'])
+        self.assertEqual(scopes[RESOURCE, RESOURCE]['tokenObservation']['records'], 0)
+        self.assertEqual(packet['delta']['newlyKnownPairScopesBySource']['directoryGrantEvent'], 1)
+        self.assertTrue(any(row['stagedInCandidate'] for row in packet['review']['queue']))
+
+        changed = self.readback('2026-12-13', 'AzureADandPersonalMicrosoftAccount')
+        third = self.prepare('round-3', self.plan(changed, as_of='2026-12-13'), second)
+        three = stage(third, 'candidate-3', two)
+        self.assertEqual(json.loads((three[0] / 'candidate-diff.json').read_bytes())[0]['decision'], 'superseded')
+        tied = self.prepare('round-tied', self.plan(changed, self.readback('2026-12-13', 'AzureADMyOrg'),
+                                                   as_of='2026-12-13'), second)
+        stage(tied, 'candidate-tied', two, ok=False, case_source=third)
+        self.assertEqual(self.git('show-ref'), refs)
+
+        def audience(path):
+            audit = json.loads((path / 'audit.json').read_bytes())
+            return next(row['after']['SignInAudience'] for row in audit['clients'] if row['AppId'] == APP)
+
+        result = audience(three[0])
+        self.assertEqual(result['reviewedValue']['value'], changed['signInAudience'])
+        self.assertEqual([item['source']['evidenceDate'] for item in result['reviewHistory']],
+                         ['2026-12-10', '2026-12-12'])
+        self.assertEqual(len(audience(two[0])['reviewHistory']), 1)
+        self.assertEqual(result['status'], 'conflicting')
+        if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
+            self.check_installed_review(Path(binary), (one, two, three))
+
+    def check_installed_review(self, binary, candidates):
+        def lookup(candidate):
+            path, receipt = candidate
+            options = ['--snapshot', path / 'snapshot', '--revision', receipt['candidateCommit'],
+                       '--trusted-manifest', path / 'trusted-v3.json', '--private-scope-audit', path / 'audit.json']
+            cli = json.loads(subprocess.check_output([
+                binary, 'catalog', 'get', *options, '--id', APP, '--resource', RESOURCE,
+            ], timeout=10))
+            requests = [
+                {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}},
+                {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'get_scope_evidence',
+                 'arguments': {'appId': APP, 'resourceId': RESOURCE}}},
+                {'jsonrpc': '2.0', 'id': 3, 'method': 'ping'},
+            ]
+            mcp = subprocess.run([binary, 'catalog', 'mcp', *options],
+                                 input=''.join(json.dumps(row) + '\n' for row in requests),
+                                 capture_output=True, text=True, timeout=15)
+            self.assertEqual(mcp.returncode, 0, mcp.stderr)
+            frames = {frame['id']: frame for frame in map(json.loads, mcp.stdout.splitlines())}
+            self.assertEqual(frames[2]['result']['structuredContent'], cli)
+            self.assertEqual(frames[3]['result'], {})
+            return cli
+
+        old, confirmed, new = map(lookup, candidates)
+        self.assertEqual(old['Audit']['Metadata']['SignInAudience']['reviewedValue']['value'], 'AzureADMultipleOrgs')
+        self.assertEqual(confirmed['Audit']['Metadata']['SignInAudience']['reviewedValue']['source']['evidenceDate'],
+                         '2026-12-12')
+        self.assertEqual(new['Audit']['Metadata']['SignInAudience']['reviewedValue']['value'],
+                         'AzureADandPersonalMicrosoftAccount')
+        self.assertEqual(len(new['Audit']['Metadata']['SignInAudience']['reviewHistory']), 2)
+        self.assertEqual(lookup(candidates[1]), confirmed)
+        self.assertEqual(lookup(candidates[0]), old)
 
     def test_refuses_changed_input_pin_and_output_collision(self):
         plan = self.plan(self.readback('2026-12-12', 'AzureADMyOrg'))

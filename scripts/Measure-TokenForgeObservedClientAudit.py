@@ -119,6 +119,23 @@ def count_fields(clients, phase):
     } for field in FIELDS}
 
 
+def catalog_configuration(verification, attrs):
+    fields = {field: [] for field in FIELDS}
+    source = {'kind': 'catalogVerification', 'path': 'applications.verified-evidence.json'}
+    add_claim(fields, 'SignInAudience', verification.get('SignInAudience'), source)
+    if attrs.get('Ownership') == 'VerifiedMicrosoftOwner':
+        add_claim(fields, 'Ownership', 'Microsoft', source)
+    for claim in attrs.get('SourceClaims') or []:
+        source = {'kind': 'publishedCatalogClaim', 'path': 'applications.json',
+                  'url': claim['Location'], 'label': claim['Evidence']}
+        for field in METADATA_CLAIM_FIELDS:
+            add_claim(fields, field, claim.get(field), source)
+        if (attrs.get('Ownership') == 'PublishedMicrosoftOwner' and claim.get('OwnerTenantId')
+                and claim['OwnerTenantId'] == attrs.get('OwnerTenantId')):
+            add_claim(fields, 'Ownership', 'Microsoft', source)
+    return fields
+
+
 def pinned_configuration_bytes(path, digest):
     if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest) or not path.is_file():
         raise ValueError('Configuration evidence requires a regular file and lowercase SHA-256')
@@ -286,28 +303,16 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
     retained_configuration = retained_configuration or {}
     configuration_baseline = []
     for app_id in sorted({key[0] for key in pairs}):
-        fields = {field: [] for field in FIELDS}
         verification = evidence[app_id]
         attrs = verified[app_id]['Records']['Discovery///']['Attributes']
-        add_claim(fields, 'SignInAudience', verification.get('SignInAudience'), {
-            'kind': 'catalogVerification', 'path': 'applications.verified-evidence.json',
-        })
+        fields = catalog_configuration(verification, attrs)
         for claim in attrs.get('SourceClaims') or []:
             source = {'kind': 'publishedCatalogClaim', 'path': 'applications.json',
                       'url': claim['Location'], 'label': claim['Evidence']}
-            for field in METADATA_CLAIM_FIELDS:
-                add_claim(fields, field, claim.get(field), source)
-            if (attrs.get('Ownership') == 'PublishedMicrosoftOwner' and claim.get('OwnerTenantId')
-                    and claim['OwnerTenantId'] == attrs.get('OwnerTenantId')):
-                add_claim(fields, 'Ownership', 'Microsoft', source)
             for grant in claim.get('Grants') or []:
                 pair = (app_id, grant['ResourceId'])
                 if pair in pairs:
                     declared.setdefault(pair, []).append({'scopes': grant['Scopes'], 'source': source})
-        if attrs.get('Ownership') == 'VerifiedMicrosoftOwner':
-            add_claim(fields, 'Ownership', 'Microsoft', {
-                'kind': 'catalogVerification', 'path': 'applications.verified-evidence.json',
-            })
         before = describe(fields)
         for name in sorted(additional_apps.get(app_id, ())):
             add_claim(fields, 'Name', name, additional_source)

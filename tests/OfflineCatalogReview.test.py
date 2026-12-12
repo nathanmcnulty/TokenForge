@@ -268,6 +268,26 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         historical, = expired['events']
         self.assertEqual(set(historical['rounds']), {'baseline'})
         self.assertEqual(expired['current']['grantCaptureCount'], 0)
+        decision = self.decision(receipt['bundleSha256'], self.case(bundle, 'SignInAudience'))
+        reviewed = self.review((bundle, receipt), 'reviewed-grants', decision)
+        final, final_summary = self.prepare('final-grant-window', self.plan(), reviewed)
+        chain = (sys.executable, '-B', report, '--catalog-repo', self.repo, '--baseline', first[0],
+                 '--baseline-sha256', first[1]['bundleSha256'], '--review-bundle', final,
+                 '--review-bundle-sha256', final_summary['bundleSha256'], '--timeline',
+                 '--app-id', RESOURCE, '--resource-id', RESOURCE)
+        via = ('--via-round', bundle, receipt['bundleSha256'], '--via-round', reviewed[0], reviewed[1]['bundleSha256'])
+        raw_chain = subprocess.check_output([*chain, *via], timeout=20)
+        self.assertEqual(raw_chain, subprocess.check_output([*chain, *via], timeout=20))
+        extended = json.loads(raw_chain)
+        self.assertEqual([row['bundleSha256'] for row in extended['intermediateRounds']],
+                         [receipt['bundleSha256'], reviewed[1]['bundleSha256']])
+        retained, = extended['events']
+        self.assertEqual(set(retained['rounds']), {'intermediate-1', 'intermediate-2'})
+        self.assertEqual(extended['current']['grantCaptureCount'], 0)
+        for broken in (via[:3], (*via[3:], *via[:3]), (*via, *via[:3]), (*via[:5], '0' * 64)):
+            result = subprocess.run([*chain, *broken], capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 1, result.stderr.decode())
+            self.assertFalse(result.stdout)
         if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
             lookup = self.installed_lookup(Path(binary), bundle, self.pin)
             self.assertEqual(lookup['Audit']['TenantConsentEvidence']['observations'], observations)

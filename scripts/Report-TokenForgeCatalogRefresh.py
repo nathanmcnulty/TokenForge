@@ -44,13 +44,17 @@ def accumulate(scopes, values):
         scopes['known'] = True
 
 
-def pinned_round(repo, path, pin):
+def pinned_round(repo, path, pin, catalog_pins=None):
     receipt, audit, cases = rounds.verify_bundle(path, pin)
     files = receipt['files']
     catalog = OfflineCatalog(repo, receipt['catalogCommit'])
-    for name in CATALOG_PATHS:
-        if read_blob(catalog, name)[1]['sha256'] != files[f'snapshot/{name}']:
-            raise rounds.ReviewInputError('The review snapshot differs from the pinned catalog')
+    pins = None if catalog_pins is None else catalog_pins.get(catalog.commit)
+    if pins is None:
+        pins = {name: read_blob(catalog, name)[1]['sha256'] for name in CATALOG_PATHS}
+        if catalog_pins is not None:
+            catalog_pins[catalog.commit] = pins
+    if any(value != files[f'snapshot/{name}'] for name, value in pins.items()):
+        raise rounds.ReviewInputError('The review snapshot differs from the pinned catalog')
     plan = decode(rounds.file_bytes(path / 'plan.json', rounds.MAX_RECEIPT, files['plan.json']))
     return catalog, receipt, audit, cases, plan
 
@@ -262,12 +266,10 @@ def report(args):
 
 
 def pair_timeline(args):
-    _, old, old_audit, _, old_plan = pinned_round(args.catalog_repo, args.baseline, args.baseline_sha256)
-    _, new, new_audit, _, new_plan = pinned_round(args.catalog_repo, args.review_bundle, args.review_bundle_sha256)
-    require_adjacent(old, new, args.baseline_sha256)
     pair = args.app_id, args.resource_id
     events = {}
     windows = {}
+    catalog_pins = {}
 
     def add(kind, row, round_name, sources):
         observed_at = utc_timestamp(row['ObservedAt']) + 'Z'
@@ -276,10 +278,24 @@ def pair_timeline(args):
         event = events.setdefault(identity, {'kind': kind, 'observedAt': observed_at, 'evidence': evidence, 'rounds': {}})
         event['rounds'][round_name] = sources
 
-    for name, path, pin, receipt, audit, plan in (
-        ('baseline', args.baseline, args.baseline_sha256, old, old_audit, old_plan),
-        ('current', args.review_bundle, args.review_bundle_sha256, new, new_audit, new_plan),
-    ):
+    intermediate = [(f'intermediate-{index}', Path(path), pin)
+                    for index, (path, pin) in enumerate(args.via_round, start=1)]
+    inputs = [('baseline', args.baseline, args.baseline_sha256), *intermediate,
+              ('current', args.review_bundle, args.review_bundle_sha256)]
+    if len({pin for _, _, pin in inputs}) != len(inputs):
+        raise rounds.ReviewInputError('Each timeline round must have a distinct bundle pin')
+    previous, previous_pin = None, None
+    for name, path, pin in inputs:
+        _, receipt, audit, _, plan = pinned_round(args.catalog_repo, path, pin, catalog_pins)
+        if previous is not None:
+            # A review-only bundle can sit between two prepared rounds. It must
+            # retain the exact plan and audit, and explicitly link the prior bundle.
+            review_only = (receipt['previousBundleSha256'] == previous_pin and receipt['decisionSha256'] is not None
+                           and all(receipt['files'][key] == previous['files'][key]
+                                   for key in ('plan.json', 'audit.json', 'baseline.json')))
+            if not review_only:
+                require_adjacent(previous, receipt, previous_pin)
+        previous, previous_pin = receipt, pin
         verified = set(audit['catalog']['verifiedIds'])
         captures = grant_captures(path, plan, receipt['files'])
         windows[name] = {'bundleSha256': pin, 'catalogCommit': receipt['catalogCommit'], 'asOf': plan['asOf'],
@@ -303,11 +319,14 @@ def pair_timeline(args):
                          for rows, source in captures]
         for _, event, sources in rounds.audit_tool.grant_evidence(pair_captures):
             add('directoryGrantEvent', event, name, sources)
-    return {'format': 'TokenForgeCatalogPairTimeline', 'schemaVersion': 1, 'appId': pair[0], 'resourceId': pair[1],
-            'baseline': windows['baseline'], 'current': windows['current'],
-            'events': [events[key] for key in sorted(events)],
-            'meaning': 'Dated observations from the supplied rounds only. A missing or expired observation does not '
-                       'establish removal. Token observations do not establish consent or current access.'}
+    result = {'format': 'TokenForgeCatalogPairTimeline', 'schemaVersion': 1, 'appId': pair[0], 'resourceId': pair[1],
+              'baseline': windows['baseline'], 'current': windows['current'],
+              'events': [events[key] for key in sorted(events)],
+              'meaning': 'Dated observations from the supplied rounds only. A missing or expired observation does not '
+                         'establish removal. Token observations do not establish consent or current access.'}
+    if intermediate:
+        result['intermediateRounds'] = [{'roundId': name, **windows[name]} for name, _, _ in intermediate]
+    return result
 
 
 def review_summary(packet):
@@ -402,6 +421,8 @@ def main():
     views.add_argument('--app-id', type=canonical_id, help='Show one verified client and its evidence')
     views.add_argument('--sources', action='store_true', help='Attribute scope and configuration coverage to individual sources')
     parser.add_argument('--timeline', action='store_true', help='Show dated token and grant observations for one exact pair')
+    parser.add_argument('--via-round', action='append', nargs=2, default=[], metavar=('PATH', 'SHA256'),
+                        help='Include an intermediate pinned timeline round in chronological order, repeatable')
     parser.add_argument('--resource-id', type=canonical_id, help='Restrict pair evidence to this exact resource')
     args = parser.parse_args()
     round_options = ('baseline', 'review_bundle', 'candidate', 'previous_candidate')
@@ -415,7 +436,9 @@ def main():
     if args.sources and (args.saved_report or args.candidate or args.previous_candidate):
         parser.error('Use --sources with the two pinned input rounds')
     if args.timeline and (not args.resource_id or not args.app_id or args.saved_report or args.candidate or args.previous_candidate):
-        parser.error('Use --timeline with two pinned rounds and an exact --app-id and --resource-id')
+        parser.error('Use --timeline with pinned rounds and an exact --app-id and --resource-id')
+    if args.via_round and not args.timeline:
+        parser.error('Use --via-round with --timeline')
     if not args.saved_report and not (args.baseline and args.review_bundle):
         parser.error('Supply both pinned review rounds or a pinned saved report')
     if args.saved_report and not (args.summary or args.app_id):

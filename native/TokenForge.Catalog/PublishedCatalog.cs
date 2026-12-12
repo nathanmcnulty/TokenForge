@@ -198,9 +198,35 @@ public sealed partial class PublishedCatalog
         JsonElement verifiedEvidence)
         : this(revision)
     {
+        // Callers can construct JsonElements with different parser options than the file reader.
+        ValidateDocumentProperties(verified, 0);
+        ValidateDocumentProperties(nonVerified, 0);
+        ValidateDocumentProperties(verifiedEvidence, 0);
         AddVerified(verified, verifiedEvidence, null, null);
         AddNonVerified(nonVerified, null, null);
         OrderEntries();
+    }
+
+    private static void ValidateDocumentProperties(JsonElement element, int parentDepth)
+    {
+        if (element.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
+            return;
+        int depth = parentDepth + 1;
+        if (depth > 64)
+            throw new InvalidDataException("Published catalog input exceeds the JSON depth limit.");
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+                ValidateDocumentProperties(item, depth);
+            return;
+        }
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!names.Add(property.Name))
+                throw new InvalidDataException("Duplicate published catalog JSON property.");
+            ValidateDocumentProperties(property.Value, depth);
+        }
     }
 
     private PublishedCatalog(string revision)

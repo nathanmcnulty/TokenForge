@@ -4,10 +4,11 @@ Review a fictional sign-in audience conflict for Paper Lantern Archive. You
 will inspect both claims, acknowledge the conflict, and verify that a moved
 copy reproduces the history byte for byte.
 
-Start in a local TokenForge checkout with Bash on Linux, Python 3,
-Git 2.29 or later, and standard Linux utilities. Run the blocks in order in
-the same Bash session. All practice data stays in a private scratch directory.
-Keep the fixture and review outputs local.
+Use Linux with Bash, Python 3.10 or later, Git 2.29 or later, and standard
+Linux utilities. From the TokenForge checkout, start a dedicated session
+with `bash` and run the blocks in order there. Strict mode, noclobber, the
+restrictive umask, and any exit on failure stay within that session. Keep
+the fixture and review outputs local in the private scratch directory.
 
 ## Create the inputs and prepare a round
 
@@ -17,6 +18,7 @@ umask 077
 set -o noclobber
 checkout=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/tokenforge-review.XXXXXXXX")
+printf 'Scratch directory %s\n' "$work"
 mkdir "$work/home"
 cd "$work"
 
@@ -137,9 +139,9 @@ Recovery uses the pin saved before the move. `cmp` succeeds silently when
 replay reproduces the exact receipt. The fixture catalog commit is
 `43efdf682b8e16a155abcca8e7322c344542da61` and the expected receipt SHA-256 is
 `d0e82a79390fe4ed28a0c035d375da53ea88a630a5a478dbe8b9bd262c3a63f8`.
-Repeat from a fresh scratch directory to compare the hash across runs. Return to
-`"$checkout"` and keep or discard only the scratch directory printed by
-`printf '%s\n' "$work"`.
+Repeat from a fresh scratch directory to compare the hash across runs.
+Exit the dedicated Bash session when finished. Keep or discard only the
+scratch directory printed at the start.
 
 For real baselines and independently retained evidence, use the
 [offline catalog review guide](../offline-catalog-review.md).

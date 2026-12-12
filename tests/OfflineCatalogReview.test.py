@@ -207,8 +207,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         shared = {'Activity': 'Remove delegated permission grant', 'ObservedAt': '2026-12-11T03:00:00Z',
                   'Result': 'success', 'ClientAppId': APP, 'ResourceAppId': RESOURCE,
                   'GrantId': 'synthetic-private-grant-id', 'ScopesBefore': ['Removed.Read'], 'ScopesAfter': []}
+        added = dict(shared, Activity='Add delegated permission grant', ObservedAt='2026-12-10T03:00:00Z',
+                     ScopesBefore=[], ScopesAfter=['Removed.Read'])
         later = dict(shared, ObservedAt='2026-12-12T03:00:00Z', ClientAppId=RESOURCE, ScopesBefore=None)
-        for filename, events in [('earlier.json', [shared]), ('later.json', [shared, later])]:
+        for filename, events in [('earlier.json', [shared, added]), ('later.json', [shared, later])]:
             self.write(filename, {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 2, 'Events': events})
         captures = [{'file': name, 'sha256': digest(self.repo / name)} for name in ('earlier.json', 'later.json')]
         plan_path = self.plan()
@@ -220,7 +222,9 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertNotIn(b'synthetic-private-grant-id', raw)
         audit = json.loads(raw)
         pair, = audit['pairs']
-        observation, = pair['tenantConsentEvidence']['observations']
+        observations = pair['tenantConsentEvidence']['observations']
+        addition, observation = observations
+        self.assertEqual(addition['AddedScopes'], ['Removed.Read'])
         self.assertEqual(observation['RemovedScopes'], ['Removed.Read'])
         self.assertEqual([source['sha256'] for source in observation['sources']],
                          sorted(row['sha256'] for row in captures))
@@ -230,15 +234,43 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 '--baseline-sha256', first[1]['bundleSha256'], '--review-bundle', bundle,
                 '--review-bundle-sha256', receipt['bundleSha256'])
         full = json.loads(subprocess.check_output(args, timeout=20))
-        self.assertEqual(full['current']['coverage']['bySource']['directoryGrantEvent']['records'], 2)
+        self.assertEqual(full['current']['coverage']['bySource']['directoryGrantEvent']['records'], 3)
         attributed = json.loads(subprocess.check_output([*args, '--sources'], timeout=20))
         sources = [row for row in attributed['sources'] if row['category'] == 'directoryGrantEvent']
         self.assertEqual(len(sources), 2)
         self.assertEqual(attributed['categoryTotals']['directoryGrantEvent']['pairsWithEvidence']['current'], 2)
         self.assertTrue(all(source['units']['namedPairScopes']['onlyCurrentSource'] == 0 for source in sources))
+        timeline = json.loads(subprocess.check_output(
+            [*args, '--timeline', '--app-id', APP, '--resource-id', RESOURCE], timeout=20))
+        earlier, newer, grant, removal = timeline['events']
+        self.assertEqual([earlier['kind'], newer['kind'], grant['kind'], removal['kind']],
+                         ['tokenObservation', 'tokenObservation', 'directoryGrantEvent', 'directoryGrantEvent'])
+        self.assertEqual(set(earlier['rounds']), {'baseline', 'current'})
+        self.assertEqual(set(removal['rounds']), {'current'})
+        self.assertEqual(grant['evidence']['AddedScopes'], ['Removed.Read'])
+        self.assertEqual(removal['evidence']['RemovedScopes'], ['Removed.Read'])
+        self.assertEqual(removal['rounds']['current'], observation['sources'])
+        self.assertEqual(timeline['baseline']['grantCaptureCount'], 0)
+        self.assertEqual(timeline['current']['grantCaptureCount'], 2)
+        grant_only = json.loads(subprocess.check_output(
+            [*args, '--timeline', '--app-id', RESOURCE, '--resource-id', RESOURCE], timeout=20))
+        event, = grant_only['events']
+        self.assertEqual(event['kind'], 'directoryGrantEvent')
+        self.assertIsNone(event['evidence']['ScopesBefore'])
+        self.assertEqual(event['evidence']['ScopesAfter'], [])
+
+        ended, ended_summary = self.prepare('outside-grant-window', self.plan(), (bundle, receipt))
+        expired = json.loads(subprocess.check_output(
+            [sys.executable, '-B', report, '--catalog-repo', self.repo, '--baseline', bundle,
+             '--baseline-sha256', receipt['bundleSha256'], '--review-bundle', ended,
+             '--review-bundle-sha256', ended_summary['bundleSha256'], '--timeline',
+             '--app-id', RESOURCE, '--resource-id', RESOURCE], timeout=20))
+        historical, = expired['events']
+        self.assertEqual(set(historical['rounds']), {'baseline'})
+        self.assertEqual(expired['current']['grantCaptureCount'], 0)
         if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
             lookup = self.installed_lookup(Path(binary), bundle, self.pin)
-            self.assertEqual(lookup['Audit']['TenantConsentEvidence']['observations'], [observation])
+            self.assertEqual(lookup['Audit']['TenantConsentEvidence']['observations'], observations)
 
         captures.reverse()
         self.write(plan_path.name, plan)

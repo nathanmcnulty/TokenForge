@@ -8,7 +8,9 @@ from importlib import import_module
 from pathlib import Path
 import subprocess
 
-from tokenforge_offline_catalog import CATALOG_PATHS, app_id_is_canonical, canonical, decode, OfflineCatalog, read_blob
+from tokenforge_offline_catalog import (
+    CATALOG_PATHS, app_id_is_canonical, canonical, decode, OfflineCatalog, read_blob, utc_timestamp,
+)
 from tokenforge_refresh_sources import SourceCoverage, compare_sources
 
 rounds = import_module('Run-TokenForgeCatalogReview')
@@ -42,7 +44,7 @@ def accumulate(scopes, values):
         scopes['known'] = True
 
 
-def round_coverage(repo, path, pin, *, attribute_sources=False):
+def pinned_round(repo, path, pin):
     receipt, audit, cases = rounds.verify_bundle(path, pin)
     files = receipt['files']
     catalog = OfflineCatalog(repo, receipt['catalogCommit'])
@@ -50,6 +52,27 @@ def round_coverage(repo, path, pin, *, attribute_sources=False):
         if read_blob(catalog, name)[1]['sha256'] != files[f'snapshot/{name}']:
             raise rounds.ReviewInputError('The review snapshot differs from the pinned catalog')
     plan = decode(rounds.file_bytes(path / 'plan.json', rounds.MAX_RECEIPT, files['plan.json']))
+    return catalog, receipt, audit, cases, plan
+
+
+def grant_captures(path, plan, files):
+    captures = []
+    for grant_input in rounds.grant_capture_entries(plan):
+        name = f'inputs/{grant_input["file"]}'
+        if files.get(name) != grant_input['sha256']:
+            raise rounds.ReviewInputError('The directory grant input differs from the plan')
+        captures.append(rounds.audit_tool.read_consent(path / name, grant_input['sha256']))
+    return captures
+
+
+def require_adjacent(old, new, baseline_pin):
+    if (new['previousBundleSha256'] != baseline_pin or new['files']['baseline.json'] != old['files']['audit.json']):
+        raise rounds.ReviewInputError('The current round must directly follow the pinned baseline round')
+
+
+def round_coverage(repo, path, pin, *, attribute_sources=False):
+    catalog, receipt, audit, cases, plan = pinned_round(repo, path, pin)
+    files = receipt['files']
     pairs = defaultdict(lambda: {kind: scope_state() | {'rows': []} for kind in KINDS})
     clients = catalog.partition(True)['Applications']
     attribution = SourceCoverage() if attribute_sources else None
@@ -86,13 +109,7 @@ def round_coverage(repo, path, pin, *, attribute_sources=False):
                 add((app, grant['ResourceId']), 'publishedPermissionClaim',
                     {'grant': grant, 'source': claim['Location'], 'label': claim['Evidence']}, grant['Scopes'],
                     location=claim['Location'], artifact=files['snapshot/applications.json'])
-    grant_inputs = rounds.grant_capture_entries(plan)
-    captures = []
-    for grant_input in grant_inputs:
-        name = f'inputs/{grant_input["file"]}'
-        if files.get(name) != grant_input['sha256']:
-            raise rounds.ReviewInputError('The directory grant input differs from the plan')
-        captures.append(rounds.audit_tool.read_consent(path / name, grant_input['sha256']))
+    captures = grant_captures(path, plan, files)
     if 'approvedGrantAudits' in plan['inputs']:
         for pair, row, sources in rounds.audit_tool.grant_evidence(captures):
             record = {**row, 'ClientAppId': pair[0], 'ResourceAppId': pair[1]}
@@ -148,7 +165,7 @@ def round_coverage(repo, path, pin, *, attribute_sources=False):
     stats = {
         'verifiedApps': len(apps), 'pairsWithAnyEvidence': len(by_pair),
         'appsWithoutAnyPairEvidence': sum(not app['resources'] for app in apps.values()),
-        'reviewAuditedApps': len(audited_fields), 'directoryGrantInputSupplied': bool(grant_inputs),
+        'reviewAuditedApps': len(audited_fields), 'directoryGrantInputSupplied': bool(captures),
         'metadataFields': {field: dict(Counter(app['metadataFields'][field] for app in apps.values()))
                            for field in rounds.audit_tool.FIELDS},
         'bySource': per_source,
@@ -193,9 +210,7 @@ def changes(before, after):
 def report(args):
     old = round_coverage(args.catalog_repo, args.baseline, args.baseline_sha256, attribute_sources=args.sources)
     new = round_coverage(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, attribute_sources=args.sources)
-    if (new.receipt['previousBundleSha256'] != args.baseline_sha256
-            or new.receipt['files']['baseline.json'] != old.receipt['files']['audit.json']):
-        raise rounds.ReviewInputError('The current round must directly follow the pinned baseline round')
+    require_adjacent(old.receipt, new.receipt, args.baseline_sha256)
     if args.sources:
         totals, sources = compare_sources(old.sources, new.sources)
         def scope(coverage, pin):
@@ -244,6 +259,55 @@ def report(args):
         'scopeMeaning': 'Values are a historical union per evidence source. A null scope set is unknown. '
                         'An empty set is explicit evidence without named scopes. Rows do not establish current access.',
     }
+
+
+def pair_timeline(args):
+    _, old, old_audit, _, old_plan = pinned_round(args.catalog_repo, args.baseline, args.baseline_sha256)
+    _, new, new_audit, _, new_plan = pinned_round(args.catalog_repo, args.review_bundle, args.review_bundle_sha256)
+    require_adjacent(old, new, args.baseline_sha256)
+    pair = args.app_id, args.resource_id
+    events = {}
+    windows = {}
+
+    def add(kind, row, round_name, sources):
+        observed_at = utc_timestamp(row['ObservedAt']) + 'Z'
+        evidence = {key: value for key, value in row.items() if key != 'ObservedAt'}
+        identity = observed_at, kind, canonical(evidence)
+        event = events.setdefault(identity, {'kind': kind, 'observedAt': observed_at, 'evidence': evidence, 'rounds': {}})
+        event['rounds'][round_name] = sources
+
+    for name, path, pin, receipt, audit, plan in (
+        ('baseline', args.baseline, args.baseline_sha256, old, old_audit, old_plan),
+        ('current', args.review_bundle, args.review_bundle_sha256, new, new_audit, new_plan),
+    ):
+        verified = set(audit['catalog']['verifiedIds'])
+        captures = grant_captures(path, plan, receipt['files'])
+        windows[name] = {'bundleSha256': pin, 'catalogCommit': receipt['catalogCommit'], 'asOf': plan['asOf'],
+                         'clientVerified': pair[0] in verified, 'resourceVerified': pair[1] in verified,
+                         'grantCaptureCount': len(captures)}
+        if not all(app in verified for app in pair):
+            continue
+        source_hashes = {entry['path']: entry['sha256'] for entry in audit['scopeSources']}
+        for row in audit['pairs']:
+            if (row['AppId'], row['ResourceId']) != pair:
+                continue
+            for token in row['tokenScopeObservations']:
+                location = token.get('SourcePath')
+                if location not in source_hashes:
+                    raise rounds.ReviewInputError('A token observation is missing its pinned scope export')
+                observation = {'ObservedAt': token['ObservedAt'], 'Scopes': sorted(token['Scopes']),
+                               'SignatureValidated': token['SignatureValidated']}
+                add('tokenObservation', observation, name, [{'path': location, 'sha256': source_hashes[location]}])
+        # Filter before combining to avoid accumulating observations for other pairs.
+        pair_captures = [([row for row in rows if (row['ClientAppId'], row['ResourceAppId']) == pair], source)
+                         for rows, source in captures]
+        for _, event, sources in rounds.audit_tool.grant_evidence(pair_captures):
+            add('directoryGrantEvent', event, name, sources)
+    return {'format': 'TokenForgeCatalogPairTimeline', 'schemaVersion': 1, 'appId': pair[0], 'resourceId': pair[1],
+            'baseline': windows['baseline'], 'current': windows['current'],
+            'events': [events[key] for key in sorted(events)],
+            'meaning': 'Dated observations from the supplied rounds only. A missing or expired observation does not '
+                       'establish removal. Token observations do not establish consent or current access.'}
 
 
 def review_summary(packet):
@@ -337,6 +401,7 @@ def main():
     views.add_argument('--summary', action='store_true', help='Show coverage, change counts and action counts')
     views.add_argument('--app-id', type=canonical_id, help='Show one verified client and its evidence')
     views.add_argument('--sources', action='store_true', help='Attribute scope and configuration coverage to individual sources')
+    parser.add_argument('--timeline', action='store_true', help='Show dated token and grant observations for one exact pair')
     parser.add_argument('--resource-id', type=canonical_id, help='Restrict pair evidence to this exact resource')
     args = parser.parse_args()
     round_options = ('baseline', 'review_bundle', 'candidate', 'previous_candidate')
@@ -349,6 +414,8 @@ def main():
         parser.error('Use --rebase with a pinned current and previous candidate')
     if args.sources and (args.saved_report or args.candidate or args.previous_candidate):
         parser.error('Use --sources with the two pinned input rounds')
+    if args.timeline and (not args.resource_id or not args.app_id or args.saved_report or args.candidate or args.previous_candidate):
+        parser.error('Use --timeline with two pinned rounds and an exact --app-id and --resource-id')
     if not args.saved_report and not (args.baseline and args.review_bundle):
         parser.error('Supply both pinned review rounds or a pinned saved report')
     if args.saved_report and not (args.summary or args.app_id):
@@ -356,6 +423,9 @@ def main():
     if args.resource_id and not args.app_id:
         parser.error('Supply --app-id with --resource-id')
     try:
+        if args.timeline:
+            print(rounds.encoded(pair_timeline(args)).decode('utf-8'), end='')
+            return
         if args.saved_report:
             raw = rounds.file_bytes(args.saved_report, rounds.MAX_FILE, args.saved_report_sha256)
             packet = decode(raw)

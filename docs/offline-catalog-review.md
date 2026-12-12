@@ -289,3 +289,18 @@ More than one source can contribute a
 new unit. The category totals deduplicate it, and shared evidence does not
 establish independent corroboration. The private view identifies approved
 configuration captures by digest and omits raw grant IDs and field values.
+
+### Read the dated history of one pair
+
+Add `--timeline`, `--app-id` and `--resource-id` when reading two
+adjacent pinned rounds. This returns dated token observations and
+minimized grant audit events for the exact pair, including grant-only
+pairs. Each entry shows which rounds contained it and the source digests.
+Untimed published permission claims remain in the ordinary pair report.
+
+Grant events preserve before and after scopes and the explicit additions
+and removals derived from that event. The timeline groups exact minimized
+facts and does not reconcile grant identity across rounds or tenants.
+When a capture ages out of the supplied window, earlier observations
+stay visible under the baseline round. A missing observation does not
+establish removal or current access.

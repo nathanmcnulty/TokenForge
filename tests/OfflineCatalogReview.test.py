@@ -1602,6 +1602,15 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
                 ('--saved-report', bad_format, '--saved-report-sha256', digest(bad_format), '--lookup', APP)):
             with self.subTest(invalid=invalid):
                 self.assertEqual(execute(report_tool, *invalid, ok=False), b'')
+        malformed_queue = self.repo / 'malformed-refresh-queue.json'
+        for case_id in ([], {}):
+            review = packet['review']
+            malformed = packet | {'review': review | {'queue': [review['queue'][0] | {'caseId': case_id}]}}
+            malformed_queue.write_text(json.dumps(malformed))
+            pinned = ('--saved-report', malformed_queue, '--saved-report-sha256', digest(malformed_queue))
+            for flag in ('--app-id', '--lookup'):
+                with self.subTest(case_id=case_id, flag=flag):
+                    self.assertEqual(execute(report_tool, *pinned, flag, APP, ok=False), b'')
         self.assertIsNone(missing['application'])
         self.assertFalse(execute(report_tool, '--saved-report', saved, '--saved-report-sha256', '0' * 64, '--summary', ok=False))
 

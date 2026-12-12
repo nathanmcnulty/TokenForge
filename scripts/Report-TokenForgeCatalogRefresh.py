@@ -970,13 +970,20 @@ def batch_exact_views(packet, selectors):
     def app_key(row):
         return row['appId']
 
+    def queue_app_key(row):
+        case_id = row['caseId']
+        if not isinstance(case_id, str):
+            raise rounds.ReviewInputError('Saved refresh report queue caseId must be a string')
+        app_id, separator, _ = case_id.partition('/')
+        return app_id if separator else None
+
     delta = packet['delta']
     review = packet['review']
     candidate = review['candidate']
     pairs = group(packet['pairs'], app_key)
     pair_changes = group(delta['pairChanges'], app_key)
     metadata_changes = group(delta['metadataFieldStatusChanges'], app_key)
-    queue = group(review['queue'], lambda row: row['caseId'].partition('/')[0] if '/' in row['caseId'] else None)
+    queue = group(review['queue'], queue_app_key)
     configuration = {field: group(rows, app_key) for field, rows in review['configurationChanges'].items()}
     candidate_changes = group(candidate['changes'], app_key) if candidate else {}
     added = requested.intersection(delta['addedVerifiedApps'])

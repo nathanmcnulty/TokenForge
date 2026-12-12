@@ -343,6 +343,13 @@ that scope in that role. Read the underlying rows to distinguish an
 explicitly empty scope set from an unknown set. The comparison describes
 historical evidence and cannot establish current tenant access or consent.
 
+For several pairs, use repeated `--pair APP_ID RESOURCE_ID` arguments in
+place of `--app-id` and `--resource-id`. Both `--timeline` and
+`--scope-evidence` accept up to 50 pairs. The tool verifies each round once
+and returns the same per-pair reports inside a `results` array in request
+order. Repeated pairs stay in the array. Intermediate rounds supplied with
+`--via-round` apply to every pair.
+
 ### Find scope evidence gaps across the catalog
 
 Run the report with both pinned rounds and `--scope-gaps` in place of the

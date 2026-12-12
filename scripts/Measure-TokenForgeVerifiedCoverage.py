@@ -97,8 +97,8 @@ def build_report_with_catalog(catalog, scope_chunks, coverage_receipts):
         raise ValueError('Pinned catalog partitions and evidence must be regular files')
 
     verified_partition, verified_source = catalog.partition(True, with_source=True)
-    non_verified_partition, non_verified_source = catalog.partition(False, with_source=True)
     verified = verified_partition['Applications']
+    non_verified_partition, non_verified_source = catalog.partition(False, with_source=True)
     catalog.app_ids(verified, non_verified_partition['Applications'])
     evidence, evidence_source = catalog.verified_evidence(with_source=True)
     if not isinstance(evidence, dict) or evidence.keys() != verified.keys():

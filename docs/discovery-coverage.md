@@ -89,3 +89,68 @@ Both 2026-W42 receipts cover their own assessment populations. Read them separat
 | --- | ---: | ---: | ---: | ---: |
 | Shallow | 5,455 | 252 | 5,455 | 252 |
 | Deep | 100 | 54 | 200 | 74 |
+
+## Audit the verified clients with scope observations
+
+The local cohort audit selects every supported pinned scope export and retains
+each observation with its date, exact scope values, published signature flag
+and source path. It reports published permission claims, tenant consent events
+and token observations separately. The before-and-after counts distinguish
+new sources for an already populated field from clients whose field was
+previously unknown. Different source values remain visible.
+
+Use a private directory and generate the report from the pinned Git objects.
+Optionally supply an independently retained [Microsoft Learn first-party app
+table](https://learn.microsoft.com/en-us/power-platform/admin/apps-to-allow)
+and its reviewed SHA-256. That table establishes names and first-party
+ownership for its exact AppIds. It supplies no audience, redirect, permission
+or token evidence. The optional `--approved-grant-audit` input accepts a
+locally approved [minimized schema v2 audit from one tenant](signin-directory-provisioning.md#replay-delegated-grant-and-consent-audits).
+The report omits grant identifiers and includes only successful audit rows for
+its exact pairs. A consent event with unknown scopes still has unknown scopes.
+
+```bash
+umask 077
+pin=d897aaee88f294969514a137b374a8b9f281eae4
+work=$(mktemp -d) || exit 1
+python3 -B scripts/Measure-TokenForgeObservedClientAudit.py --catalog-commit "$pin" \
+    --microsoft-first-party-table "$capture" --microsoft-table-sha256 "$capture_sha256" \
+    > "$work/audit.json" || exit 1
+jq '.coverage' "$work/audit.json"
+```
+
+At this pin, the retained Microsoft Learn capture with SHA-256
+`ff6888085e2aa9491cafc238a60910b1cc0e6ce0663ce894804d764ea8f25bbd` added name
+and ownership provenance for 80 clients. Sixty-four clients gained their first
+explicit ownership claim under this report's rules. Sixteen more names had
+differing source values. The report reconciled all 478 observations and 276
+pairs with no new token observations. It found published permission claims
+for 266 pairs. No approved tenant consent input was supplied in that run.
+
+For local exact-pair lookup, extract the three catalog files and prepare a
+trusted v3 manifest binding their digests and the reviewed audit file. Keep the
+audit and its output private, and provide them only to a trusted local MCP
+client. The ordinary catalog and public scope lookup continue to use their
+existing manifests.
+
+```bash
+mkdir "$work/snapshot" || exit 1
+for path in applications.json applications.non-verified.json applications.verified-evidence.json; do
+    git --no-replace-objects cat-file blob "$pin:$path" > "$work/snapshot/$path" || exit 1
+done
+audit_sha256=$(sha256sum "$work/audit.json") || exit 1
+jq -e --arg digest "${audit_sha256%% *}" '{
+    SchemaVersion: 3, CatalogRevision: .catalog.commit, PrivateAuditSha256: $digest,
+    Files: (.catalog.sources | map({key: .path, value: .sha256}) | from_entries)
+}' "$work/audit.json" > "$work/trusted-v3.json" || exit 1
+
+tokenforge catalog get --snapshot "$work/snapshot" --revision "$pin" \
+    --trusted-manifest "$work/trusted-v3.json" --private-scope-audit "$work/audit.json" \
+    --id "$app_id" --resource "$resource_id"
+```
+
+Use the same snapshot, revision, manifest and audit flags with `catalog mcp`
+and call `get_scope_evidence` with the exact client `appId` and `resourceId`.
+Both interfaces return the same schema v2 lookup payload with an `Audit`
+object. Null audit fields indicate that the app or pair is outside the audit.
+An in-cohort pair with no supplied consent events has status `unknown`.

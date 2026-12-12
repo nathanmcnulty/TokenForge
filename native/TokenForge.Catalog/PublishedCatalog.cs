@@ -111,18 +111,20 @@ public sealed partial class PublishedCatalog
 
     private static PublishedCatalog LoadVerified(string snapshotDirectory, string revision,
         string trustedManifestPath, string? publicScopeExportPath, HashSet<Guid>? selectedIds = null,
-        (Guid ClientId, Guid ResourceId)? selectedScopePair = null)
+        (Guid ClientId, Guid ResourceId)? selectedScopePair = null, string? privateAuditPath = null)
     {
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
 
         bool withScopes = publicScopeExportPath != null;
+        bool withAudit = privateAuditPath != null;
         using var manifest = ParseBytes(ReadBoundedBytes(trustedManifestPath, MaxManifestBytes),
             new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = manifest.RootElement;
-        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != (withScopes ? 4 : 3) ||
+        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != (withScopes || withAudit ? 4 : 3) ||
             !root.TryGetProperty("SchemaVersion", out var version) ||
-            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int schema) || schema != (withScopes ? 2 : 1) ||
+            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int schema) ||
+            schema != (withAudit ? 3 : withScopes ? 2 : 1) ||
             !root.TryGetProperty("CatalogRevision", out var manifestRevision) ||
             manifestRevision.ValueKind != JsonValueKind.String ||
             !IsValidRevision(manifestRevision.GetString()) ||
@@ -145,6 +147,9 @@ public sealed partial class PublishedCatalog
         if (publicScopeExportPath != null)
             catalog.scopeEvidence = ReadScopeEvidence(publicScopeExportPath,
                 root.GetProperty("PublicScopeExportSha256"), selectedScopePair);
+        if (privateAuditPath != null)
+            catalog.privateScopeAudit = ReadPrivateScopeAudit(privateAuditPath,
+                root.GetProperty("PrivateAuditSha256"), catalog.Revision, hashes, selectedScopePair);
         return catalog;
     }
 

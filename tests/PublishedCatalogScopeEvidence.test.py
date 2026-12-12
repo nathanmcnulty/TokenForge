@@ -157,9 +157,80 @@ def check(directory, command):
     rejected(run("mcp", data=handshake))
 
 
+def check_private_audit(directory, command):
+    CATALOG["fixture"](directory, [(RESOURCE, ["Claim.Read"])])
+    audit, manifest = directory / "local-audit.json", directory / "trusted.json"
+    source = {"path": "scopes/chunk-0000.json", "sha256": "7" * 64}
+    token_observation = dict(ClientId=APP, ResourceId=RESOURCE, ObservedAt="2026-10-05T08:00:00Z",
+                             Scopes=["Observed.Read"], Evidence="AnonymousTenantTokenObservation",
+                             SignatureValidated=False, SourcePath=source["path"])
+    consent = {"status": "observed", "observations": [{
+        "ObservedAt": "2026-10-04T08:00:00Z", "Activity": "Add delegated permission grant",
+        "ScopesBefore": [], "ScopesAfter": ["Consent.Read"], "AddedScopes": ["Consent.Read"], "RemovedScopes": [],
+        "source": {"kind": "operatorReviewedTenantGrantAudit", "sha256": "8" * 64},
+    }]}
+    metadata = {"Name": {"status": "observed", "claims": [{"value": "Fixture", "source": {}}]}}
+    audit_report = {"format": "TokenForgeObservedClientAudit", "schemaVersion": 1,
+                    "catalog": {"commit": REVISION, "verifiedIds": sorted([APP, RESOURCE]),
+                                "sources": [{"path": name, "sha256": digest(directory / name)}
+                                            for name in CATALOG["FILES"]]},
+                    "coverage": {"clients": 1, "pairs": 1, "observations": 1},
+                    "disclaimer": json.loads(PUBLIC_FIXTURE.read_bytes())["Disclaimer"],
+                    "scopeSources": [source],
+                    "clients": [{"AppId": APP, "after": metadata, "catalogVerification": {}}],
+                    "pairs": [{"AppId": APP, "ResourceId": RESOURCE,
+                               "publishedPermissionClaims": [{"scopes": ["Claim.Read"], "source": {}}],
+                               "tenantConsentEvidence": consent, "tokenScopeObservations": [token_observation]}]}
+
+    def pin(report):
+        write(audit, report)
+        write(manifest, {"SchemaVersion": 3, "CatalogRevision": REVISION, "PrivateAuditSha256": digest(audit),
+                         "Files": {name: digest(directory / name) for name in CATALOG["FILES"]}})
+
+    def run(operation, *arguments, data="", with_manifest=True):
+        options = ["--trusted-manifest", manifest] if with_manifest else []
+        return subprocess.run([*command, "catalog", operation, "--snapshot", directory, "--revision", REVISION,
+                               "--private-scope-audit", audit, *options, *arguments],
+                              input=data, text=True, capture_output=True, timeout=15)
+
+    pin(audit_report)
+    query = ("--id", APP, "--resource", RESOURCE)
+    result = json.loads(run("get", *query).stdout)
+    assert result["SchemaVersion"] == 2
+    evidence = result["Audit"]
+    assert evidence["Metadata"] == metadata and evidence["TenantConsentEvidence"] == consent
+    assert evidence["PublishedPermissionClaims"][0]["scopes"] == ["Claim.Read"]
+    assert evidence["TokenScopeObservations"] == [token_observation]
+    assert evidence["ScopeSourceSha256"] == {source["path"]: source["sha256"]}
+    handshake = (request("initialize", {"protocolVersion": "2025-11-25"}, id=1)
+                 + request("notifications/initialized"))
+    calls = request("tools/call", {"name": "get_scope_evidence", "arguments": {
+        "appId": APP, "resourceId": RESOURCE,
+    }}, id=2)
+    reply = run("mcp", data=handshake + calls)
+    assert reply.returncode == 0 and not reply.stderr, reply
+    payload = json.loads(reply.stdout.splitlines()[1])["result"]
+    assert payload["structuredContent"] == result == json.loads(payload["content"][0]["text"])
+    miss = json.loads(run("get", "--id", APP, "--resource", OTHER).stdout)["Audit"]
+    assert miss["Metadata"] == metadata and miss["TenantConsentEvidence"] is None
+    assert run("get", *query, with_manifest=False).returncode == 1
+    audit.write_bytes(audit.read_bytes() + b" ")
+    assert run("check").returncode == 1
+    assert run("mcp", data=handshake + calls).stdout == ""
+    bad_catalog = {**audit_report["catalog"], "sources": []}
+    pin({**audit_report, "catalog": bad_catalog})
+    assert run("check").returncode == 1
+    token_observation["ResourceId"] = OTHER
+    pin(audit_report)
+    assert run("get", *query).returncode == 1
+    assert run("mcp", data=handshake + calls).stdout == ""
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit("Usage: python3 tests/PublishedCatalogScopeEvidence.test.py <tokenforge command...>")
     with tempfile.TemporaryDirectory() as directory:
         check(Path(directory), sys.argv[1:])
+    with tempfile.TemporaryDirectory() as directory:
+        check_private_audit(Path(directory), sys.argv[1:])
     print("Pinned public scope evidence CLI and MCP checks passed")

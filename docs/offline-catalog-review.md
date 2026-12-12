@@ -326,3 +326,19 @@ round references. Those bundles preserve the same dated evidence, so they
 add source references to timeline entries without duplicating events.
 The `intermediateRounds` array maps the timeline's intermediate labels to
 their pinned rounds. Keep these bundles alongside the reports you archive.
+
+### Compare scope evidence for one pair
+
+Replace `--timeline` with `--scope-evidence` to see how the supplied
+catalog declarations, dated token observations, and grant events line up
+for that exact pair. The report includes the same dated events, plus
+untimed declarations with their source locations and snapshot digests.
+For each case-sensitive scope name, the `scopes` array gives zero-based
+references into `declarations` and `events`. Token references show the
+signature-validated subset separately. Grant references distinguish scopes
+listed before or after the event from scopes explicitly added or removed.
+
+An empty reference list means the supplied rounds provide no evidence for
+that scope in that role. Read the underlying rows to distinguish an
+explicitly empty scope set from an unknown set. The comparison describes
+historical evidence and cannot establish current tenant access or consent.

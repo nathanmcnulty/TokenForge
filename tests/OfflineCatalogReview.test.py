@@ -208,7 +208,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                   'Result': 'success', 'ClientAppId': APP, 'ResourceAppId': RESOURCE,
                   'GrantId': 'synthetic-private-grant-id', 'ScopesBefore': ['Removed.Read'], 'ScopesAfter': []}
         added = dict(shared, Activity='Add delegated permission grant', ObservedAt='2026-12-10T03:00:00Z',
-                     ScopesBefore=[], ScopesAfter=['Removed.Read'])
+                     ScopesBefore=['Example.Read'], ScopesAfter=['Example.Read', 'Removed.Read', 'example.Read'])
         later = dict(shared, ObservedAt='2026-12-12T03:00:00Z', ClientAppId=RESOURCE, ScopesBefore=None)
         for filename, events in [('earlier.json', [shared, added]), ('later.json', [shared, later])]:
             self.write(filename, {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 2, 'Events': events})
@@ -224,7 +224,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         pair, = audit['pairs']
         observations = pair['tenantConsentEvidence']['observations']
         addition, observation = observations
-        self.assertEqual(addition['AddedScopes'], ['Removed.Read'])
+        self.assertEqual(addition['AddedScopes'], ['Removed.Read', 'example.Read'])
         self.assertEqual(observation['RemovedScopes'], ['Removed.Read'])
         self.assertEqual([source['sha256'] for source in observation['sources']],
                          sorted(row['sha256'] for row in captures))
@@ -239,7 +239,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         sources = [row for row in attributed['sources'] if row['category'] == 'directoryGrantEvent']
         self.assertEqual(len(sources), 2)
         self.assertEqual(attributed['categoryTotals']['directoryGrantEvent']['pairsWithEvidence']['current'], 2)
-        self.assertTrue(all(source['units']['namedPairScopes']['onlyCurrentSource'] == 0 for source in sources))
+        self.assertEqual(sorted(source['units']['namedPairScopes']['onlyCurrentSource'] for source in sources), [0, 2])
         timeline = json.loads(subprocess.check_output(
             [*args, '--timeline', '--app-id', APP, '--resource-id', RESOURCE], timeout=20))
         earlier, newer, grant, removal = timeline['events']
@@ -247,17 +247,41 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                          ['tokenObservation', 'tokenObservation', 'directoryGrantEvent', 'directoryGrantEvent'])
         self.assertEqual(set(earlier['rounds']), {'baseline', 'current'})
         self.assertEqual(set(removal['rounds']), {'current'})
-        self.assertEqual(grant['evidence']['AddedScopes'], ['Removed.Read'])
+        self.assertEqual(grant['evidence']['AddedScopes'], ['Removed.Read', 'example.Read'])
         self.assertEqual(removal['evidence']['RemovedScopes'], ['Removed.Read'])
         self.assertEqual(removal['rounds']['current'], observation['sources'])
         self.assertEqual(timeline['baseline']['grantCaptureCount'], 0)
         self.assertEqual(timeline['current']['grantCaptureCount'], 2)
+        compared_args = [*args, '--scope-evidence', '--app-id', APP, '--resource-id', RESOURCE]
+        raw_comparison = subprocess.check_output(compared_args, timeout=20)
+        self.assertEqual(raw_comparison, subprocess.check_output(compared_args, timeout=20))
+        compared = json.loads(raw_comparison)
+        self.assertEqual(compared['events'], timeline['events'])
+        declared, = compared['declarations']
+        self.assertEqual(declared['scopes'], ['Declared.Read'])
+        self.assertEqual(declared['rounds'], {name: digest(bundle / 'snapshot/applications.json')
+                                             for name in ('baseline', 'current')})
+        by_scope = {row['scope']: row for row in compared['scopes']}
+        self.assertEqual(by_scope['Declared.Read']['declarationRows'], [0])
+        self.assertEqual(by_scope['Declared.Read']['tokenEvents'], [])
+        self.assertEqual(by_scope['Example.Read']['tokenEvents'], [0, 1])
+        self.assertEqual(by_scope['Example.Read']['signatureValidatedTokenEvents'], [1])
+        self.assertEqual(by_scope['Example.Read']['grantBeforeEvents'], [2])
+        self.assertEqual(by_scope['Example.Read']['grantAfterEvents'], [2])
+        self.assertEqual(by_scope['example.Read']['tokenEvents'], [])
+        self.assertEqual(by_scope['example.Read']['grantAddedEvents'], [2])
+        self.assertEqual(by_scope['Removed.Read']['grantRemovedEvents'], [3])
         grant_only = json.loads(subprocess.check_output(
             [*args, '--timeline', '--app-id', RESOURCE, '--resource-id', RESOURCE], timeout=20))
         event, = grant_only['events']
         self.assertEqual(event['kind'], 'directoryGrantEvent')
         self.assertIsNone(event['evidence']['ScopesBefore'])
         self.assertEqual(event['evidence']['ScopesAfter'], [])
+        grant_only_comparison = json.loads(subprocess.check_output(
+            [*args, '--scope-evidence', '--app-id', RESOURCE, '--resource-id', RESOURCE], timeout=20))
+        self.assertEqual(grant_only_comparison['events'], grant_only['events'])
+        self.assertEqual(grant_only_comparison['declarations'], [])
+        self.assertEqual(grant_only_comparison['scopes'], [])
 
         self.write(plan_path.name, dict(plan, includeGrantOnlyPairs=True))
         v2_bundle, _ = self.prepare('grant-only-lookup', plan_path, first)
@@ -375,7 +399,36 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             sys.executable, '-B', FILES / 'scripts/Measure-TokenForgeObservedClientAudit.py',
             '--catalog-repo', self.repo, '--catalog-commit', self.pin,
         ], timeout=20))
+
         return snapshot, evidence
+
+    def test_scope_comparison_keeps_declarations_bound_to_each_catalog(self):
+        first, first_receipt = self.prepare('before-declaration-change', self.plan())
+        snapshot = json.loads((self.repo / 'applications.json').read_bytes())
+        claim = snapshot['Applications'][APP]['Records']['Discovery///']['Attributes']['SourceClaims'][0]
+        claim['Grants'] = [{'ResourceId': RESOURCE, 'Scopes': ['New.Read']},
+                           {'ResourceId': RESOURCE, 'Scopes': []},
+                           {'ResourceId': RESOURCE, 'Scopes': None}]
+        self.write('applications.json', snapshot)
+        self.commit()
+        second, second_receipt = self.prepare('after-declaration-change', self.plan(), (first, first_receipt))
+        result = json.loads(subprocess.check_output([
+            sys.executable, '-B', FILES / 'scripts/Report-TokenForgeCatalogRefresh.py',
+            '--catalog-repo', self.repo, '--baseline', first, '--baseline-sha256', first_receipt['bundleSha256'],
+            '--review-bundle', second, '--review-bundle-sha256', second_receipt['bundleSha256'],
+            '--scope-evidence', '--app-id', APP, '--resource-id', RESOURCE,
+        ], timeout=20))
+        declared = {json.dumps(row['scopes']): row['rounds'] for row in result['declarations']}
+        old_pin = digest(first / 'snapshot/applications.json')
+        new_pin = digest(second / 'snapshot/applications.json')
+        self.assertEqual(declared, {
+            '["Declared.Read"]': {'baseline': old_pin},
+            '["New.Read"]': {'current': new_pin},
+            '[]': {'current': new_pin},
+            'null': {'current': new_pin},
+        })
+        self.assertEqual(result['baseline']['catalogCommit'], first_receipt['catalogCommit'])
+        self.assertEqual(result['current']['catalogCommit'], self.pin)
 
     def test_rebase_preflight_lists_all_blockers_without_writing_candidate(self):
         fixture = FIXTURE['FIXTURE']

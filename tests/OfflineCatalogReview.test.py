@@ -385,6 +385,15 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             result = subprocess.run([*chain, *broken], capture_output=True, timeout=20)
             self.assertEqual(result.returncode, 1, result.stderr.decode())
             self.assertFalse(result.stdout)
+        # The review-only round refers to the same audit digest as its predecessor.
+        # It still has to supply valid bytes even when that audit was already read.
+        reviewed_audit = reviewed[0] / 'audit.json'
+        self.assertEqual(reviewed_audit.read_bytes(), raw)
+        reviewed_audit.write_bytes(raw + b'\n')
+        result = subprocess.run([*chain, *via], capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 1, result.stderr.decode())
+        self.assertFalse(result.stdout)
+        reviewed_audit.write_bytes(raw)
         if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
             lookup = self.installed_lookup(Path(binary), bundle, self.pin)
             self.assertEqual(lookup['Audit']['TenantConsentEvidence']['observations'], observations)

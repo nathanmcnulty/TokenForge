@@ -154,6 +154,8 @@ def source_identity(claim):
 def compare_field(old, new):
     prior_claims = {canonical(claim): claim for claim in old['claims']}
     current_claims = {canonical(claim): claim for claim in new['claims']}
+    if prior_claims.keys() == current_claims.keys():
+        return None
     old_values = {canonical(claim['value']) for claim in prior_claims.values()}
     new_values = {canonical(claim['value']) for claim in current_claims.values()}
     added = [current_claims[key] for key in sorted(current_claims.keys() - prior_claims.keys())]
@@ -211,8 +213,14 @@ def review_queue(clients, as_of, stale_days):
 
 
 def summarize(baseline, current, baseline_digest, current_digest, as_of=None, stale_days=365):
-    old, old_pairs = audit_index(baseline)
-    new, new_pairs = audit_index(current)
+    return summarize_indexed(baseline, current, audit_index(baseline), audit_index(current),
+                             baseline_digest, current_digest, as_of, stale_days)
+
+
+def summarize_indexed(baseline, current, baseline_index, current_index,
+                      baseline_digest, current_digest, as_of, stale_days):
+    old, old_pairs = baseline_index
+    new, new_pairs = current_index
     shared = sorted(old.keys() & new.keys())
     changed = {field: [] for field in FIELDS}
     fields = {}
@@ -220,7 +228,7 @@ def summarize(baseline, current, baseline_digest, current_digest, as_of=None, st
         gaps = [app for app in sorted(new) if new[app][field]['status'] == 'unknown']
         for app in shared:
             delta = compare_field(old[app][field], new[app][field])
-            if delta['addedClaims'] or delta['removedClaims']:
+            if delta is not None:
                 changed[field].append({'appId': app, **delta})
         changes = changed[field]
         fields[field] = {

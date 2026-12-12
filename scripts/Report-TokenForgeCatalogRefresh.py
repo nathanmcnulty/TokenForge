@@ -18,6 +18,7 @@ staging = import_module('Stage-TokenForgeCatalogAudienceReview')
 KINDS = ('tokenObservation', 'publishedPermissionClaim', 'directoryGrantEvent')
 TOKEN_ONLY_FILTER = 'tokenOnly'
 MAX_TIMELINE_PAIRS = 50
+MAX_SAVED_LOOKUPS = 25
 METADATA_STATUSES = ('unknown', 'observed', 'conflicting')
 METADATA_BASES = ('reviewAudit', 'publishedCatalog')
 
@@ -950,6 +951,62 @@ def exact_view(packet, app_id, resource_id):
     }
 
 
+def batch_exact_views(packet, selectors):
+    requested = {app_id for app_id, *_ in selectors}
+    app_ids = requested | {selector[1] for selector in selectors if len(selector) == 2}
+    apps = {}
+    for row in packet['apps']:
+        if row['appId'] in app_ids:
+            apps.setdefault(row['appId'], row)
+
+    def group(rows, key):
+        grouped = defaultdict(list)
+        for row in rows:
+            app_id = key(row)
+            if app_id in requested:
+                grouped[app_id].append(row)
+        return grouped
+
+    def app_key(row):
+        return row['appId']
+
+    delta = packet['delta']
+    review = packet['review']
+    candidate = review['candidate']
+    pairs = group(packet['pairs'], app_key)
+    pair_changes = group(delta['pairChanges'], app_key)
+    metadata_changes = group(delta['metadataFieldStatusChanges'], app_key)
+    queue = group(review['queue'], lambda row: row['caseId'].partition('/')[0] if '/' in row['caseId'] else None)
+    configuration = {field: group(rows, app_key) for field, rows in review['configurationChanges'].items()}
+    candidate_changes = group(candidate['changes'], app_key) if candidate else {}
+    added = requested.intersection(delta['addedVerifiedApps'])
+    removed = requested.intersection(delta['removedVerifiedApps'])
+
+    results = []
+    for selector in selectors:
+        app_id = selector[0]
+        resource_id = selector[1] if len(selector) == 2 else None
+        # Keep the resource's app row available for exact_view's verification flag.
+        scoped = {
+            **packet,
+            'apps': [apps[key] for key in selector if key in apps],
+            'pairs': pairs[app_id],
+            'delta': {
+                'addedVerifiedApps': added,
+                'removedVerifiedApps': removed,
+                'metadataFieldStatusChanges': metadata_changes[app_id],
+                'pairChanges': pair_changes[app_id],
+            },
+            'review': {
+                'queue': queue[app_id],
+                'configurationChanges': {field: rows[app_id] for field, rows in configuration.items()},
+                'candidate': {**candidate, 'changes': candidate_changes.get(app_id, [])} if candidate else None,
+            },
+        }
+        results.append(exact_view(scoped, app_id, resource_id))
+    return results
+
+
 def canonical_id(value):
     value = value.lower()
     if not app_id_is_canonical(value):
@@ -974,6 +1031,8 @@ def main():
     views = parser.add_mutually_exclusive_group()
     views.add_argument('--summary', action='store_true', help='Show coverage, change counts and action counts')
     views.add_argument('--app-id', type=canonical_id, help='Show one verified client and its evidence')
+    views.add_argument('--lookup', action='append', nargs='+', type=canonical_id, metavar='ID',
+                       help=f'Repeat APP_ID [RESOURCE_ID] up to {MAX_SAVED_LOOKUPS} times on a pinned saved report')
     views.add_argument('--sources', action='store_true', help='Attribute scope and configuration coverage to individual sources')
     views.add_argument('--scope-gaps', action='store_true',
                        help='Rank exact pairs by scopes with only one supplied evidence category')
@@ -1019,6 +1078,9 @@ def main():
             parser.error(f'Supply a path and its SHA-256 for --{name.replace("_", "-")}')
     if args.saved_report and any(getattr(args, name) for name in round_options):
         parser.error('Use a saved report or the original round inputs')
+    if args.lookup and (not args.saved_report or args.resource_id or len(args.lookup) > MAX_SAVED_LOOKUPS
+                        or any(len(selector) > 2 for selector in args.lookup)):
+        parser.error(f'Use up to {MAX_SAVED_LOOKUPS} --lookup APP_ID [RESOURCE_ID] selectors with a pinned saved report')
     if args.rebase and not (args.candidate and args.previous_candidate):
         parser.error('Use --rebase with a pinned current and previous candidate')
     if (args.sources or args.scope_gaps or args.token_freshness or args.token_provenance or args.grant_provenance) and (
@@ -1076,8 +1138,8 @@ def main():
         parser.error('Metadata offset and limit must be zero or positive')
     if not (args.metadata_coverage or args.saved_report or args.baseline and args.review_bundle):
         parser.error('Supply both pinned review rounds or a pinned saved report')
-    if args.saved_report and not (args.summary or args.app_id):
-        parser.error('Choose --summary or --app-id for a saved report')
+    if args.saved_report and not (args.summary or args.app_id or args.lookup):
+        parser.error('Choose --summary, --app-id or --lookup for a saved report')
     if args.resource_id and not args.app_id:
         parser.error('Supply --app-id with --resource-id')
     try:
@@ -1099,6 +1161,8 @@ def main():
             packet = review_summary(packet)
         elif args.app_id:
             packet = exact_view(packet, args.app_id, args.resource_id)
+        elif args.lookup:
+            packet = batch_exact_views(packet, args.lookup)
         print(rounds.encoded(packet).decode('utf-8'), end='')
     except rounds.ReviewInputError as exc:
         parser.exit(1, f'error: {exc}\n')

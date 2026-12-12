@@ -398,6 +398,20 @@ python3 -B scripts/Report-TokenForgeCatalogRefresh.py \
   --app-id "$app_id" --resource-id "$resource_id"
 ```
 
+For several selections from the same saved packet, repeat
+`--lookup APP_ID [RESOURCE_ID]` up to 25 times. The output is a JSON array
+in request order, including duplicates and misses. Each entry matches the
+corresponding single lookup, including app-level review details for exact
+pairs. The tool verifies and decodes the saved packet once per batch.
+Use `--lookup` by itself as the view selector with `--saved-report` and its
+independent `--saved-report-sha256`.
+
+```sh
+python3 -B scripts/Report-TokenForgeCatalogRefresh.py \
+  --saved-report "$private_root/refresh-002.json" --saved-report-sha256 "$refresh_sha256" \
+  --lookup "$app_id" --lookup "$app_id" "$resource_id"
+```
+
 ### See what each source contributes
 
 Add `--sources` to the command that reads the original pinned rounds. This

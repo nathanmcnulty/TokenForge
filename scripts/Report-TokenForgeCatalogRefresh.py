@@ -392,7 +392,50 @@ def token_freshness(args):
     }
 
 
+def token_provenance(args):
+    catalog_pins = {}
+    verifier = rounds.AuditVerifier()
+    old = pinned_round(args.catalog_repo, args.baseline, args.baseline_sha256, catalog_pins, verifier)
+    new = pinned_round(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, catalog_pins, verifier)
+    require_adjacent(old[1], new[1], args.baseline_sha256)
+    inventories = {}
+
+    def reconcile(label, snapshot, pin):
+        catalog, receipt, audit, _, _ = snapshot
+        if catalog.commit not in inventories:
+            inventories[catalog.commit] = rounds.audit_tool.build_token_inventory(catalog)
+        inventory = inventories[catalog.commit]
+        scope = inventory['scopeExports']
+        if canonical(audit['catalog']) != canonical(inventory['catalog']):
+            raise rounds.ReviewInputError(f'The {label} audit does not match the verified catalog inventory')
+        if sorted(map(canonical, audit['scopeSources'])) != sorted(map(canonical, scope['sources'])):
+            raise rounds.ReviewInputError(f'The {label} audit does not match the pinned scope export paths and digests')
+        expected = sorted(map(canonical, scope['observations']))
+        actual = sorted(canonical(row) for pair in audit['pairs'] for row in pair['tokenScopeObservations'])
+        if actual != expected:
+            raise rounds.ReviewInputError(f'The {label} audit token rows do not reproduce from the pinned scope exports')
+        if (type(audit['coverage']['excludedObservations']) is not int
+                or audit['coverage']['excludedObservations'] != scope['excludedObservationCount']):
+            raise rounds.ReviewInputError(f'The {label} audit excluded observation count differs from the source inventory')
+        return {
+            'bundleSha256': pin, 'auditSha256': receipt['files']['audit.json'], 'catalogCommit': catalog.commit,
+            'scopeExports': scope['sources'], 'matchedObservations': scope['matchedObservationCount'],
+            'excludedObservations': scope['excludedObservationCount'],
+            'signatureValidatedObservations': sum(row['SignatureValidated'] for row in scope['observations']),
+        }
+
+    return {
+        'format': 'TokenForgeCatalogTokenProvenance', 'schemaVersion': 1,
+        'baseline': reconcile('baseline', old, args.baseline_sha256),
+        'current': reconcile('current', new, args.review_bundle_sha256),
+        'meaning': 'Audit token observations reproduce from the complete pinned public scope exports. '
+                   'Signature flags are carried from those exports.',
+    }
+
+
 def report(args):
+    if args.token_provenance:
+        return token_provenance(args)
     if args.token_freshness:
         return token_freshness(args)
     catalog_pins = {}
@@ -743,6 +786,8 @@ def main():
                        help='Rank exact pairs by scopes with only one supplied evidence category')
     views.add_argument('--token-freshness', action='store_true',
                        help='Review stale, future-dated, or missing token observations by exact pair and scope')
+    views.add_argument('--token-provenance', action='store_true',
+                       help='Verify audit token rows against the complete pinned public scope exports')
     parser.add_argument('--token-freshness-days', type=int, help='Use this stale threshold in days instead of the current plan')
     parser.add_argument('--token-freshness-limit', type=int, help='Return up to this many review items (default 50, 0 for all)')
     parser.add_argument('--scope-gap-limit', type=int, help='Return up to this many queued pairs (default 50, 0 for all)')
@@ -770,9 +815,9 @@ def main():
         parser.error('Use a saved report or the original round inputs')
     if args.rebase and not (args.candidate and args.previous_candidate):
         parser.error('Use --rebase with a pinned current and previous candidate')
-    if (args.sources or args.scope_gaps or args.token_freshness) and (
+    if (args.sources or args.scope_gaps or args.token_freshness or args.token_provenance) and (
             args.saved_report or args.candidate or args.previous_candidate):
-        parser.error('Use --sources, --scope-gaps, or --token-freshness with the two pinned input rounds')
+        parser.error('Use source, scope gap, freshness, and provenance views with the two pinned input rounds')
     if (args.token_freshness_days is not None or args.token_freshness_limit is not None) and not args.token_freshness:
         parser.error('Use token freshness options with --token-freshness')
     if args.token_freshness_days is not None and not 1 <= args.token_freshness_days <= 3650:
@@ -799,7 +844,7 @@ def main():
     args.queue_limit = args.queue_limit if args.queue_limit is not None else MAX_TIMELINE_PAIRS
     if pair_view and (not (args.pair or args.pair_queue or args.resource_id and args.app_id)
                       or args.saved_report or args.candidate or args.previous_candidate or args.summary
-                      or args.sources or args.scope_gaps or args.token_freshness):
+                      or args.sources or args.scope_gaps or args.token_freshness or args.token_provenance):
         parser.error('Use --timeline or --scope-evidence with pinned rounds and exact pair selectors')
     if args.via_round and not pair_view:
         parser.error('Use --via-round with --timeline or --scope-evidence')

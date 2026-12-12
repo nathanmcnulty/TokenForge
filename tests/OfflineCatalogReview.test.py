@@ -201,7 +201,65 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertGreater(self.run_command('cases', *args)['count'], 0)
         self.assertEqual(self.run_command('cases', *args, '--actionable')['count'], 0)
 
-    def test_successive_refresh_confirms_supersedes_and_measures_grant_only_pair(self):
+    def test_combines_overlapping_same_tenant_grant_captures(self):
+        self.make_native_snapshot()
+        first = self.prepare('before-grants', self.plan())
+        shared = {'Activity': 'Remove delegated permission grant', 'ObservedAt': '2026-12-11T03:00:00Z',
+                  'Result': 'success', 'ClientAppId': APP, 'ResourceAppId': RESOURCE,
+                  'GrantId': 'synthetic-private-grant-id', 'ScopesBefore': ['Removed.Read'], 'ScopesAfter': []}
+        later = dict(shared, ObservedAt='2026-12-12T03:00:00Z', ClientAppId=RESOURCE, ScopesBefore=None)
+        for filename, events in [('earlier.json', [shared]), ('later.json', [shared, later])]:
+            self.write(filename, {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 2, 'Events': events})
+        captures = [{'file': name, 'sha256': digest(self.repo / name)} for name in ('earlier.json', 'later.json')]
+        plan_path = self.plan()
+        plan = json.loads(plan_path.read_bytes())
+        plan['inputs']['approvedGrantAudits'] = {'sameTenant': True, 'captures': captures}
+        self.write(plan_path.name, plan)
+        bundle, receipt = self.prepare('combined-grants', plan_path, first)
+        raw = (bundle / 'audit.json').read_bytes()
+        self.assertNotIn(b'synthetic-private-grant-id', raw)
+        audit = json.loads(raw)
+        pair, = audit['pairs']
+        observation, = pair['tenantConsentEvidence']['observations']
+        self.assertEqual(observation['RemovedScopes'], ['Removed.Read'])
+        self.assertEqual([source['sha256'] for source in observation['sources']],
+                         sorted(row['sha256'] for row in captures))
+
+        report = FILES / 'scripts/Report-TokenForgeCatalogRefresh.py'
+        args = (sys.executable, '-B', report, '--catalog-repo', self.repo, '--baseline', first[0],
+                '--baseline-sha256', first[1]['bundleSha256'], '--review-bundle', bundle,
+                '--review-bundle-sha256', receipt['bundleSha256'])
+        full = json.loads(subprocess.check_output(args, timeout=20))
+        self.assertEqual(full['current']['coverage']['bySource']['directoryGrantEvent']['records'], 2)
+        attributed = json.loads(subprocess.check_output([*args, '--sources'], timeout=20))
+        sources = [row for row in attributed['sources'] if row['category'] == 'directoryGrantEvent']
+        self.assertEqual(len(sources), 2)
+        self.assertEqual(attributed['categoryTotals']['directoryGrantEvent']['pairsWithEvidence']['current'], 2)
+        self.assertTrue(all(source['units']['namedPairScopes']['onlyCurrentSource'] == 0 for source in sources))
+        if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
+            lookup = self.installed_lookup(Path(binary), bundle, self.pin)
+            self.assertEqual(lookup['Audit']['TenantConsentEvidence']['observations'], [observation])
+
+        captures.reverse()
+        self.write(plan_path.name, plan)
+        reordered, _ = self.prepare('reordered-grants', plan_path, first)
+        self.assertEqual((reordered / 'audit.json').read_bytes(), raw)
+        plan['inputs']['approvedGrantAudits']['sameTenant'] = False
+        self.write(plan_path.name, plan)
+        self.prepare('unattested-grants', plan_path, first, ok=False)
+        self.assertFalse((self.repo / 'unattested-grants').exists())
+        plan['inputs']['approvedGrantAudits']['sameTenant'] = True
+        plan['inputs']['approvedGrantAudits']['captures'].append(captures[0])
+        self.write(plan_path.name, plan)
+        self.prepare('duplicate-grants', plan_path, first, ok=False)
+        self.assertFalse((self.repo / 'duplicate-grants').exists())
+        plan['inputs']['approvedGrantAudits']['captures'].pop()
+        plan['inputs']['approvedGrantAudit'] = captures[0]
+        self.write(plan_path.name, plan)
+        self.prepare('mixed-grant-inputs', plan_path, first, ok=False)
+        self.assertFalse((self.repo / 'mixed-grant-inputs').exists())
+
+    def make_native_snapshot(self):
         snapshot = json.loads((self.repo / 'applications.json').read_bytes())
         for app, row in snapshot['Applications'].items():
             row.update(AppId=app)
@@ -225,6 +283,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             sys.executable, '-B', FILES / 'scripts/Measure-TokenForgeObservedClientAudit.py',
             '--catalog-repo', self.repo, '--catalog-commit', self.pin,
         ], timeout=20))
+        return snapshot, evidence
+
+    def test_successive_refresh_confirms_supersedes_and_measures_grant_only_pair(self):
+        snapshot, evidence = self.make_native_snapshot()
 
         def execute(script, *args, ok=True):
             result = subprocess.run([sys.executable, '-B', FILES / 'scripts' / script,
@@ -419,29 +481,32 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
             self.check_installed_review(Path(binary), (one, two, three, rebased))
 
+    def installed_lookup(self, binary, path, revision):
+        options = ['--snapshot', path / 'snapshot', '--revision', revision,
+                   '--trusted-manifest', path / 'trusted-v3.json', '--private-scope-audit', path / 'audit.json']
+        cli = json.loads(subprocess.check_output([
+            binary, 'catalog', 'get', *options, '--id', APP, '--resource', RESOURCE,
+        ], timeout=10))
+        requests = [
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}},
+            {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
+            {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'get_scope_evidence',
+             'arguments': {'appId': APP, 'resourceId': RESOURCE}}},
+            {'jsonrpc': '2.0', 'id': 3, 'method': 'ping'},
+        ]
+        mcp = subprocess.run([binary, 'catalog', 'mcp', *options],
+                             input=''.join(json.dumps(row) + '\n' for row in requests),
+                             capture_output=True, text=True, timeout=15)
+        self.assertEqual(mcp.returncode, 0, mcp.stderr)
+        frames = {frame['id']: frame for frame in map(json.loads, mcp.stdout.splitlines())}
+        self.assertEqual(frames[2]['result']['structuredContent'], cli)
+        self.assertEqual(frames[3]['result'], {})
+        return cli
+
     def check_installed_review(self, binary, candidates):
         def lookup(candidate):
             path, receipt = candidate
-            options = ['--snapshot', path / 'snapshot', '--revision', receipt['candidateCommit'],
-                       '--trusted-manifest', path / 'trusted-v3.json', '--private-scope-audit', path / 'audit.json']
-            cli = json.loads(subprocess.check_output([
-                binary, 'catalog', 'get', *options, '--id', APP, '--resource', RESOURCE,
-            ], timeout=10))
-            requests = [
-                {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}},
-                {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
-                {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'get_scope_evidence',
-                 'arguments': {'appId': APP, 'resourceId': RESOURCE}}},
-                {'jsonrpc': '2.0', 'id': 3, 'method': 'ping'},
-            ]
-            mcp = subprocess.run([binary, 'catalog', 'mcp', *options],
-                                 input=''.join(json.dumps(row) + '\n' for row in requests),
-                                 capture_output=True, text=True, timeout=15)
-            self.assertEqual(mcp.returncode, 0, mcp.stderr)
-            frames = {frame['id']: frame for frame in map(json.loads, mcp.stdout.splitlines())}
-            self.assertEqual(frames[2]['result']['structuredContent'], cli)
-            self.assertEqual(frames[3]['result'], {})
-            return cli
+            return self.installed_lookup(binary, path, receipt['candidateCommit'])
 
         old, confirmed, new, rebased = map(lookup, candidates)
         self.assertEqual(old['Audit']['Metadata']['SignInAudience']['reviewedValue']['value'], 'AzureADMultipleOrgs')

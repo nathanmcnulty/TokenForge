@@ -30,10 +30,26 @@ A plan with no new inputs can still generate cases from retained evidence.
 Each input entry has `file` and `sha256`. Use a relative filename beside the
 plan, and pin the exact bytes reviewed. The supported entries are
 `microsoftTable`, `reviewedConfiguration`, `approvedConfigurationReadback`
-and `approvedGrantAudit`. Reviewed configuration captures must also be
-beside the plan, as named in the configuration manifest. Use only approved
+and `approvedGrantAudit`. For overlapping grant captures, use
+`approvedGrantAudits`. Reviewed configuration captures must also be beside
+the plan, as named in the configuration manifest. Use only approved
 minimized tenant inputs. Sources, scopes and the evidence categories follow
 the [audit contract](discovery-coverage.md).
+
+### Combine grant captures
+
+Use `approvedGrantAudits` in place of `approvedGrantAudit` to replay up
+to 24 minimized schema v2 captures from the same tenant. Supply an input
+object with `sameTenant` set to `true` and a `captures` array containing
+distinct `file` and `sha256` entries. The file names and hashes follow
+the same rules as single captures.
+
+Exact repeated minimized observations share one output row with all supporting
+capture digests in `sources`. Events with different scope evidence retain
+separate rows. The combined packet counts observations once and reports
+each supporting capture in the source view. Grant identifiers remain in
+the retained inputs. A capture leaving the supplied window changes
+coverage and does not establish a removal.
 
 ```sh
 python3 -B scripts/Run-TokenForgeCatalogReview.py prepare \

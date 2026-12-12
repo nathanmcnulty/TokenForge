@@ -259,24 +259,42 @@ def read_approved_configuration(path, digest, revision):
     return claims, {'kind': 'approvedConfigurationReadback', 'sha256': digest}
 
 
-def read_consent(path):
+def read_consent(path, expected_sha256=None):
     if not path.is_file():
         raise ValueError('The approved grant audit must be a regular file')
     with path.open('rb') as stream:
         raw = stream.read(grant_replay.MAX_BYTES + 1)
     if len(raw) > grant_replay.MAX_BYTES:
         raise ValueError('Approved grant audit exceeds the input limit')
+    checksum = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None and checksum != expected_sha256:
+        raise ValueError('Approved grant audit differs from its pin')
     result = grant_replay.replay(decode(raw.decode('utf-8')))
     if result['SchemaVersion'] != 2:
         raise ValueError('Approved grant audit must use minimized schema v2')
     return result['Observations'], {
         'kind': 'operatorReviewedTenantGrantAudit',
-        'sha256': hashlib.sha256(raw).hexdigest(),
+        'sha256': checksum,
     }
 
 
+def grant_evidence(captures):
+    """Join exact minimized observations while retaining each supporting capture."""
+    joined = {}
+    for rows, source in captures:
+        for row in rows:
+            pair = row['ClientAppId'], row['ResourceAppId']
+            minimal = {key: row[key] for key in ('ObservedAt', 'Activity', 'ScopesBefore', 'ScopesAfter',
+                                                 'AddedScopes', 'RemovedScopes')}
+            key = pair, canonical(minimal)
+            record, sources = joined.setdefault(key, (minimal, {}))
+            sources[source['sha256']] = source
+    for (pair, _), (record, sources) in sorted(joined.items()):
+        yield pair, record, [sources[pin] for pin in sorted(sources)]
+
+
 def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
-                configuration=None, configuration_sources=(), retained_configuration=None):
+                configuration=None, configuration_sources=(), retained_configuration=None, *, consent_captures=()):
     paths = sorted(path for path in regular_files(catalog)
                    if WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path))
     ledger = build_coverage(catalog, paths, ())
@@ -290,12 +308,17 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
         pairs.setdefault((row['ClientId'], row['ResourceId']), []).append(row)
 
     consent_by_pair = {}
-    for row in consent:
-        pair = row['ClientAppId'], row['ResourceAppId']
-        if pair in pairs:
-            minimal = {key: row[key] for key in ('ObservedAt', 'Activity', 'ScopesBefore', 'ScopesAfter',
-                                                 'AddedScopes', 'RemovedScopes')}
-            consent_by_pair.setdefault(pair, []).append({**minimal, 'source': consent_source})
+    if consent_captures:
+        for pair, minimal, sources in grant_evidence(consent_captures):
+            if pair in pairs:
+                consent_by_pair.setdefault(pair, []).append({**minimal, 'sources': sources})
+    else:
+        for row in consent:
+            pair = row['ClientAppId'], row['ResourceAppId']
+            if pair in pairs:
+                minimal = {key: row[key] for key in ('ObservedAt', 'Activity', 'ScopesBefore', 'ScopesAfter',
+                                                     'AddedScopes', 'RemovedScopes')}
+                consent_by_pair.setdefault(pair, []).append({**minimal, 'source': consent_source})
 
     clients = []
     declared = {}
@@ -332,7 +355,8 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
         'format': 'TokenForgeObservedClientAudit', 'schemaVersion': 1,
         'catalog': ledger['catalog'],
         'scopeSources': scope['sources'],
-        'additionalSources': [source for source in (additional_source, consent_source, *configuration_sources) if source],
+        'additionalSources': [source for source in (additional_source, consent_source, *configuration_sources) if source]
+                             + sorted((source for _, source in consent_captures), key=lambda source: source['sha256']),
         'clients': clients,
         'pairs': [{'AppId': app_id, 'ResourceId': resource_id,
                    'publishedPermissionClaims': declared.get((app_id, resource_id), []),

@@ -65,7 +65,7 @@ def round_coverage(repo, path, pin, *, attribute_sources=False):
         source['rows'].append(rounds.digest(canonical(record)))
         for scopes in scope_lists:
             accumulate(source, scopes)
-        if attribution is not None:
+        if attribution is not None and location is not None:
             attribution.scopes(kind, location, artifact, pair, scope_lists)
 
     excluded = {kind: 0 for kind in KINDS}
@@ -86,17 +86,30 @@ def round_coverage(repo, path, pin, *, attribute_sources=False):
                 add((app, grant['ResourceId']), 'publishedPermissionClaim',
                     {'grant': grant, 'source': claim['Location'], 'label': claim['Evidence']}, grant['Scopes'],
                     location=claim['Location'], artifact=files['snapshot/applications.json'])
-    grant_input = plan['inputs'].get('approvedGrantAudit')
-    if grant_input:
+    grant_inputs = rounds.grant_capture_entries(plan)
+    captures = []
+    for grant_input in grant_inputs:
         name = f'inputs/{grant_input["file"]}'
         if files.get(name) != grant_input['sha256']:
             raise rounds.ReviewInputError('The directory grant input differs from the plan')
-        events, _ = rounds.audit_tool.read_consent(path / name)
+        captures.append(rounds.audit_tool.read_consent(path / name, grant_input['sha256']))
+    if 'approvedGrantAudits' in plan['inputs']:
+        for pair, row, sources in rounds.audit_tool.grant_evidence(captures):
+            record = {**row, 'ClientAppId': pair[0], 'ResourceAppId': pair[1]}
+            scopes = (row['ScopesBefore'], row['ScopesAfter'])
+            add(pair, 'directoryGrantEvent', record, *scopes)
+            if attribution is not None and pair[0] in clients and pair[1] in clients:
+                for source in sources:
+                    pin = source['sha256']
+                    attribution.scopes('directoryGrantEvent', f'reviewed directory grant audit {pin}', pin, pair, scopes)
+    elif captures:
+        (events, source), = captures
+        pin = source['sha256']
         for row in events:
             key = row['ClientAppId'], row['ResourceAppId']
             minimal = {name: value for name, value in row.items() if name != 'GrantId'}
             add(key, 'directoryGrantEvent', minimal, row['ScopesBefore'], row['ScopesAfter'],
-                location='reviewed directory grant audit', artifact=grant_input['sha256'])
+                location=f'reviewed directory grant audit {pin}', artifact=pin)
 
     audited_fields = {client['AppId']: client['after'] for client in audit['clients']}
     verification = catalog.verified_evidence()
@@ -135,7 +148,7 @@ def round_coverage(repo, path, pin, *, attribute_sources=False):
     stats = {
         'verifiedApps': len(apps), 'pairsWithAnyEvidence': len(by_pair),
         'appsWithoutAnyPairEvidence': sum(not app['resources'] for app in apps.values()),
-        'reviewAuditedApps': len(audited_fields), 'directoryGrantInputSupplied': grant_input is not None,
+        'reviewAuditedApps': len(audited_fields), 'directoryGrantInputSupplied': bool(grant_inputs),
         'metadataFields': {field: dict(Counter(app['metadataFields'][field] for app in apps.values()))
                            for field in rounds.audit_tool.FIELDS},
         'bySource': per_source,

@@ -3,7 +3,7 @@
 
 import argparse
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 import subprocess
@@ -28,6 +28,7 @@ class RoundCoverage:
     pairs: dict
     stats: dict
     sources: SourceCoverage | None
+    coverage_inputs: str
 
 
 def scope_state():
@@ -80,9 +81,21 @@ def require_adjacent(old, new, baseline_pin):
         raise rounds.ReviewInputError('The current round must directly follow the pinned baseline round')
 
 
-def round_coverage(repo, path, pin, *, attribute_sources=False):
-    catalog, receipt, audit, cases, plan = pinned_round(repo, path, pin)
+def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=None, previous=None):
+    catalog, receipt, audit, cases, plan = pinned_round(repo, path, pin, catalog_pins)
     files = receipt['files']
+    comparison = decode(rounds.file_bytes(path / 'comparison.json', rounds.MAX_FILE, files['comparison.json']))
+    coverage_inputs = rounds.digest(canonical((
+        catalog.commit, attribute_sources, audit['catalog']['verifiedIds'], audit['clients'],
+        audit['scopeSources'], audit['pairs'], audit['coverage']['excludedObservations'],
+        'approvedGrantAudits' in plan['inputs'],
+        [capture['sha256'] for capture in rounds.grant_capture_entries(plan)],
+    )))
+    # Both bundles have already passed full verification. Reuse only derived
+    # coverage. The comparison, plan and review decisions belong to this round.
+    if previous is not None and coverage_inputs == previous.coverage_inputs:
+        return replace(previous, receipt=receipt, plan=plan, cases=cases, comparison=comparison)
+
     pairs = defaultdict(lambda: {kind: scope_state() | {'rows': []} for kind in KINDS})
     clients = catalog.partition(True)['Applications']
     attribution = SourceCoverage() if attribute_sources else None
@@ -179,8 +192,7 @@ def round_coverage(repo, path, pin, *, attribute_sources=False):
                            for field in rounds.audit_tool.FIELDS},
         'bySource': per_source,
     }
-    comparison = decode(rounds.file_bytes(path / 'comparison.json', rounds.MAX_FILE, files['comparison.json']))
-    return RoundCoverage(receipt, plan, cases, comparison, apps, by_pair, stats, attribution)
+    return RoundCoverage(receipt, plan, cases, comparison, apps, by_pair, stats, attribution, coverage_inputs)
 
 
 def changes(before, after):
@@ -279,8 +291,11 @@ def scope_gaps(old, new, baseline_pin, current_pin, limit, source):
 
 
 def report(args):
-    old = round_coverage(args.catalog_repo, args.baseline, args.baseline_sha256, attribute_sources=args.sources)
-    new = round_coverage(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, attribute_sources=args.sources)
+    catalog_pins = {}
+    old = round_coverage(args.catalog_repo, args.baseline, args.baseline_sha256, attribute_sources=args.sources,
+                         catalog_pins=catalog_pins)
+    new = round_coverage(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, attribute_sources=args.sources,
+                         catalog_pins=catalog_pins, previous=old)
     require_adjacent(old.receipt, new.receipt, args.baseline_sha256)
     if args.scope_gaps:
         return scope_gaps(old, new, args.baseline_sha256, args.review_bundle_sha256,

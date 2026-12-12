@@ -232,24 +232,28 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0 if ok else 1, result.stderr.decode())
             return result.stdout
 
-        def stage(source, output, previous=None, *, ok=True, case_source=None):
+        def stage(source, output, previous=None, *, ok=True, case_source=None, rebase=False):
             bundle, summary = source
             case_bundle, case_summary = case_source or source
             candidate = self.repo / output
             plan = json.loads((bundle / 'plan.json').read_bytes())
             rows = self.run_command('cases', '--bundle', case_bundle, '--bundle-sha256',
                                     case_summary['bundleSha256'], '--actionable')['cases']
-            row, = rows
+            decisions = []
+            if not rebase:
+                row, = rows
+                decisions.append({'caseId': row['caseId'], 'caseEvidenceSha256': row['evidenceSha256'],
+                                  'claimSha256': row['eligibleClaimSha256'][0], 'reason': 'Synthetic dated readback'})
             self.write('acceptance.json', {
                 'format': 'TokenForgePrivateAudienceAcceptance', 'schemaVersion': 1,
                 'reviewBundleSha256': summary['bundleSha256'], 'acceptedOn': plan['asOf'],
-                'decisions': [{'caseId': row['caseId'], 'caseEvidenceSha256': row['evidenceSha256'],
-                               'claimSha256': row['eligibleClaimSha256'][0], 'reason': 'Synthetic dated readback'}],
+                'decisions': decisions,
             })
             acceptance = self.repo / 'acceptance.json'
             chain = () if previous is None else ('--previous-candidate', previous[0],
                                                 '--previous-candidate-sha256', previous[1]['candidateBundleSha256'])
-            common = ('--review-bundle', bundle, '--review-bundle-sha256', summary['bundleSha256'], *chain)
+            common = ('--review-bundle', bundle, '--review-bundle-sha256', summary['bundleSha256'], *chain,
+                      *(['--rebase'] if rebase else []))
             tool = 'Stage-TokenForgeCatalogAudienceReview.py'
             raw = execute(tool, 'stage', *common, '--acceptance', acceptance,
                           '--acceptance-sha256', digest(acceptance), '--output', candidate, ok=ok)
@@ -273,6 +277,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                                     '--previous-candidate-sha256', one[1]['candidateBundleSha256'])
         self.assertEqual(filtered['count'], 0)
         stage(no_new, 'candidate-no-new', one, ok=False)
+        stage(no_new, 'candidate-rebase-without-new-public', one, rebase=True, ok=False)
         self.write('consent.json', {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 2, 'Events': [
             {'Activity': 'Remove delegated permission grant', 'ObservedAt': '2026-12-12T03:00:00Z',
              'Result': 'success', 'ClientAppId': RESOURCE, 'ResourceAppId': RESOURCE,
@@ -352,8 +357,48 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                          ['2026-12-10', '2026-12-12'])
         self.assertEqual(len(audience(two[0])['reviewHistory']), 1)
         self.assertEqual(result['status'], 'conflicting')
+
+        def bump_public(filename, document):
+            self.write(filename, document)
+            self.git('add', '--', filename)
+            self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                     'commit', '-qm', 'Advance public catalog fixture')
+            self.pin = self.git('rev-parse', 'HEAD')
+
+        attrs = snapshot['Applications'][APP]['Records']['Discovery///']['Attributes']
+        attrs['SourceClaims'][0]['Name'] = 'Fresh public catalog label'
+        bump_public('applications.json', snapshot)
+        new_public = self.prepare('round-new-public', self.plan(as_of='2026-12-14'), third)
+        stage(new_public, 'candidate-implicit-rebase', three, ok=False)
+        rebased = stage(new_public, 'candidate-rebased', three, rebase=True)
+        self.assertEqual(rebased[1]['parentCommit'], self.pin)
+        self.assertEqual(rebased[1]['rollback']['catalogCommit'], three[1]['candidateCommit'])
+        self.assertEqual(rebased[1]['rollback']['trustedManifestSha256'], digest(three[0] / 'trusted-v3.json'))
+        migrated = audience(rebased[0])
+        self.assertEqual(migrated['reviewedValue'], result['reviewedValue'])
+        self.assertEqual(migrated['reviewHistory'], result['reviewHistory'])
+        self.assertEqual((rebased[0] / 'snapshot/applications.json').read_bytes(),
+                         (new_public[0] / 'snapshot/applications.json').read_bytes())
+        self.assertEqual(json.loads((rebased[0] / 'candidate-diff.json').read_bytes())[0]['decision'], 'carried')
+        rebase_report = execute('Report-TokenForgeCatalogRefresh.py', '--baseline', third[0],
+                                '--baseline-sha256', third[1]['bundleSha256'], '--review-bundle', new_public[0],
+                                '--review-bundle-sha256', new_public[1]['bundleSha256'], '--candidate', rebased[0],
+                                '--candidate-sha256', rebased[1]['candidateBundleSha256'], '--previous-candidate', three[0],
+                                '--previous-candidate-sha256', three[1]['candidateBundleSha256'], '--rebase')
+        self.assertEqual(json.loads(rebase_report)['review']['candidate']['changes'][0]['decision'], 'carried')
+
+        resumed = self.prepare('round-resumed', self.plan(self.readback('2026-12-15', 'AzureADMyOrg'),
+                                                         as_of='2026-12-15'), new_public)
+        continued = stage(resumed, 'candidate-continued-after-rebase', rebased)
+        self.assertEqual(continued[1]['parentCommit'], rebased[1]['candidateCommit'])
+        self.assertEqual(audience(continued[0])['reviewedValue']['value'], 'AzureADMyOrg')
+
+        evidence['Applications'][APP]['SignInAudience'] = 'AzureADMyOrg'
+        bump_public('applications.verified-evidence.json', evidence)
+        changed_public = self.prepare('round-public-audience-change', self.plan(as_of='2026-12-16'), resumed)
+        stage(changed_public, 'candidate-public-conflict', continued, rebase=True, ok=False)
         if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
-            self.check_installed_review(Path(binary), (one, two, three))
+            self.check_installed_review(Path(binary), (one, two, three, rebased))
 
     def check_installed_review(self, binary, candidates):
         def lookup(candidate):
@@ -379,13 +424,16 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             self.assertEqual(frames[3]['result'], {})
             return cli
 
-        old, confirmed, new = map(lookup, candidates)
+        old, confirmed, new, rebased = map(lookup, candidates)
         self.assertEqual(old['Audit']['Metadata']['SignInAudience']['reviewedValue']['value'], 'AzureADMultipleOrgs')
         self.assertEqual(confirmed['Audit']['Metadata']['SignInAudience']['reviewedValue']['source']['evidenceDate'],
                          '2026-12-12')
         self.assertEqual(new['Audit']['Metadata']['SignInAudience']['reviewedValue']['value'],
                          'AzureADandPersonalMicrosoftAccount')
         self.assertEqual(len(new['Audit']['Metadata']['SignInAudience']['reviewHistory']), 2)
+        self.assertEqual(rebased['Audit']['Metadata']['SignInAudience']['reviewHistory'],
+                         new['Audit']['Metadata']['SignInAudience']['reviewHistory'])
+        self.assertEqual(lookup(candidates[2]), new)
         self.assertEqual(lookup(candidates[1]), confirmed)
         self.assertEqual(lookup(candidates[0]), old)
 

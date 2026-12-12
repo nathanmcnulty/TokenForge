@@ -108,9 +108,7 @@ def grant_capture_entries(plan):
     return sorted(captures, key=lambda item: item['sha256'])
 
 
-def copy_inputs(stage, plan_path, plan_sha):
-    raw = file_bytes(plan_path, MAX_RECEIPT, plan_sha)
-    plan = decode(raw)
+def validate_plan(plan):
     keys = {'catalogCommit', 'asOf', 'staleAfterDays', 'inputs'}
     if isinstance(plan, dict) and 'includeGrantOnlyPairs' in plan:
         keys.add('includeGrantOnlyPairs')
@@ -122,19 +120,47 @@ def copy_inputs(stage, plan_path, plan_sha):
         raise ReviewInputError('The stale threshold must be from 1 to 3650 days')
     if not isinstance(plan['inputs'], dict) or plan['inputs'].keys() - INPUTS:
         raise ReviewInputError('Unrecognized review plan inputs')
-    grant_captures = grant_capture_entries(plan)
-    inputs = stage / 'inputs'
-    inputs.mkdir(mode=0o700)
-    private_write(stage / 'plan.json', raw)
-    paths = {}
-    copied = {}
 
-    def copy(item):
+
+def resolve_plan_inputs(plan, resolve):
+    def reference(item):
         if not isinstance(item, dict) or not {'file', 'sha256'} <= item.keys():
             raise ReviewInputError('Review inputs require file and sha256')
         name, expected = item['file'], item['sha256']
         if not isinstance(name, str) or not FILENAME.fullmatch(name):
             raise ReviewInputError('Review inputs must be named local files beside the plan')
+        if not isinstance(expected, str) or not SHA256.fullmatch(expected):
+            raise ReviewInputError('Review inputs require a SHA-256 digest')
+        return resolve(name, expected), expected
+
+    paths = {}
+    for name, item in sorted(plan['inputs'].items()):
+        if name == 'approvedGrantAudits':
+            paths[name] = [reference(capture) for capture in grant_capture_entries(plan)]
+            continue
+        if not isinstance(item, dict) or item.keys() != {'file', 'sha256'}:
+            raise ReviewInputError('Invalid review input pin')
+        paths[name] = reference(item)
+        if name == 'reviewedConfiguration':
+            path, pin = paths[name]
+            sources = decode(file_bytes(path, audit_tool.MAX_CONFIGURATION_BYTES, pin))['sources']
+            if not isinstance(sources, list):
+                raise ReviewInputError('Expected a reviewed configuration source list')
+            for source in sources:
+                reference(source)
+    return paths
+
+
+def copy_inputs(stage, plan_path, plan_sha):
+    raw = file_bytes(plan_path, MAX_RECEIPT, plan_sha)
+    plan = decode(raw)
+    validate_plan(plan)
+    inputs = stage / 'inputs'
+    inputs.mkdir(mode=0o700)
+    private_write(stage / 'plan.json', raw)
+    copied = {}
+
+    def copy(name, expected):
         path = inputs / name
         if name in copied:
             if copied[name][0] != expected:
@@ -147,21 +173,7 @@ def copy_inputs(stage, plan_path, plan_sha):
         copied[name] = (expected, len(contents))
         return path
 
-    for name, item in sorted(plan['inputs'].items()):
-        if name == 'approvedGrantAudits':
-            paths[name] = [(copy(capture), capture['sha256']) for capture in grant_captures]
-            continue
-        if not isinstance(item, dict) or item.keys() != {'file', 'sha256'}:
-            raise ReviewInputError('Invalid review input pin')
-        path = copy(item)
-        paths[name] = (path, item['sha256'])
-        if name == 'reviewedConfiguration':
-            sources = decode(file_bytes(path, audit_tool.MAX_CONFIGURATION_BYTES, item['sha256']))['sources']
-            if not isinstance(sources, list):
-                raise ReviewInputError('Expected a reviewed configuration source list')
-            for source in sources:
-                copy(source)
-    return plan, paths
+    return plan, resolve_plan_inputs(plan, copy)
 
 
 def build_current(catalog, paths, baseline, baseline_pin, *, include_grant_only_pairs=False):
@@ -315,6 +327,39 @@ def verify_bundle(root, expected, *, audit_verifier=None):
         raise ReviewInputError('The review decision pin does not match the saved decision file')
     verifier.previous = (files['audit.json'], current, current_index)
     return receipt, current, cases
+
+
+def replay_bundle(args):
+    root, pin = args.bundle, args.bundle_sha256
+    receipt, _, _ = verify_bundle(root, pin)
+    files = receipt['files']
+    plan = decode(file_bytes(root / 'plan.json', MAX_RECEIPT, files['plan.json']))
+    validate_plan(plan)
+    inputs = {}
+
+    def retained(name, expected):
+        relative = f'inputs/{name}'
+        if files.get(relative) != expected:
+            raise ReviewInputError('A retained input does not match the review plan')
+        inputs[relative] = expected
+        return root / relative
+
+    paths = resolve_plan_inputs(plan, retained)
+    if inputs.keys() != {name for name in files if name.startswith('inputs/')}:
+        raise ReviewInputError('The bundle contains inputs that are not referenced by the plan')
+    baseline_pin = files['baseline.json']
+    baseline = decode(file_bytes(root / 'baseline.json', MAX_FILE, baseline_pin))
+    catalog = OfflineCatalog(args.catalog_repo, receipt['catalogCommit'])
+    current = build_current(catalog, paths, baseline, baseline_pin,
+                            include_grant_only_pairs=plan.get('includeGrantOnlyPairs', False))
+    audit_pin = digest(encoded(current))
+    if audit_pin != files['audit.json']:
+        raise ReviewInputError('The audit does not reproduce from the pinned catalog and retained inputs')
+    return {
+        'format': 'TokenForgeCatalogAuditReplay', 'schemaVersion': 1, 'catalogCommit': catalog.commit,
+        'bundleSha256': pin, 'baselineAuditSha256': baseline_pin, 'planSha256': files['plan.json'],
+        'auditSha256': audit_pin, 'retainedInputCount': len(inputs),
+    }
 
 
 def state_counts(rows):
@@ -478,12 +523,15 @@ def main():
     for name in ('baseline', 'previous'):
         start.add_argument(f'--{name}-sha256')
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
+                               ('replay', 'Reproduce the audit from a pinned bundle and local catalog'),
                                ('cases', 'Browse paged cases or read one exact case with its evidence'),
                                ('review', 'Apply pinned decisions into a new immutable bundle')):
         target = commands.add_parser(command, help=help_text)
         target.add_argument('--bundle', type=Path, required=True)
         target.add_argument('--bundle-sha256', required=True)
-        if command == 'review':
+        if command == 'replay':
+            target.add_argument('--catalog-repo', type=Path, default=Path('.'))
+        elif command == 'review':
             target.add_argument('--decisions', type=Path, required=True)
             target.add_argument('--decisions-sha256', required=True)
             target.add_argument('--output', type=Path, required=True)
@@ -511,7 +559,9 @@ def main():
                                                    or args.offset or args.limit != 25):
         parser.error('Use --case-id alone for exact case details')
     try:
-        if args.command in ('verify', 'cases'):
+        if args.command == 'replay':
+            summary = replay_bundle(args)
+        elif args.command in ('verify', 'cases'):
             receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)
             summary = browse(args, receipt, cases) if args.command == 'cases' else {
                 'catalogCommit': receipt['catalogCommit'], 'bundleSha256': args.bundle_sha256,

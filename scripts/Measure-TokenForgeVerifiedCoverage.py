@@ -11,7 +11,7 @@ import subprocess
 
 from tokenforge_offline_catalog import (
     CATALOG_PATHS, DISCLAIMER, SUPPLEMENTAL_SCOPE_PATH, WEEKLY_SCOPE_PATH, OfflineCatalog, app_id_is_canonical,
-    read_blob, read_export, regular_files, scope_rows, utc_timestamp,
+    read_export, regular_files, scope_rows, utc_timestamp,
 )
 
 
@@ -78,6 +78,12 @@ def receipt(document, mode):
 
 
 def build_report(catalog, scope_chunks, coverage_receipts):
+    report, _, _ = build_report_with_catalog(catalog, scope_chunks, coverage_receipts)
+    return report
+
+
+def build_report_with_catalog(catalog, scope_chunks, coverage_receipts):
+    """Build the ledger and return the validated verified records and evidence used in it."""
     files = regular_files(catalog)
     weekly_paths = {path for path in files if WEEKLY_SCOPE_PATH.fullmatch(path)}
     supplemental_paths = {path for path in files if SUPPLEMENTAL_SCOPE_PATH.fullmatch(path)}
@@ -90,10 +96,11 @@ def build_report(catalog, scope_chunks, coverage_receipts):
     if set(CATALOG_PATHS) - files:
         raise ValueError('Pinned catalog partitions and evidence must be regular files')
 
-    verified = catalog.partition(True)['Applications']
-    non_verified = catalog.partition(False)['Applications']
-    catalog.app_ids(verified, non_verified)
-    evidence = catalog.verified_evidence()
+    verified_partition, verified_source = catalog.partition(True, with_source=True)
+    non_verified_partition, non_verified_source = catalog.partition(False, with_source=True)
+    verified = verified_partition['Applications']
+    catalog.app_ids(verified, non_verified_partition['Applications'])
+    evidence, evidence_source = catalog.verified_evidence(with_source=True)
     if not isinstance(evidence, dict) or evidence.keys() != verified.keys():
         raise ValueError('Verified evidence does not match verified partition membership')
 
@@ -130,12 +137,12 @@ def build_report(catalog, scope_chunks, coverage_receipts):
     selection = 'none'
     if scope_chunks:
         selection = 'complete' if set(scope_chunks) == inventory else 'partial'
-    return {
+    report = {
         'format': 'TokenForgeVerifiedCoverage',
         'schemaVersion': 1,
         'catalog': {
             'commit': catalog.commit,
-            'sources': [read_blob(catalog, path)[1] for path in CATALOG_PATHS],
+            'sources': [verified_source, non_verified_source, evidence_source],
             'verifiedIds': sorted(verified),
             'verifiedIdCount': len(verified),
         },
@@ -158,6 +165,7 @@ def build_report(catalog, scope_chunks, coverage_receipts):
         },
         'aggregateReceipts': receipts,
     }
+    return report, verified, evidence
 
 
 def main():

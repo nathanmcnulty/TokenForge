@@ -50,21 +50,27 @@ class OfflineCatalog:
         except subprocess.CalledProcessError as exc:
             raise ValueError('Pinned catalog objects must be available locally') from exc
 
-    def partition(self, verified):
+    def _read_document(self, path, with_source):
+        if with_source:
+            raw, source = read_blob(self, path)
+            return decode(raw), source
+        return decode(self._read('cat-file', 'blob', f'{self.commit}:{path}')), None
+
+    def partition(self, verified, *, with_source=False):
         path = 'applications.json' if verified else 'applications.non-verified.json'
         expected_format = 'TokenForgeApplicationMetadata' if verified else 'TokenForgeNonVerifiedApplications'
         schema_version = 2 if verified else 1
-        document = decode(self._read('cat-file', 'blob', self.commit + ':' + path))
+        document, source = self._read_document(path, with_source)
         if document.get('Format') != expected_format or document.get('SchemaVersion') != schema_version:
             raise ValueError('Unsupported verified catalog format' if verified else 'Unsupported non-verified catalog format')
-        return document
+        return (document, source) if with_source else document
 
-    def verified_evidence(self):
-        path = self.commit + ':applications.verified-evidence.json'
-        document = decode(self._read('cat-file', 'blob', path))
+    def verified_evidence(self, *, with_source=False):
+        document, source = self._read_document('applications.verified-evidence.json', with_source)
         if document.get('Format') != 'TokenForgeVerifiedApplicationEvidence' or document.get('SchemaVersion') != 1:
             raise ValueError('Unsupported verified evidence format')
-        return document['Applications']
+        applications = document['Applications']
+        return (applications, source) if with_source else applications
 
     @staticmethod
     def app_ids(verified, excluded):

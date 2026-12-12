@@ -18,7 +18,7 @@ from tokenforge_offline_catalog import (
 )
 
 
-build_coverage = import_module('Measure-TokenForgeVerifiedCoverage').build_report
+build_report_with_catalog = import_module('Measure-TokenForgeVerifiedCoverage').build_report_with_catalog
 grant_replay = import_module('Replay-TokenForgeGrantConsentAudit')
 MICROSOFT_TABLE = 'https://learn.microsoft.com/en-us/power-platform/admin/apps-to-allow'
 MAX_TABLE_BYTES = 2 * 1024 * 1024
@@ -307,21 +307,24 @@ def grant_audit_rows(consent=(), consent_source=None, *, consent_captures=()):
 
 
 def build_token_inventory(catalog):
+    ledger, _, _ = _build_token_inventory_with_catalog(catalog)
+    return ledger
+
+
+def _build_token_inventory_with_catalog(catalog):
     paths = sorted(path for path in regular_files(catalog)
                    if WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path))
-    ledger = build_coverage(catalog, paths, ())
+    ledger, verified, evidence = build_report_with_catalog(catalog, paths, ())
     if ledger['scopeExports']['selection'] != 'complete':
         raise ValueError('A complete pinned scope inventory is required')
-    return ledger
+    return ledger, verified, evidence
 
 
 def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
                 configuration=None, configuration_sources=(), retained_configuration=None, *, consent_captures=(),
                 include_grant_only_pairs=False):
-    ledger = build_token_inventory(catalog)
+    ledger, verified, evidence = _build_token_inventory_with_catalog(catalog)
     scope = ledger['scopeExports']
-    verified = catalog.partition(True)['Applications']
-    evidence = catalog.verified_evidence()
     pairs = {}
     for row in scope['observations']:
         pairs.setdefault((row['ClientId'], row['ResourceId']), []).append(row)

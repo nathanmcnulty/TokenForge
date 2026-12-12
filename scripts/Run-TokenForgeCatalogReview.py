@@ -394,13 +394,53 @@ def replay_audit(repo, root, pin, receipt):
     }
 
 
-def replay_chain(args):
+def read_chain_manifest(path, pin):
+    try:
+        directory = path.parent.resolve(strict=True)
+        raw = file_bytes(directory / path.name, MAX_RECEIPT, pin)
+    except ReviewInputError as exc:
+        raise ReviewInputError(f'Chain manifest: {exc}') from exc
+    except OSError as exc:
+        raise ReviewInputError('Chain manifest must be a readable regular file') from exc
+    try:
+        manifest = decode(raw.decode('utf-8'))
+    except (ValueError, RecursionError) as exc:
+        raise ReviewInputError('Chain manifest must be strict UTF-8 JSON') from exc
+    validate_header(manifest, 'TokenForgeCatalogReviewChainManifest', {'rounds'})
+    if not isinstance(manifest['rounds'], list) or not manifest['rounds']:
+        raise ReviewInputError('Chain manifest requires a nonempty ordered rounds array')
+
+    rounds = []
+    for index, entry in enumerate(manifest['rounds'], start=1):
+        if (not isinstance(entry, dict) or entry.keys() != {'path', 'sha256'}
+                or not isinstance(entry['path'], str)
+                or not isinstance(entry['sha256'], str) or not SHA256.fullmatch(entry['sha256'])):
+            raise ReviewInputError(f'Chain manifest round {index} requires a path and an exact SHA-256 pin')
+        locator = entry['path']
+        parts = locator.split('/')
+        if (any(part in ('', '.', '..') for part in parts)
+                or re.search(r'[\\:\x00-\x1f\ud800-\udfff]', locator)):
+            raise ReviewInputError(f'Chain manifest round {index} requires a relative directory path')
+        root = directory
+        for part in parts:
+            root /= part
+            try:
+                mode = root.lstat().st_mode
+            except OSError as exc:
+                raise ReviewInputError(f'Chain manifest round {index} directory could not be read') from exc
+            if not stat.S_ISDIR(mode):
+                raise ReviewInputError(f'Chain manifest round {index} path must use real directories without symlinks')
+        rounds.append((root, entry['sha256']))
+    return rounds
+
+
+def replay_chain(catalog_repo, rounds):
     verifier = AuditVerifier()
     previous_pin, previous, previous_date, cases = None, None, None, []
     seed_audit_pin = None
     results = []
     excluded = {'cases.json', 'review-decisions.json'}
-    for locator, pin in args.round:
+    for locator, pin in rounds:
         root = Path(locator)
         receipt, audit, _ = verify_bundle(root, pin, audit_verifier=verifier)
         files = receipt['files']
@@ -422,7 +462,7 @@ def replay_chain(args):
         else:
             if previous is not None and files['baseline.json'] != previous['files']['audit.json']:
                 raise ReviewInputError('A prepared round must use the preceding audit as its baseline')
-            replay_audit(args.catalog_repo, root, pin, receipt)
+            replay_audit(catalog_repo, root, pin, receipt)
             comparison = decode(file_bytes(root / 'comparison.json', MAX_FILE, files['comparison.json']))
             cases = case_manifest(comparison, audit, cases)
         case_pin = digest(encoded(cases))
@@ -601,8 +641,12 @@ def main():
         start.add_argument(f'--{name}-sha256')
     chain = commands.add_parser('replay-chain', help='Replay audits and review decisions across a complete pinned history')
     chain.add_argument('--catalog-repo', type=Path, default=Path('.'))
-    chain.add_argument('--round', action='append', nargs=2, metavar=('PATH', 'SHA256'), required=True,
-                       help='Supply each pinned round in order, including review-only rounds')
+    chain_input = chain.add_mutually_exclusive_group(required=True)
+    chain_input.add_argument('--round', action='append', nargs=2, metavar=('PATH', 'SHA256'),
+                             help='Supply each pinned round in order, including review-only rounds')
+    chain_input.add_argument('--chain-manifest', type=Path, metavar='PATH',
+                             help='Read the ordered round paths and pins from a local manifest')
+    chain.add_argument('--chain-manifest-sha256', metavar='SHA256', help='Independent pin for the manifest bytes')
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
                                ('replay', 'Reproduce the audit from a pinned bundle and local catalog'),
                                ('cases', 'Browse paged cases or read one exact case with its evidence'),
@@ -627,6 +671,8 @@ def main():
             target.add_argument('--offset', type=int, default=0)
             target.add_argument('--limit', type=int, default=25)
     args = parser.parse_args()
+    if args.command == 'replay-chain' and ((args.chain_manifest is None) != (args.chain_manifest_sha256 is None)):
+        chain.error('Supply --chain-manifest with --chain-manifest-sha256')
     if args.command == 'prepare':
         for name in ('baseline', 'previous'):
             if bool(getattr(args, name)) != bool(getattr(args, name + '_sha256')):
@@ -641,7 +687,8 @@ def main():
         parser.error('Use --case-id alone for exact case details')
     try:
         if args.command == 'replay-chain':
-            summary = replay_chain(args)
+            rounds = args.round if args.round else read_chain_manifest(args.chain_manifest, args.chain_manifest_sha256)
+            summary = replay_chain(args.catalog_repo, rounds)
         elif args.command == 'replay':
             summary = replay_bundle(args)
         elif args.command in ('verify', 'cases'):

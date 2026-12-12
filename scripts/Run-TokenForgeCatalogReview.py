@@ -77,7 +77,7 @@ def file_bytes(path, limit, expected=None):
     return raw
 
 
-def file_digest(path, limit, expected=None):
+def file_digest(path, limit, expected=None, *, destination=None):
     checksum = hashlib.sha256()
     size = 0
     with open_evidence(path, limit) as stream:
@@ -86,15 +86,28 @@ def file_digest(path, limit, expected=None):
             if size > limit:
                 raise ReviewInputError('Evidence input exceeds its size limit')
             checksum.update(chunk)
+            if destination is not None:
+                destination.write(chunk)
     actual = checksum.hexdigest()
     if expected is not None:
         require_digest(actual, expected)
     return actual, size
 
 
+def open_private_output(path):
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb')
+
+
 def private_write(path, raw):
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
+    with open_private_output(path) as stream:
         stream.write(raw)
+
+
+def copy_evidence(source, target, limit, expected):
+    # The output transaction discards staged files if copying or verification fails.
+    with open_private_output(target) as stream:
+        _, size = file_digest(source, limit, expected, destination=stream)
+    return size
 
 
 def output_transaction(output, action):
@@ -187,18 +200,20 @@ def copy_inputs(stage, plan_path, plan_sha):
     inputs.mkdir(mode=0o700)
     private_write(stage / 'plan.json', raw)
     copied = {}
+    remaining = MAX_INTAKE
 
     def copy(name, expected):
+        nonlocal remaining
         path = inputs / name
         if name in copied:
-            if copied[name][0] != expected:
+            if copied[name] != expected:
                 raise ReviewInputError('The same input filename has conflicting pins')
             return path
-        contents = file_bytes(plan_path.parent / name, audit_tool.MAX_CONFIGURATION_BYTES, expected)
-        if len(copied) >= 500 or sum(size for _, size in copied.values()) + len(contents) > MAX_INTAKE:
+        if len(copied) >= 500:
             raise ReviewInputError('Review intake exceeds its file or byte limit')
-        private_write(path, contents)
-        copied[name] = (expected, len(contents))
+        limit = min(audit_tool.MAX_CONFIGURATION_BYTES, remaining)
+        remaining -= copy_evidence(plan_path.parent / name, path, limit, expected)
+        copied[name] = expected
         return path
 
     return plan, resolve_plan_inputs(plan, copy)
@@ -604,7 +619,7 @@ def review(args, stage):
             continue
         target = stage / name
         target.parent.mkdir(mode=0o700, exist_ok=True)
-        private_write(target, file_bytes(args.bundle / name, MAX_FILE, pin))
+        copy_evidence(args.bundle / name, target, MAX_FILE, pin)
     private_write(stage / 'cases.json', encoded(cases))
     private_write(stage / 'review-decisions.json', raw)
     return seal(stage, receipt['catalogCommit'], args.bundle_sha256, args.decisions_sha256, cases)

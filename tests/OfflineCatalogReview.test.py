@@ -1462,6 +1462,54 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
         with self.assertRaisesRegex(error, 'invalid object'):
             inventory(root)
 
+    def test_streamed_intake_enforces_actual_budget_and_discards_failed_rounds(self):
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        copy_inputs = module['copy_inputs']
+        copy_evidence = module['copy_evidence']
+        transaction = module['output_transaction']
+        error = module['ReviewInputError']
+        plan = self.plan()
+        document = json.loads(plan.read_bytes())
+        first = self.repo / 'first.json'
+        second = self.repo / 'second.json'
+        first.write_bytes(b'0123456789')
+        second.write_bytes(b'abcdefghij')
+        first_ref = {'file': first.name, 'sha256': digest(first)}
+        document['inputs'] = {'approvedConfigurationReadback': first_ref, 'approvedGrantAudit': first_ref,
+                              'microsoftTable': {'file': second.name, 'sha256': digest(second)}}
+        self.write(plan.name, document)
+        pin = digest(plan)
+
+        def intake(output):
+            return transaction(output, lambda stage: copy_inputs(stage, plan, pin))
+
+        output = self.repo / 'exact'
+        blocked = self.repo / 'blocked'
+        with patch.dict(copy_inputs.__globals__, HASH_CHUNK_BYTES=4, MAX_INTAKE=20):
+            intake(output)
+            self.assertEqual({path.name for path in (output / 'inputs').iterdir()}, {first.name, second.name})
+            for source in (first, second):
+                target = output / 'inputs' / source.name
+                self.assertEqual(target.read_bytes(), source.read_bytes())
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertEqual((output / 'inputs').stat().st_mode & 0o777, 0o700)
+            with self.assertRaises(FileExistsError):
+                copy_evidence(second, output / 'inputs' / first.name, 10, digest(second))
+            self.assertEqual((output / 'inputs' / first.name).read_bytes(), first.read_bytes())
+            open_evidence = module['open_evidence']
+            for contents, message in ((b'abcdefghijk', 'exceeds its size limit'),
+                                      (b'abcdefghi', 'independent pin'),
+                                      (b'abcdefghix', 'independent pin')):
+                def open_changed(path, limit):
+                    return io.BytesIO(contents) if path == second else open_evidence(path, limit)
+
+                with patch.dict(copy_inputs.__globals__, open_evidence=open_changed):
+                    with self.assertRaisesRegex(error, message):
+                        intake(blocked)
+                self.assertFalse(blocked.exists())
+                self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
+
     def test_checks_scope_and_case_time_binding(self):
         first = self.prepare('first', self.plan())
         earlier, _ = self.prepare('earlier', self.plan(as_of='2026-12-11'), first, ok=False)

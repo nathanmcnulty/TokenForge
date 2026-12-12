@@ -304,3 +304,11 @@ facts and does not reconcile grant identity across rounds or tenants.
 When a capture ages out of the supplied window, earlier observations
 stay visible under the baseline round. A missing observation does not
 establish removal or current access.
+
+To follow a longer history, repeat `--via-round PATH SHA256` in order
+between the baseline and current rounds. Each hop must link to its exact
+predecessor. Include any intervening review decision bundle that the next
+round references. Those bundles preserve the same dated evidence, so they
+add source references to timeline entries without duplicating events.
+The `intermediateRounds` array maps the timeline's intermediate labels to
+their pinned rounds. Keep these bundles alongside the reports you archive.

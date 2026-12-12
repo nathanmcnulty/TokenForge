@@ -606,6 +606,10 @@ of MCP search pages. Full results carry `MatchingEvidence`. Compact search
 results carry `MatchedNames`. The three pagination fields occur together on
 search pages. `Count` is the total across all pages and `NextOffset` is null on
 the last page and for empty or past-end results.
+The MCP stdio server caps each successful catalog tool reply at 8 MiB,
+including JSON framing, any duplicate text and the terminating newline.
+[MCP reply limits and recovery](a2-catalog-mcp.md#send-structured-catalog-results-without-the-duplicate-text)
+describes how to retry when a page or lookup exceeds that limit.
 
 The snapshot schemas describe the fields consumed by offline catalog queries.
 Additional published metadata and evidence fields are permitted. The reader

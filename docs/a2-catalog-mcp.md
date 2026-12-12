@@ -157,6 +157,15 @@ still receive the JSON text. Start MCP without the flag for clients that
 depend on the text copy. Tool discovery and the configured-client handoff
 use their existing response formats.
 
+Successful catalog tool replies are limited to 8 MiB of UTF-8, including the
+JSON-RPC envelope, any text copy and the terminating newline. An oversized
+reply returns a JSON-RPC error and leaves the session open. Retry browse or
+search with a smaller page or compact results, and batch lookups with fewer IDs.
+Structured-only results remove the duplicate text copy on supported clients.
+For a single result that still exceeds the MCP limit, use the corresponding
+CLI lookup. Batch lookup also enforces its 4 MiB limit on the serialized
+result rows before transport framing.
+
 ## Local validation receipt
 
 The source baseline was `c0c0380a515e85bcb2aefba8b434fddaa6687d33`

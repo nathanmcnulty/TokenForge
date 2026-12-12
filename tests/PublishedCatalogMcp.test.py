@@ -1,5 +1,6 @@
 """Walk a fresh stdio MCP connection and compare it with the native CLI."""
 from concurrent.futures import Future
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -447,6 +448,118 @@ def check_snapshot(executable, directory, fixture, *, published, trust_options=(
             process.wait()
 
 
+def check_transport_budget(executable, snapshot, revision):
+    limit = 8 * 1024 * 1024
+    app, resource = CATALOG["APP"], CATALOG["RESOURCE"]
+    CATALOG["fixture"](snapshot, [(resource, ["Sample.Read"])])
+    evidence_path = snapshot / "applications.verified-evidence.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    applications_path = snapshot / "applications.json"
+    applications = json.loads(applications_path.read_bytes())
+    claim = applications["Applications"][app]["Records"]["Discovery///"]["Attributes"]["SourceClaims"][0]
+    name = claim["Name"]
+    export_path, manifest_path = snapshot / "scopes.json", snapshot / "trusted.json"
+    export_path.write_bytes((FIXTURE.parent / "publication/public-canary/scopes.json").read_bytes())
+
+    def exchange(tool, args, protocol, flags, field, value):
+        evidence["Applications"][app]["Extra"] = None if field == "name" else value
+        claim["Name"] = value if field == "name" else name
+        evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+        applications_path.write_text(json.dumps(applications), encoding="utf-8")
+        options = list(flags)
+        if tool == "get_scope_evidence":
+            manifest_path.write_text(json.dumps({
+                "SchemaVersion": 2,
+                "CatalogRevision": revision,
+                "Files": {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in FILES},
+                "PublicScopeExportSha256": hashlib.sha256(export_path.read_bytes()).hexdigest(),
+            }), encoding="utf-8")
+            options.extend(["--public-scope-export", export_path, "--trusted-manifest", manifest_path])
+        messages = [
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": protocol}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/call", "params": {"name": tool, "arguments": args}},
+            {"id": 3, "method": "ping"},
+            {"id": 4, "method": "tools/call", "params": {
+                "name": "get_application", "arguments": {"appId": CATALOG["OTHER"]},
+            }},
+        ]
+        stdin = b"".join((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode() for message in messages)
+        run = run_bounded("MCP response byte budget", [
+            *executable, "catalog", "mcp", "--snapshot", snapshot, "--revision", revision, *options,
+        ], input=stdin, capture_output=True, timeout=15, check=True)
+        assert not run.stderr, run.stderr
+        frames = run.stdout.splitlines(keepends=True)
+        assert len(frames) == 4 and all(frame.endswith(b"\n") for frame in frames)
+        assert json.loads(frames[2]) == {"jsonrpc": "2.0", "id": 3, "result": {}}
+        followup = json.loads(frames[3])
+        assert followup["id"] == 4 and len(frames[3]) < 1024
+        followup_result = followup["result"]
+        empty = followup_result.get("structuredContent")
+        if empty is None:
+            empty = json.loads(followup_result["content"][0]["text"])
+        assert empty == {"SchemaVersion": 1, "CatalogRevision": revision, "Count": 0, "Applications": []}
+        response = json.loads(frames[1])
+        assert response["id"] == 2
+        return len(frames[1]), response
+
+    modern, legacy = "2025-11-25", "2025-03-26"
+    structured_only = ["--structured-catalog-results"]
+    batching = ["--batch-catalog-lookups"]
+    # A supplementary character straddles the segmented UTF-16 write boundary.
+    unicode_name = "x" * 223 + "🧭 Café 東京"
+    _, unicode_reply = exchange("search_applications", {"projection": "compact"}, modern, [],
+                                "name", unicode_name)
+    unicode_result = unicode_reply["result"]
+    assert json.loads(unicode_result["content"][0]["text"]) == unicode_result["structuredContent"]
+    assert unicode_result["structuredContent"]["Applications"][0]["MatchedNames"] == [unicode_name]
+
+    for tool, arguments, protocol, flags, field, item in (
+        ("search_applications", {"projection": "full"}, modern, [], "extra", "x"),
+        ("search_applications", {"projection": "compact"}, modern, [], "extra", "x"),
+        ("search_applications", {"projection": "compact"}, modern, [], "name", "x"),
+        ("get_application", {"appId": app}, legacy, [], "extra", "x"),
+        ("get_application", {"appId": app}, modern, structured_only, "extra", "x"),
+        ("get_application", {"appId": app}, modern, structured_only, "many", ["small observation" * 6]),
+        ("get_applications", {"appIds": [app]}, modern, batching, "extra", '"'),
+        ("get_scope_evidence", {"appId": app, "resourceId": resource}, modern, structured_only, "extra", "x"),
+    ):
+        first, small = exchange(tool, arguments, protocol, flags, field, item)
+        second, _ = exchange(tool, arguments, protocol, flags, field, item * 2)
+        assert "result" in small
+        per_item = second - first
+        assert per_item > 0
+
+        count = 1 + (limit - first) // per_item
+        size, accepted = exchange(tool, arguments, protocol, flags, field, item * count)
+        assert size == first + (count - 1) * per_item <= limit, (tool, field, size)
+        result = accepted["result"]
+        data = result.get("structuredContent")
+        if result["content"]:
+            text = json.loads(result["content"][0]["text"])
+            assert data is None or text == data
+            if data is None:
+                data = text
+        if tool == "get_applications":
+            row = data["Results"][0]["Application"]
+        else:
+            row = data.get("PublishedClaims", data)["Applications"][0]
+        if field == "name":
+            assert row["MatchedNames"] == [item * count]
+        else:
+            assert row["VerificationEvidence"]["Extra"] == item * count
+
+        size, refused = exchange(tool, arguments, protocol, flags, field, item * (count + 1))
+        assert size < 1024 and refused["error"]["code"] == -32603, (tool, size)
+        assert refused["error"]["message"].startswith("Catalog response exceeds 8 MiB.")
+
+    _, oversized_row = exchange("get_applications", {"appIds": [app]}, modern, batching + structured_only, "extra",
+                                "x" * (4 * 1024 * 1024))
+    assert oversized_row["error"]["code"] == -32602
+    assert oversized_row["error"]["message"].startswith("Batch result exceeds 4 MiB.")
+    print("MCP transport byte budget, complete replies, and subsequent pings passed")
+
+
 def main():
     arguments = sys.argv[1:]
     synthetic_only = arguments[:1] == ["--synthetic-only"]
@@ -457,6 +570,8 @@ def main():
     revision = "0" * 40 if fixture is None else fixture["revision"]
     with tempfile.TemporaryDirectory(prefix="tokenforge mcp smoke ") as directory:
         check_protocol(executable, Path(directory), revision)
+    with tempfile.TemporaryDirectory(prefix="tokenforge mcp budget ") as directory:
+        check_transport_budget(executable, Path(directory), revision)
     with tempfile.TemporaryDirectory() as directory:
         synthetic = CATALOG["contract_fixture"](Path(directory))
         check_snapshot(executable, directory, synthetic, published=False)

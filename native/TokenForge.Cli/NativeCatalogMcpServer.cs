@@ -16,12 +16,10 @@ internal static class NativeCatalogMcpServer
     private const string ScopeBatchLimitMessage = "Scope evidence batch exceeds 4 MiB. Use fewer pairs or individual get_scope_evidence calls.";
     private const string ProtocolVersion = "2025-11-25";
     // Allow the same depth as a standalone catalog result inside the two MCP envelope objects.
-    // A batch adds three levels around a scope result inside the payload.
+    // A batch adds two levels around each independently validated row.
     private static readonly JsonSerializerOptions PayloadOptions = BoundedOutputOptions(64);
     private static readonly JsonSerializerOptions ResponseOptions = BoundedOutputOptions(64 + 2);
-    private static readonly JsonSerializerOptions ScopeBatchRowOptions = BoundedOutputOptions(64 + 1);
-    private static readonly JsonSerializerOptions BatchPayloadOptions = BoundedOutputOptions(64 + 3);
-    private static readonly JsonSerializerOptions BatchResponseOptions = BoundedOutputOptions(64 + 5);
+    private static readonly JsonSerializerOptions BatchResponseOptions = BoundedOutputOptions(64 + 4);
 
     private static readonly JsonSerializerOptions ToolArguments = new()
     {
@@ -224,8 +222,28 @@ internal static class NativeCatalogMcpServer
         }
     }
 
+    private sealed record CatalogBatch(string CatalogRevision, ReadOnlyMemory<byte>[] Results);
+
+    private sealed class CatalogBatchConverter : JsonConverter<CatalogBatch>
+    {
+        public override CatalogBatch Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            throw new NotSupportedException();
+
+        public override void Write(Utf8JsonWriter writer, CatalogBatch batch, JsonSerializerOptions options)
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("SchemaVersion", 1);
+            writer.WriteString("CatalogRevision", batch.CatalogRevision);
+            writer.WriteStartArray("Results");
+            foreach (var row in batch.Results)
+                writer.WriteRawValue(row.Span, skipInputValidation: true);
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+    }
+
     private static JsonSerializerOptions BoundedOutputOptions(int maxDepth) =>
-        new() { MaxDepth = maxDepth, Converters = { new BoundedStringConverter() } };
+        new() { MaxDepth = maxDepth, Converters = { new BoundedStringConverter(), new CatalogBatchConverter() } };
 
     public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults, bool batchLookups, bool evidenceSummary)
     {
@@ -458,7 +476,7 @@ internal static class NativeCatalogMcpServer
         return Batch(catalog, ids, id => new
         {
             AppId = id, Application = catalog.GetApplication(id, args.IncludeNonVerified).Applications.SingleOrDefault(),
-        }, PayloadOptions, BatchLimitMessage);
+        }, BatchLimitMessage);
     }
 
     private static object GetScopeEvidenceBatch(PublishedCatalog catalog, BatchScopeEvidenceArguments args, bool summary)
@@ -473,19 +491,16 @@ internal static class NativeCatalogMcpServer
                 throw new InvalidOperationException("Scope evidence lookup requires non-empty application and resource IDs.");
             return (AppId: app, ResourceId: resource);
         }).ToArray();
-        return Batch(catalog, pairs, pair => new
-        {
-            pair.AppId, pair.ResourceId,
-            Result = summary ? catalog.GetScopeEvidenceWithSummary(pair.AppId, pair.ResourceId, args.IncludeNonVerified)
-                : catalog.GetScopeEvidence(pair.AppId, pair.ResourceId, args.IncludeNonVerified),
-        }, ScopeBatchRowOptions, ScopeBatchLimitMessage);
+        return Batch(catalog, pairs, pair => summary
+            ? catalog.GetScopeEvidenceWithSummary(pair.AppId, pair.ResourceId, args.IncludeNonVerified)
+            : catalog.GetScopeEvidence(pair.AppId, pair.ResourceId, args.IncludeNonVerified), ScopeBatchLimitMessage);
     }
 
     private static object Batch<TKey, TRow>(PublishedCatalog catalog, TKey[] keys, Func<TKey, TRow> buildRow,
-        JsonSerializerOptions rowOptions, string limitMessage) where TKey : notnull
+        string limitMessage) where TKey : notnull
     {
-        var rows = new Dictionary<TKey, (JsonElement Value, int Bytes)>();
-        var results = new JsonElement[keys.Length];
+        var rows = new Dictionary<TKey, ReadOnlyMemory<byte>>();
+        var results = new ReadOnlyMemory<byte>[keys.Length];
         int remaining = MaxBatchRowBytes;
         for (int i = 0; i < keys.Length; i++)
         {
@@ -493,16 +508,15 @@ internal static class NativeCatalogMcpServer
             if (!rows.TryGetValue(key, out var row))
             {
                 var rowBuffer = new ResponseBuffer(remaining, limitMessage);
-                var bytes = SerializePayload(rowBuffer, buildRow(key)!, rowOptions);
-                row = (JsonElement.Parse(bytes.Span, new JsonDocumentOptions { MaxDepth = rowOptions.MaxDepth }), bytes.Length);
+                row = SerializePayload(rowBuffer, buildRow(key)!, PayloadOptions);
                 rows.Add(key, row);
             }
-            if (row.Bytes > remaining)
+            if (row.Length > remaining)
                 throw new ResponseBudgetExceeded(limitMessage);
-            remaining -= row.Bytes;
-            results[i] = row.Value;
+            remaining -= row.Length;
+            results[i] = row;
         }
-        return new { SchemaVersion = 1, CatalogRevision = catalog.Revision, Results = results };
+        return new CatalogBatch(catalog.Revision, results);
     }
 
     private static Guid ParseId(string? value, string field) =>
@@ -548,7 +562,7 @@ internal static class NativeCatalogMcpServer
         ResponseBuffer frame, ResponseBuffer payload)
     {
         var result = tool.IncludeText
-            ? SerializePayload(payload, tool.Payload, tool.Batch ? BatchPayloadOptions : PayloadOptions)
+            ? SerializePayload(payload, tool.Payload, tool.Batch ? ResponseOptions : PayloadOptions)
             : default;
         var options = tool.Batch ? BatchResponseOptions : ResponseOptions;
         using var writer = new Utf8JsonWriter(frame, new JsonWriterOptions { MaxDepth = options.MaxDepth });

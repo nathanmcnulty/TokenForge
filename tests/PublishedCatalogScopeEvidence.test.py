@@ -49,6 +49,7 @@ def check_mcp_scope_batch(run, pairs, expected, *server_options, include_non_ver
         return request("tools/call", {"name": "get_scope_evidence_batch", "arguments": arguments}, id=id)
 
     requested = [{"appId": app, "resourceId": resource} for app, resource in pairs]
+    expected = {**expected, "Results": [row["Result"] for row in expected["Results"]]}
     for version, mode in (("2025-11-25", ()), ("2025-06-18", ("--structured-catalog-results",)),
                           ("2025-03-26", ("--structured-catalog-results",))):
         messages = (request("initialize", {"protocolVersion": version}, id=1)

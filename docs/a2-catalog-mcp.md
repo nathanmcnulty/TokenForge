@@ -146,8 +146,8 @@ flag also exposes `get_scope_evidence_batch`. Pass 1–25 exact pairs.
 {"pairs":[{"appId":"abcdef00-0000-0000-0000-000000000001","resourceId":"00000003-0000-0000-c000-000000000000"}]}
 ```
 
-Each `Results` row contains `AppId`, `ResourceId`, and the same
-`Result` as an individual `get_scope_evidence` call. Order, repeated
+Each `Results` row is the same payload as an individual
+`get_scope_evidence` call, including its `AppId` and `ResourceId`. Order, repeated
 pairs, empty evidence, and the `includeNonVerified` and evidence summary
 options follow the single-pair lookup. Use fewer pairs if the serialized
 rows exceed 4 MiB.

@@ -92,6 +92,9 @@ Both 2026-W42 receipts cover their own assessment populations. Read them separat
 
 ## Audit the verified clients with scope observations
 
+Find prior audit bundles and archive new results using the
+[evidence retention runbook](evidence-retention.md).
+
 The local cohort audit selects every supported pinned scope export and retains
 each observation with its date, exact scope values, published signature flag
 and source path. It reports published permission claims, tenant consent events

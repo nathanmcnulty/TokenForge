@@ -177,6 +177,11 @@ def read_configuration(path, digest, revision):
             if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
                 raise ValueError('Configuration evidence dates must have YYYY-MM-DD form')
             source['evidenceDate'] = day
+        if 'evidenceDateKind' in item:
+            date_kind = item['evidenceDateKind']
+            if date_kind not in ('observation', 'publication') or 'evidenceDate' not in source:
+                raise ValueError('Configuration evidence date kind requires a dated observation or publication')
+            source['evidenceDateKind'] = date_kind
         sources[source_hash] = source
         rows = by_source.pop(source_hash, ())
         raw = pinned_configuration_bytes(capture_path, source_hash).lower()
@@ -229,7 +234,7 @@ def read_approved_configuration(path, digest, revision):
                 or not all(isinstance(uri, str) and urlsplit(uri).scheme for uri in identifiers)):
             raise ValueError('Invalid approved readback identifierUris')
         source = {'kind': 'approvedDirectoryReadback', 'sha256': digest,
-                  'recordKind': record_kind, 'evidenceDate': day}
+                  'recordKind': record_kind, 'evidenceDate': day, 'evidenceDateKind': 'observation'}
         app_claims = claims.setdefault(app_id, [])
         for key, field in (('signInAudience', 'SignInAudience'), ('identifierUris', 'IdentifierUris')):
             if row.get(key) is not None:

@@ -100,6 +100,18 @@ def check(directory, command):
     assert listing[:-1] == json.loads(default_lines[1])["result"]["tools"]
     output = json.loads(enabled_lines[2])["result"]
     assert output["structuredContent"] == result == json.loads(output["content"][0]["text"])
+    assert "EvidenceSummary" not in result
+    summarized = json.loads(run("get", *exact, "--evidence-summary").stdout)
+    assert summarized["EvidenceSummary"] == {
+        "SnapshotTrust": "manifestVerified", "LookupStatus": "matched",
+        "TokenScopeStatus": "observed", "TenantConsentStatus": "consentEvidenceNotSupplied",
+    }
+    summarized_mcp = run("mcp", "--evidence-summary", data=handshake + calls)
+    assert json.loads(summarized_mcp.stdout.splitlines()[2])["result"]["structuredContent"] == summarized
+    miss = json.loads(run("get", "--id", OTHER, "--resource", OTHER, "--evidence-summary").stdout)
+    assert miss["EvidenceSummary"]["TokenScopeStatus"] == "noMatchInSuppliedExport"
+    plain = json.loads(run("get", "--id", APP, "--evidence-summary", with_export=False).stdout)
+    assert plain["EvidenceSummary"]["SnapshotTrust"] == "callerLabelled"
     structured_only = run("mcp", "--structured-catalog-results", data=handshake + calls)
     assert structured_only.returncode == 0 and not structured_only.stderr
     structured_lines = structured_only.stdout.splitlines()
@@ -260,7 +272,8 @@ def check_freshness_pilot(directory, command):
     review = directory / "historical-review.json"
     write(capture, {"appId": APP, "signInAudience": value})
     source = {"kind": "publicDirectoryReadback", "file": capture.name, "sha256": digest(capture),
-              "evidenceDate": "2020-02-24", "url": "https://example.invalid/historical-capture"}
+              "evidenceDate": "2020-02-24", "evidenceDateKind": "publication",
+              "url": "https://example.invalid/historical-capture"}
     write(review, {"format": "TokenForgeReviewedConfigurationEvidence", "schemaVersion": 1,
                    "catalogCommit": revision, "sources": [source], "claims": [
                        {"appId": APP, "field": "SignInAudience", "value": value,
@@ -296,6 +309,11 @@ def check_freshness_pilot(directory, command):
         "--baseline-sha256", digest(before), "--current", current, "--current-sha256", digest(current),
     ], timeout=15))
     assert comparison["configurationCoverage"]["SignInAudience"]["newerDatedEvidence"] == 1
+    assert comparison["configurationCoverage"]["SignInAudience"]["observationDateAdvanced"] == 1
+    delta, = comparison["configurationChanges"]["SignInAudience"]
+    assert delta["baselineLatestObservationDate"] is None
+    assert delta["baselineLatestPublicationDate"] == "2020-02-24"
+    assert delta["currentLatestObservationDate"] == "2026-12-03"
     assert comparison["pairEvidenceChanges"]["tenantConsentEvidence"] == [
         {"appId": APP, "resourceId": RESOURCE, "addedRows": 1, "removedRows": 0}]
     assert comparison["pairEvidenceChanges"]["tokenScopeObservations"] == []
@@ -304,7 +322,7 @@ def check_freshness_pilot(directory, command):
     write(manifest, {"SchemaVersion": 3, "CatalogRevision": revision, "PrivateAuditSha256": digest(current),
                      "Files": {name: digest(directory / name) for name in CATALOG["FILES"]}})
     options = ["--snapshot", directory, "--revision", revision, "--trusted-manifest", manifest,
-               "--private-scope-audit", current]
+               "--private-scope-audit", current, "--evidence-summary"]
     cli = json.loads(subprocess.check_output([*command, "catalog", "get", *options,
                                               "--id", APP, "--resource", RESOURCE], timeout=15))
     metadata = cli["Audit"]["Metadata"]
@@ -312,6 +330,7 @@ def check_freshness_pilot(directory, command):
         "2020-02-24", "2026-12-03"]
     assert metadata["IdentifierUris"]["claims"][0]["value"] == [f"api://{APP}"]
     assert cli["Audit"]["TenantConsentEvidence"]["observations"][0]["ScopesAfter"] == ["Consent.Read"]
+    assert cli["EvidenceSummary"]["TenantConsentStatus"] == "observed"
     assert cli["Audit"]["PublishedPermissionClaims"][0]["scopes"] == ["Declared.Read"]
     assert cli["Audit"]["TokenScopeObservations"][0]["Scopes"] == ["Observed.Read"]
     messages = (request("initialize", {"protocolVersion": "2025-11-25"}, id=1)

@@ -30,9 +30,12 @@ def load_audit(path, digest):
 
 
 def read_evidence_date(claim):
-    day = claim['source'].get('evidenceDate')
+    source = claim['source']
+    day = source.get('evidenceDate')
     if day is not None and (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day):
         raise ValueError('Invalid dated configuration evidence')
+    if 'evidenceDateKind' in source and (day is None or source['evidenceDateKind'] not in ('observation', 'publication')):
+        raise ValueError('Invalid configuration evidence date kind')
     return day
 
 
@@ -104,8 +107,9 @@ def audit_index(audit):
     return clients, pairs
 
 
-def latest_date(claims):
-    return max((day for claim in claims if (day := read_evidence_date(claim)) is not None), default=None)
+def latest_date(claims, kind=None):
+    return max((day for claim in claims if (kind is None or claim['source'].get('evidenceDateKind') == kind)
+                and (day := read_evidence_date(claim)) is not None), default=None)
 
 
 def source_identity(claim):
@@ -121,6 +125,8 @@ def compare_field(old, new):
     added = [current_claims[key] for key in sorted(current_claims.keys() - prior_claims.keys())]
     removed = [prior_claims[key] for key in sorted(prior_claims.keys() - current_claims.keys())]
     old_date, new_date = latest_date(old['claims']), latest_date(new['claims'])
+    old_observed = latest_date(old['claims'], 'observation')
+    new_observed = latest_date(new['claims'], 'observation')
 
     if not old_values and new_values:
         change = 'newlyDocumented'
@@ -139,12 +145,38 @@ def compare_field(old, new):
         'baselineStatus': old['status'], 'currentStatus': new['status'],
         'baselineLatestEvidenceDate': old_date, 'currentLatestEvidenceDate': new_date,
         'newerDatedEvidence': old_date is not None and new_date is not None and new_date > old_date,
+        'baselineLatestObservationDate': old_observed, 'currentLatestObservationDate': new_observed,
+        'baselineLatestPublicationDate': latest_date(old['claims'], 'publication'),
+        'currentLatestPublicationDate': latest_date(new['claims'], 'publication'),
+        'observationDateAdvanced': new_observed is not None and (old_observed is None or new_observed > old_observed),
         'valuesWithNewSources': [decode(value) for value in sorted(corroborated)],
         'addedClaims': added, 'removedClaims': removed,
     }
 
 
-def summarize(baseline, current, baseline_digest, current_digest):
+def review_queue(clients, as_of, stale_days):
+    rows = []
+    priorities = {'conflict': 0, 'staleObservation': 1, 'unknown': 2, 'observationDateUnknown': 3}
+    for app, values in clients.items():
+        for field, metadata in values.items():
+            observed = latest_date(metadata['claims'], 'observation')
+            age = (as_of - date.fromisoformat(observed)).days if as_of is not None and observed else None
+            if metadata['status'] == 'conflicting':
+                reason = 'conflict'
+            elif metadata['status'] == 'unknown':
+                reason = 'unknown'
+            elif observed is None:
+                reason = 'observationDateUnknown'
+            elif age is not None and age >= stale_days:
+                reason = 'staleObservation'
+            else:
+                continue
+            rows.append({'appId': app, 'field': field, 'reason': reason, 'latestObservationDate': observed,
+                         'ageDays': age})
+    return sorted(rows, key=lambda row: (priorities[row['reason']], -(row['ageDays'] or 0), row['appId'], row['field']))
+
+
+def summarize(baseline, current, baseline_digest, current_digest, as_of=None, stale_days=365):
     old, old_pairs = audit_index(baseline)
     new, new_pairs = audit_index(current)
     shared = sorted(old.keys() & new.keys())
@@ -166,6 +198,7 @@ def summarize(baseline, current, baseline_digest, current_digest):
                                               for delta in changes),
             'existingValuesWithNewSources': sum(bool(delta['valuesWithNewSources']) for delta in changes),
             'newerDatedEvidence': sum(delta['newerDatedEvidence'] for delta in changes),
+            'observationDateAdvanced': sum(delta['observationDateAdvanced'] for delta in changes),
             'currentUnknownAppIds': gaps,
             'currentConflictingAppIds': [app for app in sorted(new) if new[app][field]['status'] == 'conflicting'],
         })
@@ -203,6 +236,10 @@ def summarize(baseline, current, baseline_digest, current_digest):
                    'enteredPairs': pair_ids(new_pairs_only), 'exitedPairs': pair_ids(old_pairs_only)},
         'configurationCoverage': fields, 'configurationChanges': changed,
         'pairEvidenceCoverage': pair_coverage, 'pairEvidenceChanges': pair_changes, 'disclaimer': DISCLAIMER,
+        'cohortCoverage': {'verifiedIds': current['catalog']['verifiedIdCount'], 'clients': len(new),
+                           'pairs': len(new_pairs), 'observations': current['coverage']['observations']},
+        'reviewQueue': {'asOf': as_of.isoformat() if as_of else None, 'staleAfterDays': stale_days,
+                        'items': review_queue(new, as_of, stale_days)},
     }
 
 
@@ -211,11 +248,15 @@ def main():
     for side in ('baseline', 'current'):
         parser.add_argument(f'--{side}', type=Path, required=True)
         parser.add_argument(f'--{side}-sha256', required=True)
+    parser.add_argument('--as-of', type=date.fromisoformat, help='UTC date for review ages, YYYY-MM-DD')
+    parser.add_argument('--stale-after-days', type=int, default=365)
     args = parser.parse_args()
+    if args.stale_after_days < 1:
+        parser.error('--stale-after-days must be at least one')
     try:
         report = summarize(load_audit(args.baseline, args.baseline_sha256),
                            load_audit(args.current, args.current_sha256),
-                           args.baseline_sha256, args.current_sha256)
+                           args.baseline_sha256, args.current_sha256, args.as_of, args.stale_after_days)
         print(json.dumps(report, sort_keys=True, indent=2, allow_nan=False))
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         parser.exit(1, f'error: {exc}\n')

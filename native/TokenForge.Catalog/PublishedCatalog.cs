@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TokenForge.Core;
 
@@ -11,7 +12,11 @@ public sealed record PublishedCatalogQuery(Guid? AppId = null, string? Name = nu
     CatalogTenancyEvidence? TenancyEvidence = null, bool IncludeNonVerified = false);
 
 public sealed record PublishedCatalogResult(int SchemaVersion, string CatalogRevision,
-    int Count, IReadOnlyList<PublishedCatalogMatch> Applications);
+    int Count, IReadOnlyList<PublishedCatalogMatch> Applications)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PublishedCatalogEvidenceSummary? EvidenceSummary { get; init; }
+}
 
 public sealed record PublishedCatalogMatch(Guid AppId, string Partition,
     JsonElement? VerificationEvidence, string? Disposition, string? Reason,
@@ -44,6 +49,7 @@ public sealed partial class PublishedCatalog
     private static readonly object PinMismatchHintKey = new();
 
     public string Revision { get; }
+    public bool ManifestValidated { get; private init; }
     public int VerifiedApplicationCount => orderedVerifiedEntries.Length;
     public int NonVerifiedApplicationCount => orderedEntries.Length - orderedVerifiedEntries.Length;
     private readonly Dictionary<Guid, Entry> entries = new();
@@ -156,7 +162,7 @@ public sealed partial class PublishedCatalog
     private static PublishedCatalog LoadSnapshot(string snapshotDirectory, string revision,
         Dictionary<string, byte[]>? hashes, HashSet<Guid>? selectedIds = null)
     {
-        var catalog = new PublishedCatalog(revision);
+        var catalog = new PublishedCatalog(revision) { ManifestValidated = hashes != null };
         // A selective lookup still checks duplicates across the complete snapshot.
         var seenIds = selectedIds == null ? null : new HashSet<Guid>();
         using (var verified = ReadSnapshotFile(snapshotDirectory, VerifiedFile, hashes))

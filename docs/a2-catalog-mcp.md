@@ -10,39 +10,35 @@ own catalog, place `applications.json`, `applications.non-verified.json`, and
 
 ### Stage a practice snapshot
 
-To try the connection offline, paste this into a shell in a fresh working
-directory. Python 3 writes three fictional applications and their evidence
-under `Local Catalog`. This example uses a fictional revision label.
+Start from an offline Linux x64 archive and its independently obtained
+SHA-256. Verify the archive, then extract it into a fresh directory. The
+package includes three fictional applications and a practice manifest under
+`examples`. Run these commands from a shell with `sha256sum` and `tar`.
 
 ```sh
-python3 - "$PWD/Local Catalog" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-snapshot = Path(sys.argv[1])
-snapshot.mkdir()
-applications = {}
-evidence = {}
-for index, name in enumerate(("Example Calendar", "Example Notes", "Sample Tasks"), 1):
-    app_id = f"abcdef00-0000-0000-0000-{index:012d}"
-    applications[app_id] = {
-        "AppId": app_id,
-        "Records": {"Example": {"Attributes": {"SourceClaims": [{"Name": name}]}}},
-    }
-    evidence[app_id] = {"EvidenceSource": "fictional example", "ObservedAtUtc": "2026-01-01"}
-
-for filename, kind, version, entries in (
-    ("applications.json", "TokenForgeApplicationMetadata", 2, applications),
-    ("applications.non-verified.json", "TokenForgeNonVerifiedApplications", 1, {}),
-    ("applications.verified-evidence.json", "TokenForgeVerifiedApplicationEvidence", 1, evidence),
-):
-    (snapshot / filename).write_text(json.dumps({
-        "Format": kind, "SchemaVersion": version, "Applications": entries,
-    }), encoding="utf-8")
-print(snapshot)
-PY
+printf '%s  %s\n' "$archive_sha256" "$archive" | sha256sum --check || exit 1
+mkdir "Local Tools" || exit 1
+tar -xzf "$archive" -C "Local Tools" || exit 1
+tools="$PWD/Local Tools"
+snapshot="$tools/examples/catalog"
+manifest="$tools/examples/catalog-trusted.json"
+revision=0123456789abcdef0123456789abcdef01234567
+"$tools/tokenforge" catalog check --snapshot "$snapshot" --revision "$revision" \
+  --trusted-manifest "$manifest" || exit 1
+"$tools/tokenforge" catalog search --snapshot "$snapshot" --revision "$revision" \
+  --trusted-manifest "$manifest" --name Example || exit 1
+"$tools/tokenforge" catalog get --snapshot "$snapshot" --revision "$revision" \
+  --trusted-manifest "$manifest" --id abcdef00-0000-0000-0000-000000000002 \
+  --evidence-summary || exit 1
 ```
+
+Expect three verified applications at startup, two search results and an
+exact match for Example Notes with `SnapshotTrust: manifestVerified`.
+The SHA-256 check binds the fictional snapshot to the manifest supplied in
+the package. For real data, obtain the manifest independently of the snapshot.
+An exact lookup of an unlisted fictional AppId returns `Count: 0` and
+`LookupStatus: noMatchInSelectedPartition` with exit 0. There is no evidence
+about that app in the selected partition.
 
 ### Configure and browse
 
@@ -51,7 +47,7 @@ executable, revision, and input paths that the client will use.
 
 ```sh
 "/path/to/Local Tools/tokenforge" catalog check \
-  --snapshot "/path/to/Local Catalog" --revision 0123456789abcdef0123456789abcdef01234567
+  --snapshot "/path/to/Local Tools/examples/catalog" --revision 0123456789abcdef0123456789abcdef01234567
 ```
 
 The practice snapshot reports three verified applications. If the client will
@@ -67,7 +63,7 @@ JSON string. The client passes the array elements as individual arguments.
 ```json
 {
   "command": "/path/to/Local Tools/tokenforge",
-  "args": ["catalog", "mcp", "--snapshot", "/path/to/Local Catalog", "--revision", "0123456789abcdef0123456789abcdef01234567"]
+  "args": ["catalog", "mcp", "--snapshot", "/path/to/Local Tools/examples/catalog", "--revision", "0123456789abcdef0123456789abcdef01234567", "--evidence-summary"]
 }
 ```
 
@@ -165,6 +161,22 @@ Structured-only results remove the duplicate text copy on supported clients.
 For a single result that still exceeds the MCP limit, use the corresponding
 CLI lookup. Batch lookup also enforces its 4 MiB limit on the serialized
 result rows before transport framing.
+
+## Review evidence and recover offline
+
+For the practice package, rerun `catalog check` with a different full revision
+while keeping the trusted manifest. Expect exit 1 and a revision mismatch
+diagnostic. Restore the example revision, rerun the check, then restart MCP.
+With trust enabled in both clients, the exact CLI and MCP lookup summaries
+agree.
+
+For a reviewed private audit, pass `--private-scope-audit` and its trusted v3
+manifest to `catalog check` and then to `catalog mcp`. Use a trusted local MCP
+client and call `get_scope_evidence` with exact app and resource IDs. Published
+permission claims, consent events and token observations each have their
+own fields. An empty result or missing supply leaves access unknown. An
+evidence publication date tells you when a source appeared. An observation
+date tells you when the value was seen.
 
 ## Local validation receipt
 

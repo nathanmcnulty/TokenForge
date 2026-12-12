@@ -15,6 +15,9 @@ public sealed record PublishedScopeEvidenceResult(int SchemaVersion, string Cata
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PublishedScopeAuditResult? Audit { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PublishedCatalogEvidenceSummary? EvidenceSummary { get; init; }
 }
 
 public sealed partial class PublishedCatalog
@@ -44,11 +47,17 @@ public sealed partial class PublishedCatalog
     /// <summary>Validates the complete pinned snapshot and scope export and returns evidence for one pair.</summary>
     public static PublishedScopeEvidenceResult LookupScopeEvidence(string snapshotDirectory, string revision,
         string trustedManifestPath, string publicScopeExportPath, Guid appId, Guid resourceId,
-        bool includeNonVerified = false)
+        bool includeNonVerified = false) => LookupScopeEvidence(snapshotDirectory, revision, trustedManifestPath,
+            publicScopeExportPath, appId, resourceId, includeNonVerified, false);
+
+    public static PublishedScopeEvidenceResult LookupScopeEvidence(string snapshotDirectory, string revision,
+        string trustedManifestPath, string publicScopeExportPath, Guid appId, Guid resourceId,
+        bool includeNonVerified, bool evidenceSummary)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(publicScopeExportPath);
-        return LoadVerified(snapshotDirectory, revision, trustedManifestPath, publicScopeExportPath,
+        var result = LoadVerified(snapshotDirectory, revision, trustedManifestPath, publicScopeExportPath,
             [appId], (appId, resourceId)).GetScopeEvidence(appId, resourceId, includeNonVerified);
+        return evidenceSummary ? SummarizePinnedScopeEvidence(result) : result;
     }
 
     public PublishedScopeEvidenceResult GetScopeEvidence(Guid appId, Guid resourceId, bool includeNonVerified = false)

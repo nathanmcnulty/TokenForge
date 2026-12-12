@@ -49,6 +49,9 @@ function Find-TokenForgeApplicationEvidence {
     Selects exact AppId lookup in the published snapshot. Use IncludeNonVerified
     to extend lookup to the NonVerified partition.
 
+    .PARAMETER EvidenceSummary
+    Include snapshot trust and evidence availability in the exact lookup result.
+
     .PARAMETER AppId
     Exact application ID as a GUID. Required for Lookup and optional as a
     filter in search and ledger modes.
@@ -138,6 +141,7 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(ParameterSetName='PublishedLookup')]
         [ValidateNotNullOrEmpty()][string]$TrustedManifestPath,
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][switch]$Lookup,
+        [Parameter(ParameterSetName='PublishedLookup')][switch]$EvidenceSummary,
         [Parameter(ParameterSetName='PublishedSearch')]
         [ValidateSet('owner-outside-target-tenant','owner-not-outside-target-tenant','unknown')][string]$TenancyEvidence,
         [Parameter(ParameterSetName='PublishedSearch')]
@@ -161,6 +165,7 @@ function Find-TokenForgeApplicationEvidence {
         if ($TenancyEvidence) { $arguments += @('--tenancy-evidence', $TenancyEvidence.ToLowerInvariant()) }
         foreach ($item in $Scope) { $arguments += @('--scope', $item) }
         if ($IncludeNonVerified) { $arguments += '--include-non-verified' }
+        if ($EvidenceSummary) { $arguments += '--evidence-summary' }
         if ($Projection -eq 'Compact') { $arguments += @('--projection', 'compact') }
         if ($PSBoundParameters.ContainsKey('PageSize')) { $arguments += @('--page-size', $PageSize.ToString([Globalization.CultureInfo]::InvariantCulture)) }
         if ($PSBoundParameters.ContainsKey('Offset')) {
@@ -168,7 +173,8 @@ function Find-TokenForgeApplicationEvidence {
             if (!$PageSize) { $PageSize = 25 }
         }
         return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments `
-            -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset -Projection $Projection
+            -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset -Projection $Projection `
+            -EvidenceSummary:$EvidenceSummary -ManifestExpected:($PSBoundParameters.ContainsKey('TrustedManifestPath'))
     }
     if ($Scope -cmatch '[:/]') {
         throw 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'

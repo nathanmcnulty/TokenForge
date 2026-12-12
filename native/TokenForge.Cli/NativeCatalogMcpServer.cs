@@ -204,7 +204,7 @@ internal static class NativeCatalogMcpServer
     private static JsonSerializerOptions BoundedOutputOptions(int maxDepth) =>
         new() { MaxDepth = maxDepth, Converters = { new BoundedStringConverter() } };
 
-    public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults, bool batchLookups)
+    public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults, bool batchLookups, bool evidenceSummary)
     {
         var tools = CatalogToolList.GetProperty("tools").EnumerateArray().ToList();
         if (authorizedClient.HasValue)
@@ -286,7 +286,7 @@ internal static class NativeCatalogMcpServer
                         break;
                     case "tools/call" when ready:
                         result = Call(catalog, authorizedClient, parameters, version != "2025-03-26",
-                            structuredCatalogResults, batchLookups);
+                            structuredCatalogResults, batchLookups, evidenceSummary);
                         break;
                     default:
                         errorCode = -32601;
@@ -334,7 +334,7 @@ internal static class NativeCatalogMcpServer
     }
 
     private static ToolResult Call(PublishedCatalog catalog, Guid? authorizedClient, JsonElement parameters,
-        bool structured, bool structuredCatalogResults, bool batchLookups)
+        bool structured, bool structuredCatalogResults, bool batchLookups, bool evidenceSummary)
     {
         var tool = RequiredString(parameters, "name");
         var arguments = parameters.TryGetProperty("arguments", out var provided)
@@ -346,11 +346,11 @@ internal static class NativeCatalogMcpServer
         object result = tool switch
         {
             "search_applications" => Search(catalog, arguments.Deserialize<SearchArguments>(ToolArguments)!),
-            "get_application" => Get(catalog, arguments.Deserialize<GetArguments>(ToolArguments)!),
+            "get_application" => Get(catalog, arguments.Deserialize<GetArguments>(ToolArguments)!, evidenceSummary),
             "get_applications" when batchLookups =>
                 GetMany(catalog, arguments.Deserialize<GetManyArguments>(ToolArguments)!),
             "get_scope_evidence" when catalog.HasScopeEvidence =>
-                GetScopeEvidence(catalog, arguments.Deserialize<ScopeEvidenceArguments>(ToolArguments)!),
+                GetScopeEvidence(catalog, arguments.Deserialize<ScopeEvidenceArguments>(ToolArguments)!, evidenceSummary),
             "plan_token_request" when authorizedClient.HasValue =>
                 Plan(catalog, authorizedClient.Value, arguments.Deserialize<PlanArguments>(ToolArguments)!),
             _ => throw new InvalidOperationException("Unknown catalog tool.")
@@ -406,11 +406,20 @@ internal static class NativeCatalogMcpServer
         return NativePublishedCatalogCommand.Search(catalog, query, args.Projection, args.PageSize, args.Offset);
     }
 
-    private static PublishedScopeEvidenceResult GetScopeEvidence(PublishedCatalog catalog, ScopeEvidenceArguments args) =>
-        catalog.GetScopeEvidence(ParseId(args.AppId, "appId"), ParseId(args.ResourceId, "resourceId"), args.IncludeNonVerified);
+    private static PublishedScopeEvidenceResult GetScopeEvidence(PublishedCatalog catalog, ScopeEvidenceArguments args, bool summary)
+    {
+        var app = ParseId(args.AppId, "appId");
+        var resource = ParseId(args.ResourceId, "resourceId");
+        return summary ? catalog.GetScopeEvidenceWithSummary(app, resource, args.IncludeNonVerified)
+            : catalog.GetScopeEvidence(app, resource, args.IncludeNonVerified);
+    }
 
-    private static PublishedCatalogResult Get(PublishedCatalog catalog, GetArguments args) =>
-        catalog.GetApplication(ParseId(args.AppId, "appId"), args.IncludeNonVerified);
+    private static PublishedCatalogResult Get(PublishedCatalog catalog, GetArguments args, bool summary)
+    {
+        var app = ParseId(args.AppId, "appId");
+        return summary ? catalog.GetApplicationWithEvidence(app, args.IncludeNonVerified)
+            : catalog.GetApplication(app, args.IncludeNonVerified);
+    }
 
     private static object GetMany(PublishedCatalog catalog, GetManyArguments args)
     {

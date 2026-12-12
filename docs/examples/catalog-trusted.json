@@ -1,0 +1,9 @@
+{
+  "SchemaVersion": 1,
+  "CatalogRevision": "0123456789abcdef0123456789abcdef01234567",
+  "Files": {
+    "applications.json": "a56761ed37c2060f26928bc583182b88a0bd11967d433813e44d8d302bdd1de0",
+    "applications.non-verified.json": "2afce9f21f0362e5b76b751a346973b6fae4fbcc4f94cdf257df77591f73befb",
+    "applications.verified-evidence.json": "d29a4815e9c310db3c6721821f3b7387d82291aa63f6b858c41b5d589862fa93"
+  }
+}

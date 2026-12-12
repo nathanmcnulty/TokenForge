@@ -172,7 +172,9 @@ two arrays.
   `approvedDirectoryReadback`, retain only approved, minimized evidence and
   omit the URL. Both readback kinds need an `evidenceDate` in `YYYY-MM-DD`
   form. Use the publication date when a public readback supplies no exact
-  observation date and describe that basis in the review.
+  observation date and set `evidenceDateKind` to `publication`. Use
+  `observation` for an actual observation date. Older untyped dates remain
+  unclassified in the freshness comparison.
 - Each `claims` entry supplies `appId`, `field`, `value`, `sourceSha256` and
   `locator`. The locator identifies the record, table row or section that the
   reviewer checked. Confirm the source supports the exact app and field value,
@@ -260,3 +262,14 @@ kind may carry `signInAudience`. Only a registration record may carry
 `identifierUris`. Omit unavailable values or use `null`. An empty
 `identifierUris` array means the registration explicitly reported no URIs.
 Keep the approved input and its digest local.
+
+### Build the offline review queue
+
+Use the comparison command with `--as-of YYYY-MM-DD` to compute evidence ages
+at a reproducible UTC date. The default stale threshold is 365 days, adjustable
+with `--stale-after-days`. Read `cohortCoverage` for counts and
+`reviewQueue.items` for the exact fields to review. The order is conflicts,
+stale observations, unknown fields, then known fields with no observation
+date. A publication date never advances the observation date. Older untyped dates
+are still visible in claims. Read `observationDateAdvanced` to measure freshness
+and `currentLatestPublicationDate` to see the latest typed publication.

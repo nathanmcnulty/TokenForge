@@ -62,7 +62,7 @@ Inspect the verified provenance and compare its source revision with the release
 
 ## Maintaining releases
 
-Hosted Actions are currently disabled at repository level to protect the runner budget. Workflows have no push, pull-request, tag or scheduled triggers. Do not enable or dispatch them without an explicit user instruction. Validation and packaging are Linux x64 only during this development phase; use local checks by default.
+Hosted Actions are currently disabled at repository level to protect the runner budget. The sign-in review workflow still declares a conditional schedule. Its declaration and historical receipts do not establish current hosted execution. Do not enable or dispatch them without an explicit user instruction. Validation and packaging are Linux x64 only during this development phase; use local checks by default.
 
 After explicit approval to use hosted compute, **Release packages** can run manually on `main`. The default `publish=false` builds, extracts, smoke-tests, and verifies the Linux x64 package without creating tags, attestations, or releases. The verifier transports only the manifest and checksums. Temporary release artifacts retain one day; published release assets remain available independently of that retention.
 

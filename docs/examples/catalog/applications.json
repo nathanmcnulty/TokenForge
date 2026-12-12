@@ -1,0 +1,57 @@
+{
+  "Format": "TokenForgeApplicationMetadata",
+  "SchemaVersion": 2,
+  "Applications": {
+    "abcdef00-0000-0000-0000-000000000001": {
+      "AppId": "abcdef00-0000-0000-0000-000000000001",
+      "Records": {
+        "Example": {
+          "LastSeenAt": "2026-01-01T00:00:00Z",
+          "Attributes": {
+            "SourceClaims": [
+              {
+                "Name": "Example Calendar",
+                "Location": "https://example.invalid/catalog",
+                "Evidence": "FictionalExample"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "abcdef00-0000-0000-0000-000000000002": {
+      "AppId": "abcdef00-0000-0000-0000-000000000002",
+      "Records": {
+        "Example": {
+          "LastSeenAt": "2026-01-01T00:00:00Z",
+          "Attributes": {
+            "SourceClaims": [
+              {
+                "Name": "Example Notes",
+                "Location": "https://example.invalid/catalog",
+                "Evidence": "FictionalExample"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "abcdef00-0000-0000-0000-000000000003": {
+      "AppId": "abcdef00-0000-0000-0000-000000000003",
+      "Records": {
+        "Example": {
+          "LastSeenAt": "2026-01-01T00:00:00Z",
+          "Attributes": {
+            "SourceClaims": [
+              {
+                "Name": "Sample Tasks",
+                "Location": "https://example.invalid/catalog",
+                "Evidence": "FictionalExample"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

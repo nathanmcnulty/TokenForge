@@ -67,8 +67,9 @@ public sealed partial class PublishedCatalog
         using var document = ParseBytes(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = document.RootElement;
         var catalog = root.GetProperty("catalog");
+        int version = root.GetProperty("schemaVersion").GetInt32();
         if (Text(root, "format") != "TokenForgeObservedClientAudit" ||
-            root.GetProperty("schemaVersion").GetInt32() != 1 ||
+            version is not (1 or 2) ||
             Text(catalog, "commit") != revision || Text(root, "disclaimer") != ExportDisclaimer)
             throw new InvalidDataException("Invalid private scope audit format or revision.");
 
@@ -115,6 +116,12 @@ public sealed partial class PublishedCatalog
         var pairIds = new HashSet<(Guid, Guid)>();
         var observedClientIds = new HashSet<Guid>();
         long observationCount = 0;
+        int grantOnlyPairs = 0;
+        var grantCapturePins = version == 2
+            ? root.GetProperty("additionalSources").EnumerateArray()
+                .Where(source => Text(source, "kind") == "operatorReviewedTenantGrantAudit")
+                .Select(source => Text(source, "sha256")).ToHashSet(StringComparer.Ordinal)
+            : null;
         foreach (var row in root.GetProperty("pairs").EnumerateArray())
         {
             if (!TryReadId(row, "AppId", out var client) || !clientIds.Contains(client) ||
@@ -125,11 +132,17 @@ public sealed partial class PublishedCatalog
             var consent = row.GetProperty("tenantConsentEvidence");
             var observations = row.GetProperty("tokenScopeObservations");
             var events = consent.GetProperty("observations");
-            if (claims.ValueKind != JsonValueKind.Array || observations.GetArrayLength() == 0 ||
+            int tokenCount = observations.GetArrayLength();
+            if (claims.ValueKind != JsonValueKind.Array || (tokenCount == 0 && (version == 1 || events.GetArrayLength() == 0)) ||
                 Text(consent, "status") != (events.GetArrayLength() == 0 ? "unknown" : "observed"))
                 throw new InvalidDataException("Invalid private scope audit evidence.");
+            if (grantCapturePins != null)
+                foreach (var evidence in events.EnumerateArray())
+                    ValidateGrantObservation(evidence, grantCapturePins);
+            if (tokenCount == 0)
+                grantOnlyPairs++;
             observedClientIds.Add(client);
-            observationCount += observations.GetArrayLength();
+            observationCount += tokenCount;
             bool retain = selectedPairs == null || selectedPairs.Contains((client, resource));
             var hashes = retain ? new Dictionary<string, string>(StringComparer.Ordinal) : null;
             var decoded = retain ? new List<PublishedScopeObservation>() : null;
@@ -149,8 +162,65 @@ public sealed partial class PublishedCatalog
         var coverage = root.GetProperty("coverage");
         if (!clientIds.SetEquals(observedClientIds) || coverage.GetProperty("clients").GetInt32() != clientIds.Count ||
             coverage.GetProperty("pairs").GetInt32() != pairIds.Count ||
-            coverage.GetProperty("observations").GetInt64() != observationCount)
+            coverage.GetProperty("observations").GetInt64() != observationCount ||
+            (version == 2 && coverage.GetProperty("grantOnlyPairs").GetInt32() != grantOnlyPairs))
             throw new InvalidDataException("Private scope audit coverage does not match its evidence.");
         return new PrivateScopeAudit(hex.ToLowerInvariant(), clients, pairs);
+    }
+
+    private static void ValidateGrantObservation(JsonElement row, HashSet<string?> capturePins)
+    {
+        if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 7 ||
+            Text(row, "Activity") is not ("Add delegated permission grant" or "Consent to application" or "Remove delegated permission grant") ||
+            !row.GetProperty("ObservedAt").TryGetDateTimeOffset(out var date) || date.Offset != TimeSpan.Zero ||
+            Text(row, "ObservedAt") is not { Length: 28 } timestamp || !timestamp.EndsWith('Z'))
+            throw new InvalidDataException("Invalid minimized grant observation.");
+        var before = ReadGrantScopes(row.GetProperty("ScopesBefore"));
+        var after = ReadGrantScopes(row.GetProperty("ScopesAfter"));
+        var added = ReadGrantScopes(row.GetProperty("AddedScopes"));
+        var removed = ReadGrantScopes(row.GetProperty("RemovedScopes"));
+        if (before == null || after == null)
+        {
+            if (added != null || removed != null)
+                throw new InvalidDataException("Invalid grant scope changes.");
+        }
+        else if (added == null || removed == null || !added.SetEquals(after.Except(before)) ||
+            !removed.SetEquals(before.Except(after)))
+            throw new InvalidDataException("Invalid grant scope changes.");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void ValidateCapture(JsonElement source)
+        {
+            if (source.ValueKind != JsonValueKind.Object || source.EnumerateObject().Count() != 2 ||
+                Text(source, "kind") != "operatorReviewedTenantGrantAudit" ||
+                Text(source, "sha256") is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
+                hash != hash.ToLowerInvariant() || !capturePins.Contains(hash) || !seen.Add(hash))
+                throw new InvalidDataException("Invalid grant observation capture provenance.");
+        }
+        if (row.TryGetProperty("source", out var single))
+            ValidateCapture(single);
+        else
+            foreach (var source in row.GetProperty("sources").EnumerateArray())
+                ValidateCapture(source);
+        if (seen.Count == 0)
+            throw new InvalidDataException("Grant observation requires capture provenance.");
+    }
+
+    private static HashSet<string>? ReadGrantScopes(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Null)
+            return null;
+        if (value.GetArrayLength() > 256)
+            throw new InvalidDataException("Grant observation exceeds the scope limit.");
+        var scopes = new HashSet<string>(StringComparer.Ordinal);
+        string? previous = null;
+        foreach (var scope in value.EnumerateArray())
+        {
+            if (scope.GetString() is not string name || !ScopeName.IsMatch(name) ||
+                string.CompareOrdinal(previous, name) >= 0)
+                throw new InvalidDataException("Invalid normalized grant scope list.");
+            scopes.Add(name);
+            previous = name;
+        }
+        return scopes;
     }
 }

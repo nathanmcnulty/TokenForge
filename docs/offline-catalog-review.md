@@ -51,6 +51,20 @@ each supporting capture in the source view. Grant identifiers remain in
 the retained inputs. A capture leaving the supplied window changes
 coverage and does not establish a removal.
 
+Set the plan's top-level `includeGrantOnlyPairs` to `true` to make those
+pairs available in private CLI and MCP scope lookups as well. Both endpoints
+must be in the pinned verified partition, and the pair must have at least one
+reviewed grant observation. The generated audit uses schema v2 and records the
+grant-only count separately from token coverage. Its existing trusted v3
+manifest pins the audit bytes. Without the opt-in, the audit remains schema v1.
+The standalone audit command offers the same option as
+`--include-grant-only-pairs`.
+
+With the evidence summary enabled, a grant-only match reports
+`TenantConsentStatus: observed` and `TokenScopeStatus: noMatchInSuppliedAudit`.
+Grant events describe the recorded change at its observation time. The scope
+fields distinguish unknown values from explicitly empty sets.
+
 ```sh
 python3 -B scripts/Run-TokenForgeCatalogReview.py prepare \
   --catalog-repo "$catalog_repo" --plan "$plan" --plan-sha256 "$plan_sha256" \

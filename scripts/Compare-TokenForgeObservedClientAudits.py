@@ -12,7 +12,8 @@ import re
 from tokenforge_offline_catalog import DISCLAIMER, app_id_is_canonical, canonical, decode, scope_rows
 
 
-FIELDS = import_module('Measure-TokenForgeObservedClientAudit').FIELDS
+audit_tool = import_module('Measure-TokenForgeObservedClientAudit')
+FIELDS = audit_tool.FIELDS
 MAX_AUDIT_BYTES = 64 * 1024 * 1024
 SHA256 = re.compile(r'[0-9a-f]{64}')
 COMMIT = re.compile(r'[0-9a-f]{40}')
@@ -39,9 +40,32 @@ def read_evidence_date(claim):
     return day
 
 
+def validate_grant_observation(row, pair, capture_pins):
+    replay = audit_tool.grant_replay
+    fields = {'ObservedAt', 'Activity', 'ScopesBefore', 'ScopesAfter', 'AddedScopes', 'RemovedScopes'}
+    common = {key: row[key] for key in fields}
+    source_field = 'source' if 'source' in row else 'sources'
+    if row.keys() != fields | {source_field}:
+        raise ValueError('Invalid minimized grant observation')
+    supplied = [row['source']] if source_field == 'source' else row['sources']
+    if (not isinstance(supplied, list) or not supplied or any(
+            not isinstance(source, dict) or source.keys() != {'kind', 'sha256'}
+            or source['kind'] != 'operatorReviewedTenantGrantAudit' or source['sha256'] not in capture_pins
+            for source in supplied) or len({source['sha256'] for source in supplied}) != len(supplied)):
+        raise ValueError('Grant observation capture provenance is missing or invalid')
+    _, normalized = replay.normalize_event(
+        {key: list(value) if isinstance(value, tuple) else value for key, value in common.items()
+         if key not in {'AddedScopes', 'RemovedScopes'}}
+        | {'ClientAppId': pair[0], 'ResourceAppId': pair[1], 'GrantId': None, 'Result': 'success'},
+        2, (*replay.ACTIVITIES, replay.REMOVE))
+    if canonical(common) != canonical({key: normalized[key] for key in fields}):
+        raise ValueError('Grant observation does not match its normalized scope evidence')
+
+
 def audit_index(audit):
+    version = audit['schemaVersion']
     if (audit['format'] != 'TokenForgeObservedClientAudit' or type(audit['schemaVersion']) is not int
-            or audit['schemaVersion'] != 1 or not COMMIT.fullmatch(audit['catalog']['commit'])
+            or version not in (1, 2) or not COMMIT.fullmatch(audit['catalog']['commit'])
             or audit['disclaimer'] != DISCLAIMER or not isinstance(audit['clients'], list)
             or not isinstance(audit['pairs'], list)):
         raise ValueError('Unsupported observed client audit')
@@ -74,6 +98,10 @@ def audit_index(audit):
 
     pairs = {}
     observation_count = 0
+    grant_only_count = 0
+    capture_pins = ({source['sha256'] for source in audit['additionalSources']
+                     if source.get('kind') == 'operatorReviewedTenantGrantAudit'
+                     and SHA256.fullmatch(source.get('sha256', ''))} if version == 2 else set())
     for row in audit['pairs']:
         key = row['AppId'], row['ResourceId']
         if key[0] not in clients or key[1] not in verified or key in pairs:
@@ -83,9 +111,13 @@ def audit_index(audit):
                 or consent['status'] != ('observed' if consent['observations'] else 'unknown')):
             raise ValueError('Invalid tenant consent evidence')
         tokens = row['tokenScopeObservations']
-        if not isinstance(tokens, list) or not tokens or (
+        if not isinstance(tokens, list) or (not tokens and (version == 1 or not consent['observations'])) or (
                 not all(obs['ClientId'] == key[0] and obs['ResourceId'] == key[1] for obs in tokens)):
             raise ValueError('Invalid pair token observations')
+        if version == 2:
+            for event in consent['observations']:
+                validate_grant_observation(event, key, capture_pins)
+        grant_only_count += not tokens
         observation_count += len(tokens)
         if not isinstance(row['publishedPermissionClaims'], list):
             raise ValueError('Invalid published permission claims')
@@ -102,7 +134,9 @@ def audit_index(audit):
 
     totals = audit['coverage']
     if ((len(clients), len(pairs), observation_count) != (totals['clients'], totals['pairs'], totals['observations'])
-            or set(clients) != {app for app, _ in pairs}):
+            or set(clients) != {app for app, _ in pairs}
+            or (version == 2 and (type(totals.get('grantOnlyPairs')) is not int
+                                 or totals['grantOnlyPairs'] != grant_only_count))):
         raise ValueError('Audited cohort does not match coverage totals')
     return clients, pairs
 

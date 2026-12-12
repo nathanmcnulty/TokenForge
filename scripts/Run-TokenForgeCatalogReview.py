@@ -111,7 +111,12 @@ def grant_capture_entries(plan):
 def copy_inputs(stage, plan_path, plan_sha):
     raw = file_bytes(plan_path, MAX_RECEIPT, plan_sha)
     plan = decode(raw)
-    validate_header(plan, 'TokenForgeCatalogReviewPlan', {'catalogCommit', 'asOf', 'staleAfterDays', 'inputs'})
+    keys = {'catalogCommit', 'asOf', 'staleAfterDays', 'inputs'}
+    if isinstance(plan, dict) and 'includeGrantOnlyPairs' in plan:
+        keys.add('includeGrantOnlyPairs')
+        if type(plan['includeGrantOnlyPairs']) is not bool:
+            raise ReviewInputError('includeGrantOnlyPairs must be a boolean')
+    validate_header(plan, 'TokenForgeCatalogReviewPlan', keys)
     plain_date(plan['asOf'])
     if type(plan['staleAfterDays']) is not int or not 1 <= plan['staleAfterDays'] <= 3650:
         raise ReviewInputError('The stale threshold must be from 1 to 3650 days')
@@ -159,7 +164,7 @@ def copy_inputs(stage, plan_path, plan_sha):
     return plan, paths
 
 
-def build_current(catalog, paths, baseline, baseline_pin):
+def build_current(catalog, paths, baseline, baseline_pin, *, include_grant_only_pairs=False):
     apps, table_source = {}, None
     config, config_sources = {}, []
     consent, consent_source = (), None
@@ -190,7 +195,7 @@ def build_current(catalog, paths, baseline, baseline_pin):
     if any(retained.values()):
         config_sources.append({'kind': 'retainedConfigurationBaseline', 'sha256': baseline_pin})
     return audit_tool.build_audit(catalog, apps, table_source, consent, consent_source, config, config_sources, retained,
-                                  consent_captures=consent_captures)
+                                  consent_captures=consent_captures, include_grant_only_pairs=include_grant_only_pairs)
 
 
 def case_manifest(comparison, current, historical):
@@ -274,6 +279,9 @@ def verify_bundle(root, expected):
     if len({row['caseId'] for row in cases}) != len(cases):
         raise ReviewInputError('Duplicate review case identity')
     plan = read('plan.json')
+    include_grant_only = plan.get('includeGrantOnlyPairs', False)
+    if type(include_grant_only) is not bool or current['schemaVersion'] != (2 if include_grant_only else 1):
+        raise ReviewInputError('The review plan and private audit schema disagree')
     for capture in grant_capture_entries(plan):
         if files.get(f'inputs/{capture["file"]}') != capture['sha256']:
             raise ReviewInputError('A retained grant capture differs from the review plan')
@@ -344,7 +352,8 @@ def prepare(args, stage):
         baseline_raw = file_bytes(args.baseline, MAX_FILE, args.baseline_sha256)
         baseline = decode(baseline_raw)
     baseline_pin = digest(baseline_raw)
-    current = build_current(catalog, paths, baseline, baseline_pin)
+    current = build_current(catalog, paths, baseline, baseline_pin,
+                            include_grant_only_pairs=plan.get('includeGrantOnlyPairs', False))
     current_raw = encoded(current)
     comparison = compare_tool.summarize(baseline, current, baseline_pin, digest(current_raw),
                                         plain_date(plan['asOf']), plan['staleAfterDays'])

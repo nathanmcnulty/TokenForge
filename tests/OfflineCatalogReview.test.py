@@ -649,6 +649,14 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(absent['pairs'], [])
         self.assertEqual(absent['review']['candidateCommit'], two[1]['candidateCommit'])
         missing = json.loads(execute(report_tool, *saved_args, '--app-id', FIXTURE['EXCLUDED']))
+        for app_id, resource_id in ((APP, None), (RESOURCE, APP), (RESOURCE, RESOURCE),
+                                    (APP, APP), (APP, FIXTURE['EXCLUDED']), (FIXTURE['EXCLUDED'], RESOURCE)):
+            with self.subTest(app_id=app_id, resource_id=resource_id):
+                selectors = ('--app-id', app_id)
+                if resource_id is not None:
+                    selectors += ('--resource-id', resource_id)
+                self.assertEqual(execute(report_tool, *report_args, *selectors),
+                                 execute(report_tool, *saved_args, *selectors))
         self.assertIsNone(missing['application'])
         self.assertFalse(execute(report_tool, '--saved-report', saved, '--saved-report-sha256', '0' * 64, '--summary', ok=False))
 

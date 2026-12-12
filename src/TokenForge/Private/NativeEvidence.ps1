@@ -89,7 +89,7 @@ function Invoke-TokenForgeNativeJsonProcess {
 
 function Invoke-TokenForgePublishedCatalog {
     param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision,
-        [int]$PageSize, [int]$Offset, [string]$Projection)
+        [int]$PageSize, [int]$Offset, [string]$Projection, [switch]$EvidenceSummary, [switch]$ManifestExpected)
 
     $file = Get-Item -LiteralPath $NativeExecutablePath -ErrorAction SilentlyContinue
     if ($file -isnot [IO.FileInfo]) {
@@ -132,6 +132,16 @@ function Invoke-TokenForgePublishedCatalog {
             if ($application -isnot [Collections.IDictionary] -or
                 $application[$expected] -isnot [array] -or $application.Contains($unexpected)) {
                 throw 'Invalid catalog result projection.'
+            }
+        }
+        if ($EvidenceSummary) {
+            $summary = $result['EvidenceSummary']
+            $trust = if ($ManifestExpected) { 'manifestVerified' } else { 'callerLabelled' }
+            $match = if ($count) { 'matched' } else { 'noMatchInSelectedPartition' }
+            if ($summary -isnot [Collections.IDictionary] -or $summary['SnapshotTrust'] -cne $trust -or
+                $summary['LookupStatus'] -cne $match -or $summary['TokenScopeStatus'] -cne 'scopeEvidenceNotRequested' -or
+                $summary['TenantConsentStatus'] -cne 'scopeEvidenceNotRequested') {
+                throw 'Invalid catalog evidence summary.'
             }
         }
         $result

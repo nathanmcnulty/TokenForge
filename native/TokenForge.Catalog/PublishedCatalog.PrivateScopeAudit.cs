@@ -25,11 +25,18 @@ public sealed partial class PublishedCatalog
     }
 
     public static PublishedScopeEvidenceResult LookupPrivateScopeAudit(string snapshotDirectory, string revision,
-        string trustedManifestPath, string privateAuditPath, Guid appId, Guid resourceId, bool includeNonVerified = false)
+        string trustedManifestPath, string privateAuditPath, Guid appId, Guid resourceId, bool includeNonVerified = false) =>
+        LookupPrivateScopeAudit(snapshotDirectory, revision, trustedManifestPath, privateAuditPath, appId, resourceId,
+            includeNonVerified, false);
+
+    public static PublishedScopeEvidenceResult LookupPrivateScopeAudit(string snapshotDirectory, string revision,
+        string trustedManifestPath, string privateAuditPath, Guid appId, Guid resourceId, bool includeNonVerified,
+        bool evidenceSummary)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(privateAuditPath);
-        return LoadVerified(snapshotDirectory, revision, trustedManifestPath, null, [appId], (appId, resourceId),
+        var result = LoadVerified(snapshotDirectory, revision, trustedManifestPath, null, [appId], (appId, resourceId),
             privateAuditPath).GetScopeEvidence(appId, resourceId, includeNonVerified);
+        return evidenceSummary ? SummarizePinnedScopeEvidence(result) : result;
     }
 
     private PublishedScopeEvidenceResult GetAuditedScopeEvidence(Guid appId, Guid resourceId, bool includeNonVerified)

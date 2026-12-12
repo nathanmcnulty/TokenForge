@@ -2,6 +2,25 @@
 
 The CLI and local MCP server can search published application evidence offline. Discovery runs in parallel and brings new evidence into exact-AppId review. The [operator handoff](HANDOFF.md) links the supported baseline and remaining acceptance work.
 
+## Current scope and acceptance
+
+| Area | Supported path | Acceptance evidence |
+| --- | --- | --- |
+| Catalog distribution | Linux x64 offline CLI and local MCP, with PowerShell, Python and .NET bindings for published lookups | [Installed package receipts](linux-installed-catalog-qualification.md) pin what was built and tested. |
+| Evidence trust | Independent snapshot manifests, opt-in exact-lookup summaries and private audits | The [offline walkthrough](a2-catalog-mcp.md) covers check, lookup, a missing match and mismatch recovery. |
+| Analyst review | Pinned audit comparisons and a queue of gaps, conflicts and stale observations | [Audit and comparison](discovery-coverage.md), [#322](https://github.com/nathanmcnulty/TokenForge/pull/322). |
+| Retention | Private checksummed bundles and indexed restore receipts | [#323](https://github.com/nathanmcnulty/TokenForge/pull/323). The baseline NFS restore verified 44 files and reproduced the audit. |
+| Live evidence | Separately scoped validation | The ShareMyLabs pilot confirmed 18 historical audience claims and identified two conflicts. Three registrations were unavailable. The seven-day consent query returned zero matching events. |
+| Hosted compute | Local Linux verification. Hosted Actions require separate authorization. | Workflow declarations and earlier hosted receipts are historical or conditional. |
+
+Qualify one exact installed Linux x64 artifact set across the five supported
+interfaces. The gate covers manifest refusal, pagination, private-audit evidence
+and operator recovery. Publication and other platforms have their own gates.
+
+Review new retained evidence monthly when available. After three reviews,
+compare resolved fields, conflicts, evidence age and time spent before
+deciding whether a recurring live refresh is justified.
+
 ## Shipped on main
 
 | Milestone | Capability and evidence | Merged PR |
@@ -52,9 +71,9 @@ PowerShell and Python use a separately supplied native executable and reload the
 
 Tenant-derived reports and analyst backlog artifacts stay in private intake. Preserve the distinction between ownership, observed tenancy, and configured audience. Require a separate publication decision for public registries and a matching-host receipt for any additional platform.
 
-## Scheduled directory-audit coverage
+## Historical scheduled directory-audit coverage
 
-The opt-in is enabled. The nine completed scheduled runs from [December 2](https://github.com/nathanmcnulty/TokenForge/actions/runs/46928484272) through [December 10](https://github.com/nathanmcnulty/TokenForge/actions/runs/48596200756) reached terminal pages across all five sources against catalog pin `d897aae`. Their requested 48-hour windows covered November 30 16:46:23 UTC through December 10 16:43:15 UTC without gaps. Adjacent windows overlapped by at least 23 hours, 56 minutes, and 35 seconds. Directory provisioning returned rows in the December 2–4 runs and none in the December 5–10 runs. Provider retention remains unknown. Use the [scheduled rollout procedure](signin-review-provisioning-plan.md#scheduled-rollout) to check for gaps in future receipts.
+The nine completed scheduled runs from [December 2](https://github.com/nathanmcnulty/TokenForge/actions/runs/46928484272) through [December 10](https://github.com/nathanmcnulty/TokenForge/actions/runs/48596200756) reached terminal pages across all five sources against catalog pin `d897aae`. Their requested 48-hour windows covered November 30 16:46:23 UTC through December 10 16:43:15 UTC without gaps. Adjacent windows overlapped by at least 23 hours, 56 minutes, and 35 seconds. Directory provisioning returned rows in the December 2–4 runs and none in the December 5–10 runs. Provider retention remains unknown. Use the [scheduled rollout procedure](signin-review-provisioning-plan.md#scheduled-rollout) to check for gaps in future receipts.
 
 ## Open work
 

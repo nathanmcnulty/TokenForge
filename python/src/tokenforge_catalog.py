@@ -177,11 +177,14 @@ class PublishedCatalog:
         page = None if page_size is None and offset is None else (page_size or 25, offset or 0)
         return self._query("search", options, include_non_verified, page, projection)
 
-    def get_application(self, app_id, *, include_non_verified=False):
+    def get_application(self, app_id, *, include_non_verified=False, evidence_summary=False):
         """Return the CLI's v1 result for an exact application ID."""
-        return self._query("get", ["--id", app_id], include_non_verified)
+        options = ["--id", app_id]
+        if evidence_summary:
+            options.append("--evidence-summary")
+        return self._query("get", options, include_non_verified, evidence_summary=evidence_summary)
 
-    def _query(self, operation, options, include_non_verified, page=None, projection="full"):
+    def _query(self, operation, options, include_non_verified, page=None, projection="full", evidence_summary=False):
         command = [
             self._executable, "catalog", operation, "--snapshot", self._snapshot,
             "--revision", self._revision, *options,
@@ -231,4 +234,10 @@ class PublishedCatalog:
         )
         if any(not isinstance(row.get(expected), list) or unexpected in row for row in applications):
             raise CatalogResultError("Invalid catalog result projection")
+        if evidence_summary:
+            trust = "manifestVerified" if self._trusted_manifest is not None else "callerLabelled"
+            if result.get("EvidenceSummary") != {
+                    "SnapshotTrust": trust, "LookupStatus": "matched" if count else "noMatchInSelectedPartition",
+                    "TokenScopeStatus": "scopeEvidenceNotRequested", "TenantConsentStatus": "scopeEvidenceNotRequested"}:
+                raise CatalogResultError("Invalid catalog evidence summary")
         return result

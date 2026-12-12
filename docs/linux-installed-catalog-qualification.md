@@ -1,5 +1,38 @@
 # Linux x64 installed catalog qualification
 
+## 2026-12-12 offline release candidate at `639bf42280627ef9a48a01d8dc40f6a790d2edd1`
+
+Local Linux x64 qualification used the pinned .NET SDK 10.0.401 and runtime
+10.0.12, TokenForge 0.48.0, PowerShell 7.6.6 and Python 3.13.5. The build
+and installed checks ran offline in a network namespace. The local build
+used the retained locked NuGet feed and Python wheel toolchain.
+
+| Retained file | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0.zip` | `adc804db2c811f9d812f4fec39ee853a81edde8adb96869bdcffe0c95fc5b5e2` |
+| `TokenForge-0.48.0.zip.sha256` | `532b6fbf56d7dd21ee125ff421e0e799b4c8fd2f77e70b4402ed443cf931eb21` |
+| `TokenForge-linux-x64.tar.gz` | `db343e07ac7b193765f4dbc80b8921d7760a05cdcb0556c791b84fb8284946ec` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `2242405ba6fc87b50e82e43408f76dc1f235fb0856fa7bb0384f836528c358eb` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `ad80fc918ee27024716750ed4943499018df546dd9bc303ddcc5ecfcba0bfdc2` |
+
+- `installed.log` records caller-labelled and manifest-verified queries and
+  tamper refusal across the native CLI, stdio MCP, extracted PowerShell ZIP,
+  installed Python wheel and local-feed NuGet consumer.
+- `operator.log` records the packaged fictional walkthrough from an empty
+  directory, revision mismatch recovery, exact evidence-summary parity
+  across all five installed interfaces, and public/private scope evidence
+  and pagination through the extracted CLI and MCP. The private-audit check
+  used a synthetic consent record with separate permission and token evidence.
+- The pinned catalog comparison reproduced the 2,067 verified ID, 256 client,
+  276 pair and 478 observation denominators. The approved lab data yielded
+  20 dated readbacks and two value conflicts. The comparison and review queue
+  reproduced byte for byte. The retained lab data and queue are indexed in
+  private TokenForge memory.
+
+The artifact and log directory is `2026-12-12-offline-finish.639bf42.yvPDa6`. The candidate
+uses the exact source above. This receipt records its results. Release
+publication and live authentication qualification have separate gates.
+
 ## 2026-12-11 qualification at `c8f9d59de7b023f2415dae6154ce2ba12973ab23`
 
 The installed harness ran as `python3 -I tests/InstalledCatalog.test.py` with

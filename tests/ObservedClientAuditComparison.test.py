@@ -47,7 +47,7 @@ def claim(value, day, url):
 
 
 class AuditComparisonTests(unittest.TestCase):
-    def run_compare(self, baseline, current, *, bad_hash=False, succeeds=True):
+    def run_compare(self, baseline, current, *options, bad_hash=False, succeeds=True):
         with tempfile.TemporaryDirectory() as directory:
             args = []
             for side, audit in [('baseline', baseline), ('current', current)]:
@@ -56,7 +56,7 @@ class AuditComparisonTests(unittest.TestCase):
                 path.write_bytes(raw)
                 digest = '0' * 64 if bad_hash else hashlib.sha256(raw).hexdigest()
                 args.extend((f'--{side}', path, f'--{side}-sha256', digest))
-            result = subprocess.run([sys.executable, '-B', SCRIPT, *args],
+            result = subprocess.run([sys.executable, '-B', SCRIPT, *args, *options],
                                     capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0 if succeeds else 1, result.stderr.decode())
         if succeeds:
@@ -132,6 +132,23 @@ class AuditComparisonTests(unittest.TestCase):
         after = deepcopy(before)
         after['pairs'][0]['tokenScopeObservations'][0]['ClientId'] = OTHER
         self.run_compare(before, after, succeeds=False)
+
+    def test_republication_keeps_historical_observation_stale(self):
+        before = report(APP)
+        observed = claim('AzureADMultipleOrgs', '2020-01-01', 'https://old.example/app')
+        observed['source']['evidenceDateKind'] = 'observation'
+        config(before, 'SignInAudience', observed)
+        after = deepcopy(before)
+        publication = claim('AzureADMultipleOrgs', '2026-12-02', 'https://new.example/app')
+        publication['source']['evidenceDateKind'] = 'publication'
+        config(after, 'SignInAudience', observed, publication)
+        result = self.run_compare(before, after, '--as-of', '2026-12-12')
+        delta, = result['configurationChanges']['SignInAudience']
+        self.assertEqual(delta['currentLatestPublicationDate'], '2026-12-02')
+        self.assertEqual(delta['currentLatestObservationDate'], '2020-01-01')
+        self.assertFalse(delta['observationDateAdvanced'])
+        first = result['reviewQueue']['items'][0]
+        self.assertEqual((first['field'], first['reason']), ('SignInAudience', 'staleObservation'))
         after = deepcopy(before)
         after['clients'][0]['after']['Name']['status'] = 'observed'
         self.run_compare(before, after, succeeds=False)

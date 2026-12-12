@@ -20,6 +20,8 @@ Published permissions and observed token scopes are evidence, not a guarantee of
 
 ## Get started
 
+For the supported offline release candidate, use the [packaged Linux x64 walkthrough](docs/a2-catalog-mcp.md). The [scope matrix](docs/roadmap.md#current-scope-and-acceptance) records the current acceptance gates.
+
 For native search and exact lookup of a saved public catalog, use the [CLI guide](docs/a1-catalog-search.md) or connect a [local stdio MCP client](docs/a2-catalog-mcp.md). The walkthroughs run offline with a local catalog snapshot. For a first offline practice run, use the [fictional snapshot](docs/a1-catalog-search.md#try-the-bundled-fictional-snapshot) after [verifying and installing the Linux x64 package](docs/goal6-operator-runbook.md#verify-and-install-the-complete-package).
 The [Python catalog bindings](python/README.md) query the same saved catalog from an offline wheel install.
 

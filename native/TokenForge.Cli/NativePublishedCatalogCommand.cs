@@ -21,7 +21,7 @@ internal static class NativePublishedCatalogCommand
         Guid? id = null, resource = null, authorizedClient = null;
         CatalogTenancyEvidence? tenancy = null;
         bool includeNonVerified = false;
-        bool structuredCatalogResults = false, batchCatalogLookups = false;
+        bool structuredCatalogResults = false, batchCatalogLookups = false, evidenceSummary = false;
         string projection = "full";
         int? pageSize = null, offset = null;
         var ids = new List<Guid>();
@@ -40,8 +40,8 @@ internal static class NativePublishedCatalogCommand
             string option = args[i];
             if (check && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--public-scope-export" or "--private-scope-audit" or "--json"))
                 throw new NativeCatalogArgumentException("Catalog check accepts --snapshot, --revision, and optional --trusted-manifest, --public-scope-export, --private-scope-audit, and --json.");
-            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--private-scope-audit" or "--structured-catalog-results" or "--batch-catalog-lookups"))
-                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, --private-scope-audit, --structured-catalog-results, and --batch-catalog-lookups.");
+            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--private-scope-audit" or "--structured-catalog-results" or "--batch-catalog-lookups" or "--evidence-summary"))
+                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, --private-scope-audit, --structured-catalog-results, --batch-catalog-lookups, and --evidence-summary.");
             if (!seen.Add(option) && option != "--scope" && !(batch && option == "--id"))
                 throw new NativeCatalogArgumentException(batch
                     ? "An option may only be specified once, except --id."
@@ -61,6 +61,7 @@ internal static class NativePublishedCatalogCommand
                 case "--public-scope-export" when detail || check || mcp: publicScopeExport = ReadValue(ref i); break;
                 case "--private-scope-audit" when detail || check || mcp: privateScopeAudit = ReadValue(ref i); break;
                 case "--structured-catalog-results" when mcp: structuredCatalogResults = true; break;
+                case "--evidence-summary" when detail || mcp: evidenceSummary = true; break;
                 case "--batch-catalog-lookups" when mcp: batchCatalogLookups = true; break;
                 case "--authorized-client-id" when mcp:
                     if (!Guid.TryParseExact(ReadValue(ref i), "D", out var client) || client == Guid.Empty)
@@ -115,26 +116,33 @@ internal static class NativePublishedCatalogCommand
 
         if (check || mcp)
             return RunStartup(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport, privateScopeAudit,
-                structuredCatalogResults, batchCatalogLookups, check);
+                structuredCatalogResults, batchCatalogLookups, check, evidenceSummary);
 
         if (offset.HasValue)
             pageSize ??= DefaultPageSize;
         PublishedCatalog? catalog = null;
         IReadOnlyDictionary<Guid, PublishedCatalogResult>? lookups = null;
         PublishedScopeEvidenceResult? scopeEvidence = null;
+        PublishedCatalogResult? exactEvidence = null;
         try
         {
             if (privateScopeAudit != null)
             {
                 CheckRevision(revision);
                 scopeEvidence = PublishedCatalog.LookupPrivateScopeAudit(snapshot, revision, trustedManifest!,
-                    privateScopeAudit, id!.Value, resource!.Value, includeNonVerified);
+                    privateScopeAudit, id!.Value, resource!.Value, includeNonVerified, evidenceSummary);
             }
             else if (publicScopeExport != null)
             {
                 CheckRevision(revision);
                 scopeEvidence = PublishedCatalog.LookupScopeEvidence(snapshot, revision, trustedManifest!,
-                    publicScopeExport, id!.Value, resource!.Value, includeNonVerified);
+                    publicScopeExport, id!.Value, resource!.Value, includeNonVerified, evidenceSummary);
+            }
+            else if (detail && evidenceSummary)
+            {
+                CheckRevision(revision);
+                var selected = PublishedCatalog.LoadSelection(snapshot, revision, [id!.Value], trustedManifest);
+                exactEvidence = selected.GetApplicationWithEvidence(id.Value, includeNonVerified);
             }
             else if (detail || batch)
             {
@@ -190,7 +198,7 @@ internal static class NativePublishedCatalogCommand
 
         object result = scopeEvidence != null
             ? scopeEvidence
-            : detail ? lookups![id!.Value]
+            : detail ? exactEvidence ?? lookups![id!.Value]
             : Search(catalog!, new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified),
                 projection, pageSize, offset.GetValueOrDefault());
         Console.WriteLine(JsonSerializer.Serialize(result));
@@ -224,7 +232,8 @@ internal static class NativePublishedCatalogCommand
     }
 
     private static int RunStartup(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient,
-        string? publicScopeExport, string? privateScopeAudit, bool structuredCatalogResults, bool batchCatalogLookups, bool check)
+        string? publicScopeExport, string? privateScopeAudit, bool structuredCatalogResults, bool batchCatalogLookups, bool check,
+        bool evidenceSummary)
     {
         PublishedCatalog catalog;
         try
@@ -245,14 +254,14 @@ internal static class NativePublishedCatalogCommand
         }
 
         if (!check)
-            return NativeCatalogMcpServer.Run(catalog, authorizedClient, structuredCatalogResults, batchCatalogLookups);
+            return NativeCatalogMcpServer.Run(catalog, authorizedClient, structuredCatalogResults, batchCatalogLookups, evidenceSummary);
 
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             SchemaVersion = 1,
             Succeeded = true,
             CatalogRevision = catalog.Revision,
-            ManifestValidated = trustedManifest != null,
+            catalog.ManifestValidated,
             catalog.VerifiedApplicationCount,
             catalog.NonVerifiedApplicationCount,
             ScopeEvidenceLoaded = catalog.HasScopeEvidence

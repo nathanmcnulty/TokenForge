@@ -56,10 +56,11 @@ internal static class NativeCliHelp
 
     private const string Get = """
         tokenforge catalog get --snapshot DIRECTORY --revision REVISION --id GUID
-          [--trusted-manifest PATH] [--include-non-verified] [--json]
+          [--trusted-manifest PATH] [--include-non-verified] [--evidence-summary] [--json]
 
         Returns JSON. Looks up the exact application ID in verified entries by default.
         Use --include-non-verified to include the other partition.
+        Use --evidence-summary to show snapshot trust and evidence availability.
         For scope evidence, also pass --resource GUID and --public-scope-export PATH
         with a version 2 --trusted-manifest.
         """;
@@ -76,7 +77,7 @@ internal static class NativeCliHelp
     private const string Mcp = """
         tokenforge catalog mcp --snapshot DIRECTORY --revision REVISION
           [--trusted-manifest PATH] [--authorized-client-id GUID] [--structured-catalog-results]
-          [--batch-catalog-lookups]
+          [--batch-catalog-lookups] [--evidence-summary]
 
         Serves the snapshot offline over MCP stdio. An authorized client ID enables
         the configured-client handoff planning tool. Supply --public-scope-export PATH
@@ -84,6 +85,7 @@ internal static class NativeCliHelp
         Use --structured-catalog-results with clients that consume structuredContent
         to omit the duplicate JSON text from catalog search and lookup results.
         Use --batch-catalog-lookups to expose get_applications for 1–25 known AppIds.
+        Use --evidence-summary to label trust and evidence availability in exact lookups.
         """;
 
     private const string Check = """

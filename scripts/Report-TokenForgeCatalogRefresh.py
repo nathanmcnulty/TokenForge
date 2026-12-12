@@ -459,33 +459,54 @@ def report(args):
 def queue_pairs(args):
     path, pin = args.pair_queue
     packet = decode(rounds.file_bytes(Path(path), rounds.MAX_FILE, pin))
-    rounds.validate_header(packet, 'TokenForgeCatalogScopeGaps', {
-        'baseline', 'current', 'scopeSupportChanges', 'queueSelection', 'reviewQueue', 'meaning',
-    })
+    common = {'baseline', 'current', 'reviewQueue', 'meaning'}
+    freshness = isinstance(packet, dict) and packet.get('format') == 'TokenForgeCatalogTokenFreshness'
+    if freshness:
+        rounds.validate_header(packet, 'TokenForgeCatalogTokenFreshness', common | {
+            'asOf', 'staleAfterDays', 'statusChanges', 'matchingReviewItems', 'reviewLimit',
+        })
+        matching, limit = packet['matchingReviewItems'], packet['reviewLimit']
+        stale_days = packet['staleAfterDays']
+        if type(stale_days) is not int or not 1 <= stale_days <= 3650:
+            raise rounds.ReviewInputError('The saved freshness queue has an invalid stale threshold')
+        source = 'tokenObservation'
+    else:
+        rounds.validate_header(packet, 'TokenForgeCatalogScopeGaps', common | {'scopeSupportChanges', 'queueSelection'})
+        selection = packet['queueSelection']
+        total, matching, limit = (selection[key] for key in ('totalPairs', 'matchingPairs', 'limit'))
+        source = selection['source']
+        if type(total) is not int or type(matching) is not int or total < matching or source not in (None, *KINDS):
+            raise rounds.ReviewInputError('The saved scope-gap queue has inconsistent pair totals or selection')
     if (packet['baseline']['bundleSha256'] != args.baseline_sha256
             or packet['current']['bundleSha256'] != args.review_bundle_sha256):
-        raise rounds.ReviewInputError('The saved scope-gap queue belongs to different review rounds')
-    selection = packet['queueSelection']
-    total, matching, limit = (selection[key] for key in ('totalPairs', 'matchingPairs', 'limit'))
+        raise rounds.ReviewInputError('The saved queue belongs to different review rounds')
     rows = packet['reviewQueue']
-    if (not isinstance(rows, list) or type(total) is not int or type(matching) is not int
-            or not 0 <= matching <= total or (limit is not None and (type(limit) is not int or limit < 1))
-            or len(rows) != (matching if limit is None else min(limit, matching))
-            or selection['source'] not in (None, *KINDS)):
-        raise rounds.ReviewInputError('The saved scope-gap queue has inconsistent counts or selection')
-    pairs = []
-    for row in rows[args.queue_offset:args.queue_offset + args.queue_limit]:
+    if (not isinstance(rows, list) or type(matching) is not int or matching < 0
+            or (limit is not None and (type(limit) is not int or limit < 1))
+            or len(rows) != (matching if limit is None else min(limit, matching))):
+        raise rounds.ReviewInputError('The saved queue has inconsistent counts or selection')
+    ranked = {}
+    for row in rows:
         pair = row['appId'], row['resourceId']
         if not all(map(app_id_is_canonical, pair)):
-            raise rounds.ReviewInputError('The saved scope-gap queue contains an invalid app or resource ID')
-        pairs.append(pair)
+            raise rounds.ReviewInputError('The saved queue contains an invalid app or resource ID')
+        ranked[pair] = None
+    if not freshness and len(ranked) != len(rows):
+        raise rounds.ReviewInputError('The saved scope-gap queue contains a duplicate pair')
+    pairs = list(ranked)[args.queue_offset:args.queue_offset + args.queue_limit]
     next_offset = args.queue_offset + len(pairs)
-    return pairs, {
+    metadata = {
         'sha256': pin, 'baselineBundleSha256': args.baseline_sha256, 'currentBundleSha256': args.review_bundle_sha256,
-        'source': selection['source'], 'matchingPairs': matching, 'materializedPairs': len(rows),
+        'source': source, 'matchingPairs': matching, 'materializedPairs': len(ranked),
         'offset': args.queue_offset, 'limit': args.queue_limit,
-        'nextOffset': next_offset if next_offset < len(rows) else None,
+        'nextOffset': next_offset if next_offset < len(ranked) else None,
     }
+    if freshness:
+        metadata.update(sourceFormat=packet['format'], asOf=rounds.plain_date(packet['asOf']).isoformat(),
+                        staleAfterDays=stale_days, matchingScopeRows=matching,
+                        materializedScopeRows=len(rows),
+                        matchingPairs=len(ranked) if len(rows) == matching else None)
+    return pairs, metadata
 
 
 def pair_timeline(args):
@@ -733,7 +754,7 @@ def main():
     parser.add_argument('--pair', action='append', nargs=2, metavar=('APP_ID', 'RESOURCE_ID'), type=canonical_id,
                         help=f'Repeat for up to {MAX_TIMELINE_PAIRS} pairs in a timeline or scope evidence report')
     parser.add_argument('--pair-queue', nargs=2, metavar=('PATH', 'SHA256'),
-                        help='Read exact pair selectors from a saved, pinned scope-gap queue')
+                        help='Read exact pair selectors from a saved, pinned scope-gap or token freshness queue')
     parser.add_argument('--queue-offset', type=int, help='Skip this many pairs from the saved queue (default 0)')
     parser.add_argument('--queue-limit', type=int,
                         help=f'Read up to this many pairs from the saved queue (default {MAX_TIMELINE_PAIRS})')

@@ -315,6 +315,22 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(grant_only_comparison['events'], grant_only['events'])
         self.assertEqual(grant_only_comparison['declarations'], [])
         self.assertEqual(grant_only_comparison['scopes'], [])
+        unknown = FIXTURE['EXCLUDED']
+        empty_comparison = json.loads(subprocess.check_output(
+            [*args, '--scope-evidence', '--app-id', unknown, '--resource-id', RESOURCE], timeout=20))
+        batch_args = [*args, '--scope-evidence', '--pair', RESOURCE, RESOURCE,
+                      '--pair', APP.upper(), RESOURCE, '--pair', unknown, RESOURCE, '--pair', APP, RESOURCE]
+        batch = json.loads(subprocess.check_output(batch_args, timeout=20))
+        self.assertEqual(batch['format'], 'TokenForgeCatalogPairReportBatch')
+        self.assertEqual(batch['results'], [grant_only_comparison, compared, empty_comparison, compared])
+        self.assertFalse(empty_comparison['current']['clientVerified'])
+        self.assertEqual(empty_comparison['events'], [])
+        for invalid in (['--scope-evidence', *(['--pair', APP, RESOURCE] * 51)],
+                        ['--pair', APP, RESOURCE], ['--timeline', '--pair', APP, 'bad-id'],
+                        ['--timeline', '--pair', APP, RESOURCE, '--app-id', APP]):
+            error = subprocess.run([*args, *invalid], capture_output=True, timeout=20)
+            self.assertEqual(error.returncode, 2)
+            self.assertFalse(error.stdout)
 
         self.write(plan_path.name, dict(plan, includeGrantOnlyPairs=True))
         v2_bundle, _ = self.prepare('grant-only-lookup', plan_path, first)
@@ -376,6 +392,9 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         raw_chain = subprocess.check_output([*chain, *via], timeout=20)
         self.assertEqual(raw_chain, subprocess.check_output([*chain, *via], timeout=20))
         extended = json.loads(raw_chain)
+        chain_batch = json.loads(subprocess.check_output(
+            [*chain[:-4], *via, '--pair', RESOURCE, RESOURCE], timeout=20))
+        self.assertEqual(chain_batch['results'], [extended])
         self.assertEqual([row['bundleSha256'] for row in extended['intermediateRounds']],
                          [receipt['bundleSha256'], reviewed[1]['bundleSha256']])
         retained, = extended['events']

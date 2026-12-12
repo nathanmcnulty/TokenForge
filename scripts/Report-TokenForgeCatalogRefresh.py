@@ -16,6 +16,7 @@ from tokenforge_refresh_sources import SourceCoverage, compare_sources
 rounds = import_module('Run-TokenForgeCatalogReview')
 staging = import_module('Stage-TokenForgeCatalogAudienceReview')
 KINDS = ('tokenObservation', 'publishedPermissionClaim', 'directoryGrantEvent')
+MAX_TIMELINE_PAIRS = 50
 
 
 @dataclass
@@ -362,19 +363,20 @@ def report(args):
 
 
 def pair_timeline(args):
-    pair = args.app_id, args.resource_id
-    events = {}
-    windows = {}
+    requested = [tuple(pair) for pair in args.pair] if args.pair else [(args.app_id, args.resource_id)]
+    events = {pair: {} for pair in requested}
+    windows = {pair: {} for pair in events}
     catalog_pins = {}
     audit_verifier = rounds.AuditVerifier()
-    declarations = {}
+    declarations = {pair: {} for pair in events}
     pair_grants = {}
 
-    def add(kind, row, round_name, sources):
+    def add(pair, kind, row, round_name, sources):
         observed_at = utc_timestamp(row['ObservedAt']) + 'Z'
         evidence = {key: value for key, value in row.items() if key != 'ObservedAt'}
         identity = observed_at, kind, canonical(evidence)
-        event = events.setdefault(identity, {'kind': kind, 'observedAt': observed_at, 'evidence': evidence, 'rounds': {}})
+        event = events[pair].setdefault(identity, {'kind': kind, 'observedAt': observed_at,
+                                                  'evidence': evidence, 'rounds': {}})
         event['rounds'][round_name] = sources
 
     intermediate = [(f'intermediate-{index}', Path(path), pin)
@@ -397,25 +399,32 @@ def pair_timeline(args):
         previous, previous_pin = receipt, pin
         verified = set(audit['catalog']['verifiedIds'])
         captures = grant_captures(path, plan, receipt['files'])
-        windows[name] = {'bundleSha256': pin, 'catalogCommit': receipt['catalogCommit'], 'asOf': plan['asOf'],
-                         'clientVerified': pair[0] in verified, 'resourceVerified': pair[1] in verified,
-                         'grantCaptureCount': len(captures)}
-        if not all(app in verified for app in pair):
-            continue
-        if args.scope_evidence:
+        for pair, by_round in windows.items():
+            by_round[name] = {'bundleSha256': pin, 'catalogCommit': receipt['catalogCommit'], 'asOf': plan['asOf'],
+                              'clientVerified': pair[0] in verified, 'resourceVerified': pair[1] in verified,
+                              'grantCaptureCount': len(captures)}
+        active = {pair for pair in events if pair[0] in verified and pair[1] in verified}
+        if args.scope_evidence and active:
             if catalog.commit not in pair_grants:
-                entry = catalog.partition(True)['Applications'][pair[0]]
-                attrs = entry.get('Records', {}).get('Discovery///', {}).get('Attributes', {})
-                pair_grants[catalog.commit] = [(grant, location, label) for grant, location, label in published_grants(attrs)
-                                              if grant['ResourceId'] == pair[1]]
-            for grant, location, label in pair_grants[catalog.commit]:
-                scopes = grant['Scopes']
-                row = {'location': location, 'evidence': label, 'scopes': None if scopes is None else sorted(set(scopes))}
-                declaration = declarations.setdefault(canonical(row), {**row, 'rounds': {}})
-                declaration['rounds'][name] = receipt['files']['snapshot/applications.json']
+                clients = catalog.partition(True)['Applications']
+                by_pair = {pair: [] for pair in events if pair[0] in clients}
+                for app in sorted({app for app, _ in events} & clients.keys()):
+                    attrs = clients[app].get('Records', {}).get('Discovery///', {}).get('Attributes', {})
+                    for grant, location, label in published_grants(attrs):
+                        pair = app, grant['ResourceId']
+                        if pair in by_pair:
+                            scopes = grant['Scopes']
+                            by_pair[pair].append({'location': location, 'evidence': label,
+                                                  'scopes': None if scopes is None else sorted(set(scopes))})
+                pair_grants[catalog.commit] = by_pair
+            for pair in active:
+                for row in pair_grants[catalog.commit][pair]:
+                    declaration = declarations[pair].setdefault(canonical(row), {**row, 'rounds': {}})
+                    declaration['rounds'][name] = receipt['files']['snapshot/applications.json']
         source_hashes = {entry['path']: entry['sha256'] for entry in audit['scopeSources']}
         for row in audit['pairs']:
-            if (row['AppId'], row['ResourceId']) != pair:
+            pair = row['AppId'], row['ResourceId']
+            if pair not in active:
                 continue
             for token in row['tokenScopeObservations']:
                 location = token.get('SourcePath')
@@ -423,22 +432,35 @@ def pair_timeline(args):
                     raise rounds.ReviewInputError('A token observation is missing its pinned scope export')
                 observation = {'ObservedAt': token['ObservedAt'], 'Scopes': sorted(token['Scopes']),
                                'SignatureValidated': token['SignatureValidated']}
-                add('tokenObservation', observation, name, [{'path': location, 'sha256': source_hashes[location]}])
+                add(pair, 'tokenObservation', observation, name, [{'path': location, 'sha256': source_hashes[location]}])
         # Filter before combining to avoid accumulating observations for other pairs.
-        pair_captures = [([row for row in rows if (row['ClientAppId'], row['ResourceAppId']) == pair], source)
+        pair_captures = [([row for row in rows if (row['ClientAppId'], row['ResourceAppId']) in active], source)
                          for rows, source in captures]
-        for _, event, sources in rounds.audit_tool.grant_evidence(pair_captures):
-            add('directoryGrantEvent', event, name, sources)
-    result = {'format': 'TokenForgeCatalogPairTimeline', 'schemaVersion': 1, 'appId': pair[0], 'resourceId': pair[1],
-              'baseline': windows['baseline'], 'current': windows['current'],
-              'events': [events[key] for key in sorted(events)],
-              'meaning': 'Dated observations from the supplied rounds only. A missing or expired observation does not '
-                         'establish removal. Token observations do not establish consent or current access.'}
-    if intermediate:
-        result['intermediateRounds'] = [{'roundId': name, **windows[name]} for name, _, _ in intermediate]
-    if args.scope_evidence:
-        result.update(pair_scope_evidence(result['events'], [declarations[key] for key in sorted(declarations)]))
-    return result
+        for pair, event, sources in rounds.audit_tool.grant_evidence(pair_captures):
+            add(pair, 'directoryGrantEvent', event, name, sources)
+
+    def result_for(pair):
+        by_round = windows[pair]
+        pair_events = events[pair]
+        result = {
+            'format': 'TokenForgeCatalogPairTimeline', 'schemaVersion': 1, 'appId': pair[0], 'resourceId': pair[1],
+            'baseline': by_round['baseline'], 'current': by_round['current'],
+            'events': [pair_events[key] for key in sorted(pair_events)],
+            'meaning': 'Dated observations from the supplied rounds only. A missing or expired observation does not '
+                       'establish removal. Token observations do not establish consent or current access.',
+        }
+        if intermediate:
+            result['intermediateRounds'] = [{'roundId': name, **by_round[name]} for name, _, _ in intermediate]
+        if args.scope_evidence:
+            declared = declarations[pair]
+            result.update(pair_scope_evidence(result['events'], [declared[key] for key in sorted(declared)]))
+        return result
+
+    results = {pair: result_for(pair) for pair in events}
+    if args.pair:
+        return {'format': 'TokenForgeCatalogPairReportBatch', 'schemaVersion': 1,
+                'results': [results[pair] for pair in requested]}
+    return results[requested[0]]
 
 
 def pair_scope_evidence(events, declarations):
@@ -571,6 +593,8 @@ def main():
     pair_views.add_argument('--timeline', action='store_true', help='Show dated token and grant observations for one exact pair')
     pair_views.add_argument('--scope-evidence', action='store_true',
                             help='Compare declared, token-observed and grant-audit scopes for one exact pair')
+    parser.add_argument('--pair', action='append', nargs=2, metavar=('APP_ID', 'RESOURCE_ID'), type=canonical_id,
+                        help=f'Repeat for up to {MAX_TIMELINE_PAIRS} pairs in a timeline or scope evidence report')
     parser.add_argument('--via-round', action='append', nargs=2, default=[], metavar=('PATH', 'SHA256'),
                         help='Include an intermediate pinned timeline round in chronological order, repeatable')
     parser.add_argument('--resource-id', type=canonical_id, help='Restrict pair evidence to this exact resource')
@@ -590,8 +614,13 @@ def main():
     if args.scope_gap_limit is not None and args.scope_gap_limit < 0:
         parser.error('--scope-gap-limit must be zero or positive')
     pair_view = args.timeline or args.scope_evidence
-    if pair_view and (not args.resource_id or not args.app_id or args.saved_report or args.candidate or args.previous_candidate):
-        parser.error('Use --timeline or --scope-evidence with pinned rounds and an exact --app-id and --resource-id')
+    if args.pair and (not pair_view or args.app_id or args.resource_id or len(args.pair) > MAX_TIMELINE_PAIRS):
+        parser.error(f'Use up to {MAX_TIMELINE_PAIRS} --pair arguments with --timeline or --scope-evidence '
+                     'without exact app and resource options')
+    if pair_view and (not (args.pair or args.resource_id and args.app_id)
+                      or args.saved_report or args.candidate or args.previous_candidate or args.summary
+                      or args.sources or args.scope_gaps):
+        parser.error('Use --timeline or --scope-evidence with pinned rounds and exact pair selectors')
     if args.via_round and not pair_view:
         parser.error('Use --via-round with --timeline or --scope-evidence')
     if not args.saved_report and not (args.baseline and args.review_bundle):

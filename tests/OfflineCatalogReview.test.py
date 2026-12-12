@@ -796,6 +796,61 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(partial['queue']['materializedPairs'], 1)
         self.assertEqual(partial['queue']['matchingScopeRows'], 3)
 
+    def test_token_only_freshness_filters_current_exact_scope_support(self):
+        first, first_receipt = self.prepare('before-token-only', self.plan())
+        fixture = FIXTURE['FIXTURE']
+        observation = fixture['observation']
+        self.write(fixture['FIRST'], fixture['chunk'](
+            observation(Scopes=['Declared.Read', 'declared.Read', 'Grant.Before', 'Grant.After']),
+            observation(ObservedAt='2026-12-11T00:00:00Z', Scopes=['Recent.Read', 'Future.Read']),
+        ))
+        self.write(fixture['SECOND'], fixture['chunk'](
+            observation(ObservedAt='2026-12-13T00:00:00Z', Scopes=['Future.Read', 'Future.Only']),
+        ))
+        grant = {'Activity': 'Add delegated permission grant', 'ObservedAt': '2026-12-10T00:00:00Z',
+                 'Result': 'success', 'ClientAppId': APP, 'ResourceAppId': RESOURCE,
+                 'GrantId': 'synthetic-grant', 'ScopesBefore': ['Grant.Before'], 'ScopesAfter': ['Grant.After']}
+        self.write('token-only-grants.json', {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 2,
+                                             'Events': [grant, dict(grant, ResourceAppId=APP,
+                                                                    ScopesAfter=['declared.Read'])]})
+        self.commit()
+        plan_path = self.plan()
+        plan = json.loads(plan_path.read_bytes())
+        plan['inputs']['approvedGrantAudits'] = {'sameTenant': True, 'captures': [
+            {'file': 'token-only-grants.json', 'sha256': digest(self.repo / 'token-only-grants.json')},
+        ]}
+        self.write(plan_path.name, plan)
+        second, second_receipt = self.prepare('after-token-only', plan_path, (first, first_receipt))
+        args = [sys.executable, '-B', FILES / 'scripts/Report-TokenForgeCatalogRefresh.py',
+                '--catalog-repo', self.repo, '--baseline', first, '--baseline-sha256', first_receipt['bundleSha256'],
+                '--review-bundle', second, '--review-bundle-sha256', second_receipt['bundleSha256']]
+        options = ['--token-freshness', '--token-freshness-days', '60']
+        default = json.loads(subprocess.check_output([*args, *options], timeout=20))
+        filter_option = '--token-freshness-token-only'
+        filtered = json.loads(subprocess.check_output([*args, *options, filter_option], timeout=20))
+        self.assertNotIn('reviewFilter', default)
+        self.assertEqual(filtered['reviewFilter'], 'tokenOnly')
+        for field in ('baseline', 'current', 'statusChanges'):
+            self.assertEqual(filtered[field], default[field])
+        self.assertEqual(filtered['reviewQueue'], [row for row in default['reviewQueue']
+                                                  if row['scope'] in ('Future.Only', 'Future.Read', 'declared.Read')])
+        self.assertEqual(filtered['matchingReviewItems'], 3)
+        limited = json.loads(subprocess.check_output(
+            [*args, *options, filter_option, '--token-freshness-limit', '1'], timeout=20))
+        self.assertEqual(limited['matchingReviewItems'], 3)
+        self.assertEqual(limited['reviewQueue'], filtered['reviewQueue'][:1])
+
+        queue_path = self.repo / 'filtered.json'
+        self.write(queue_path.name, filtered)
+        page = json.loads(subprocess.check_output(
+            [*args, '--scope-evidence', '--pair-queue', queue_path, digest(queue_path)], timeout=20))
+        self.assertEqual(page['queue']['reviewFilter'], 'tokenOnly')
+        self.assertEqual(page['queue']['matchingPairs'], 1)
+        self.assertEqual(page['queue']['matchingScopeRows'], 3)
+        invalid = subprocess.run([*args, filter_option], capture_output=True, timeout=20)
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn(b'Use token freshness options with --token-freshness', invalid.stderr)
+
     def test_token_provenance_checks_export_digests_rows_and_exclusions(self):
         baseline, first = self.prepare('provenance-baseline', self.plan())
         current, second = self.prepare('provenance-current', self.plan(), (baseline, first))

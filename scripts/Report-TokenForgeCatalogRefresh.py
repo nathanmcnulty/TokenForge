@@ -362,8 +362,44 @@ def report(args):
     }
 
 
+def queue_pairs(args):
+    path, pin = args.pair_queue
+    packet = decode(rounds.file_bytes(Path(path), rounds.MAX_FILE, pin))
+    rounds.validate_header(packet, 'TokenForgeCatalogScopeGaps', {
+        'baseline', 'current', 'scopeSupportChanges', 'queueSelection', 'reviewQueue', 'meaning',
+    })
+    if (packet['baseline']['bundleSha256'] != args.baseline_sha256
+            or packet['current']['bundleSha256'] != args.review_bundle_sha256):
+        raise rounds.ReviewInputError('The saved scope-gap queue belongs to different review rounds')
+    selection = packet['queueSelection']
+    total, matching, limit = (selection[key] for key in ('totalPairs', 'matchingPairs', 'limit'))
+    rows = packet['reviewQueue']
+    if (not isinstance(rows, list) or type(total) is not int or type(matching) is not int
+            or not 0 <= matching <= total or (limit is not None and (type(limit) is not int or limit < 1))
+            or len(rows) != (matching if limit is None else min(limit, matching))
+            or selection['source'] not in (None, *KINDS)):
+        raise rounds.ReviewInputError('The saved scope-gap queue has inconsistent counts or selection')
+    pairs = []
+    for row in rows[args.queue_offset:args.queue_offset + args.queue_limit]:
+        pair = row['appId'], row['resourceId']
+        if not all(map(app_id_is_canonical, pair)):
+            raise rounds.ReviewInputError('The saved scope-gap queue contains an invalid app or resource ID')
+        pairs.append(pair)
+    next_offset = args.queue_offset + len(pairs)
+    return pairs, {
+        'sha256': pin, 'baselineBundleSha256': args.baseline_sha256, 'currentBundleSha256': args.review_bundle_sha256,
+        'source': selection['source'], 'matchingPairs': matching, 'materializedPairs': len(rows),
+        'offset': args.queue_offset, 'limit': args.queue_limit,
+        'nextOffset': next_offset if next_offset < len(rows) else None,
+    }
+
+
 def pair_timeline(args):
-    requested = [tuple(pair) for pair in args.pair] if args.pair else [(args.app_id, args.resource_id)]
+    if args.pair_queue:
+        requested, queue = queue_pairs(args)
+    else:
+        requested = [tuple(pair) for pair in args.pair] if args.pair else [(args.app_id, args.resource_id)]
+        queue = None
     events = {pair: {} for pair in requested}
     windows = {pair: {} for pair in events}
     catalog_pins = {}
@@ -457,9 +493,12 @@ def pair_timeline(args):
         return result
 
     results = {pair: result_for(pair) for pair in events}
-    if args.pair:
-        return {'format': 'TokenForgeCatalogPairReportBatch', 'schemaVersion': 1,
-                'results': [results[pair] for pair in requested]}
+    if args.pair or queue is not None:
+        batch = {'format': 'TokenForgeCatalogPairReportBatch', 'schemaVersion': 1,
+                 'results': [results[pair] for pair in requested]}
+        if queue is not None:
+            batch['queue'] = queue
+        return batch
     return results[requested[0]]
 
 
@@ -595,6 +634,11 @@ def main():
                             help='Compare declared, token-observed and grant-audit scopes for one exact pair')
     parser.add_argument('--pair', action='append', nargs=2, metavar=('APP_ID', 'RESOURCE_ID'), type=canonical_id,
                         help=f'Repeat for up to {MAX_TIMELINE_PAIRS} pairs in a timeline or scope evidence report')
+    parser.add_argument('--pair-queue', nargs=2, metavar=('PATH', 'SHA256'),
+                        help='Read exact pair selectors from a saved, pinned scope-gap queue')
+    parser.add_argument('--queue-offset', type=int, help='Skip this many pairs from the saved queue (default 0)')
+    parser.add_argument('--queue-limit', type=int,
+                        help=f'Read up to this many pairs from the saved queue (default {MAX_TIMELINE_PAIRS})')
     parser.add_argument('--via-round', action='append', nargs=2, default=[], metavar=('PATH', 'SHA256'),
                         help='Include an intermediate pinned timeline round in chronological order, repeatable')
     parser.add_argument('--resource-id', type=canonical_id, help='Restrict pair evidence to this exact resource')
@@ -617,7 +661,17 @@ def main():
     if args.pair and (not pair_view or args.app_id or args.resource_id or len(args.pair) > MAX_TIMELINE_PAIRS):
         parser.error(f'Use up to {MAX_TIMELINE_PAIRS} --pair arguments with --timeline or --scope-evidence '
                      'without exact app and resource options')
-    if pair_view and (not (args.pair or args.resource_id and args.app_id)
+    if args.pair_queue and (not pair_view or args.pair or args.app_id or args.resource_id):
+        parser.error('Use --pair-queue with --timeline or --scope-evidence without other pair selectors')
+    if (args.queue_offset is not None or args.queue_limit is not None) and not args.pair_queue:
+        parser.error('Use --queue-offset and --queue-limit with --pair-queue')
+    if args.queue_offset is not None and args.queue_offset < 0:
+        parser.error('--queue-offset must be zero or positive')
+    if args.queue_limit is not None and not 1 <= args.queue_limit <= MAX_TIMELINE_PAIRS:
+        parser.error(f'--queue-limit must be from 1 to {MAX_TIMELINE_PAIRS}')
+    args.queue_offset = args.queue_offset if args.queue_offset is not None else 0
+    args.queue_limit = args.queue_limit if args.queue_limit is not None else MAX_TIMELINE_PAIRS
+    if pair_view and (not (args.pair or args.pair_queue or args.resource_id and args.app_id)
                       or args.saved_report or args.candidate or args.previous_candidate or args.summary
                       or args.sources or args.scope_gaps):
         parser.error('Use --timeline or --scope-evidence with pinned rounds and exact pair selectors')

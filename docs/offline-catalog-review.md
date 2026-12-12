@@ -342,3 +342,24 @@ An empty reference list means the supplied rounds provide no evidence for
 that scope in that role. Read the underlying rows to distinguish an
 explicitly empty scope set from an unknown set. The comparison describes
 historical evidence and cannot establish current tenant access or consent.
+
+### Find scope evidence gaps across the catalog
+
+Run the report with both pinned rounds and `--scope-gaps` in place of the
+exact pair options. It counts each exact verified client, resource, and
+scope once, grouped by the evidence categories that supplied the name.
+The baseline and current sections distinguish apps without pair evidence
+from pairs with evidence but without named scopes. Each section also
+indicates whether the operator supplied directory grant captures.
+
+The queue sorts pairs by how many scopes appear in only one evidence
+category, then by how many of those scopes changed to their current
+single-category state since the baseline. It shows the top 50 pairs by
+default. Use `--scope-gap-limit 0` for the full queue or
+`--scope-gap-source tokenObservation` to rank pairs by token-observed
+scopes with no other supplied evidence category. Filters and limits leave
+the baseline and current coverage totals intact. Use the returned app and
+resource IDs with `--scope-evidence` to inspect the dated records and
+their sources. The support transitions describe changes between the two
+supplied inventories, including observations that left the window.
+They do not establish grants, revocations, or independent corroboration.

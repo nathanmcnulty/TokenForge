@@ -1,6 +1,7 @@
 """Exercise the private, portable catalog review lifecycle through the CLI."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import runpy
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 
 FILES = Path(__file__).resolve().parents[1]
@@ -1053,6 +1055,37 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertFalse(blocked.exists())
         (bundle / 'snapshot/applications.json').write_text('{}')
         self.run_command('verify', '--bundle', bundle, '--bundle-sha256', summary['bundleSha256'], ok=False)
+
+    def test_inventory_streams_bounded_regular_files(self):
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        inventory = module['inventory']
+        file_digest = module['file_digest']
+        error = module['ReviewInputError']
+        root = self.repo / 'inventory'
+        root.mkdir()
+        first = root / 'first.json'
+        second = root / 'second.json'
+        first.write_bytes(b'0123456789')
+        second.write_bytes(b'abcdefghij')
+        with patch.dict(inventory.__globals__, HASH_CHUNK_BYTES=4, MAX_FILE=10, MAX_BUNDLE=20):
+            self.assertEqual(inventory(root), {first.name: digest(first), second.name: digest(second)})
+            self.assertEqual(file_digest(first, 10, digest(first)), (digest(first), 10))
+            with self.assertRaisesRegex(error, 'independent pin'):
+                file_digest(first, 10, '0' * 64)
+            second.write_bytes(b'abcdefghijk')
+            with self.assertRaisesRegex(error, 'aggregate byte limit'):
+                inventory(root)
+            with self.assertRaisesRegex(error, 'bounded regular file'):
+                file_digest(second, 10)
+        # The reader also enforces its limit after opening the file.
+        with patch.dict(file_digest.__globals__, open_evidence=lambda *_: io.BytesIO(b'0123456789')):
+            with self.assertRaisesRegex(error, 'exceeds its size limit'):
+                file_digest(first, 9)
+        second.unlink()
+        second.symlink_to(first)
+        with self.assertRaisesRegex(error, 'invalid object'):
+            inventory(root)
 
     def test_checks_scope_and_case_time_binding(self):
         first = self.prepare('first', self.plan())

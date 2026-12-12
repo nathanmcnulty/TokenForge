@@ -1,8 +1,11 @@
 """Check the Python catalog result parser without a native executable."""
 
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -25,8 +28,7 @@ class CatalogResultTests(unittest.TestCase):
         }
 
     def query(self, stdout, **options):
-        with patch("tokenforge_catalog.subprocess.run") as run:
-            run.return_value.stdout = stdout
+        with patch("tokenforge_catalog._run_catalog", return_value=stdout):
             return self.catalog.search(**options)
 
     def test_pages_require_consistent_metadata(self):
@@ -72,6 +74,83 @@ class CatalogResultTests(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(CatalogResultError, "^Invalid catalog result JSON$"):
                     self.query(stdout.encode("utf-8"))
+
+
+class CatalogProcessTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.executable = Path(directory.name) / "synthetic catalog"
+        self.catalog = PublishedCatalog("snapshot", REVISION, executable=self.executable)
+
+    def executable_script(self, body):
+        self.executable.write_text(
+            f"#!{sys.executable}\nimport os, sys, time\n{body}\n", encoding="utf-8"
+        )
+        self.executable.chmod(0o700)
+
+    def test_exact_byte_limit_with_split_unicode_and_stderr_pressure(self):
+        result = {
+            "SchemaVersion": 1, "CatalogRevision": REVISION, "Count": 1,
+            "Applications": [{"MatchedNames": ["東京"]}],
+        }
+        data = json.dumps(result, ensure_ascii=False).encode()
+        split = data.index("東".encode()) + 1
+        data = data.rjust(32768 + len(data) - split)
+        self.executable_script(f"""
+sys.stderr.buffer.write(b'e' * 2000000)
+sys.stdout.buffer.write({data!r})
+""")
+        with patch("tokenforge_catalog._MAX_STDOUT_BYTES", len(data)):
+            self.assertEqual(self.catalog.search(projection="compact"), result)
+        with patch("tokenforge_catalog._MAX_STDOUT_BYTES", len(data) - 1):
+            with self.assertRaisesRegex(CatalogResultError, "smaller search page"):
+                self.catalog.search(projection="compact")
+
+    def test_one_excess_byte_stops_live_writer_before_eof(self):
+        self.executable_script("os.write(1, b'x' * 101)\ntime.sleep(10)")
+        with patch("tokenforge_catalog._MAX_STDOUT_BYTES", 100), \
+                patch("tokenforge_catalog._TIMEOUT_SECONDS", 2):
+            with self.assertRaisesRegex(CatalogResultError, "exceeds 100 bytes"):
+                self.catalog.get_application("synthetic")
+
+    def test_invalid_utf8_is_a_result_error(self):
+        self.executable_script("os.write(1, bytes([255]))")
+        with self.assertRaisesRegex(CatalogResultError, "Invalid catalog result JSON"):
+            self.catalog.search()
+
+    def test_nonzero_exit_preserves_bytes_and_bounds_diagnostics(self):
+        self.executable_script("""
+sys.stderr.buffer.write(b'problem' + b'x' * 2000000)
+os.write(1, b'invalid json')
+sys.exit(7)
+""")
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.catalog.search()
+        error = caught.exception
+        self.assertEqual(error.returncode, 7)
+        self.assertEqual(error.cmd[:3], [str(self.executable), "catalog", "search"])
+        self.assertEqual(error.stdout, b"invalid json")
+        self.assertEqual(error.stderr, b"problem".ljust(65536, b"x"))
+
+    def test_timeout_during_read_and_after_pipe_eof_reaps_child(self):
+        for close in (True, False):
+            self.executable_script(f"""
+os.write(1, str(os.getpid()).encode())
+os.write(2, b'diagnostic')
+if {close}:
+    os.close(1)
+    os.close(2)
+time.sleep(10)
+""")
+            with self.subTest(close=close), patch("tokenforge_catalog._TIMEOUT_SECONDS", 0.5):
+                with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                    self.catalog.search()
+                error = caught.exception
+                self.assertEqual(error.timeout, 0.5)
+                self.assertEqual(error.stderr, b"diagnostic")
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(int(error.stdout), os.WNOHANG)
 
 
 if __name__ == "__main__":

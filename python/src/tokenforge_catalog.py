@@ -1,13 +1,93 @@
 """Read-only Python bindings for the TokenForge published catalog CLI."""
 
+import io
 import json
 import os
+import queue
 import re
 import subprocess
+import threading
+import time
+
+
+_MAX_STDOUT_BYTES = 128 * 1024 * 1024
+_MAX_STDERR_BYTES = 64 * 1024
+_TIMEOUT_SECONDS = 30
 
 
 class CatalogResultError(ValueError):
     """The native executable returned an invalid or unsupported result."""
+
+
+def _run_catalog(command):
+    # Anonymous pipes cannot be selected on Windows. Each reader owns its pipe
+    # and reports only completion or failure, never a backlog of output chunks.
+    stdout = io.BytesIO()
+    stderr = io.BytesIO()
+    completed = queue.Queue()
+    stopped = threading.Event()
+
+    def drain(pipe, buffer, limit, truncate):
+        try:
+            with pipe:
+                while not stopped.is_set():
+                    remaining = limit - buffer.tell()
+                    size = 32768 if truncate else min(32768, remaining + 1)
+                    chunk = pipe.read(size)
+                    if not chunk:
+                        break
+                    if not truncate and len(chunk) > remaining:
+                        raise CatalogResultError(
+                            f"Catalog result exceeds {limit} bytes. Try a smaller search page."
+                        )
+                    buffer.write(chunk[:remaining])
+        except Exception as exc:
+            completed.put(exc)
+        else:
+            completed.put(None)
+
+    timeout = _TIMEOUT_SECONDS
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    readers = []
+    try:
+        for args in (
+            (process.stdout, stdout, _MAX_STDOUT_BYTES, False),
+            (process.stderr, stderr, _MAX_STDERR_BYTES, True),
+        ):
+            reader = threading.Thread(target=drain, args=args, daemon=True)
+            reader.start()
+            readers.append(reader)
+
+        for _ in readers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise queue.Empty
+            error = completed.get(timeout=remaining)
+            if error is not None:
+                raise error
+        status = process.wait(timeout=max(0, deadline - time.monotonic()))
+        if time.monotonic() > deadline:
+            raise subprocess.TimeoutExpired(command, timeout)
+    except (queue.Empty, subprocess.TimeoutExpired):
+        raise subprocess.TimeoutExpired(
+            command, timeout, output=stdout.getvalue() or None, stderr=stderr.getvalue() or None
+        ) from None
+    finally:
+        stopped.set()
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        # An inherited pipe may outlive the direct child. Never wait for its EOF
+        # beyond the query deadline.
+        for reader in readers:
+            reader.join(timeout=min(0.1, max(0, deadline - time.monotonic())))
+        for pipe in (process.stdout, process.stderr)[len(readers):]:
+            pipe.close()
+
+    if status:
+        raise subprocess.CalledProcessError(status, command, stdout.getvalue(), stderr.getvalue())
+    return stdout.getvalue()
 
 
 def _unique_object(pairs):
@@ -81,7 +161,7 @@ class PublishedCatalog:
             command.extend(("--trusted-manifest", self._trusted_manifest))
         if include_non_verified:
             command.append("--include-non-verified")
-        output = subprocess.run(command, capture_output=True, check=True, timeout=30).stdout
+        output = _run_catalog(command)
         try:
             result = json.loads(
                 output.decode("utf-8"),

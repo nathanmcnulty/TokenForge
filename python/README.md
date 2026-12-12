@@ -30,6 +30,13 @@ A nonzero exit raises `subprocess.CalledProcessError`. Invalid result JSON,
 an invalid result envelope, or an unsupported version raises
 `tokenforge_catalog.CatalogResultError`.
 
+The binding stops the CLI if stdout exceeds 128 MiB while reading. This
+raises `CatalogResultError`. Try a smaller page or the compact projection.
+The 30-second deadline covers process startup, reading both streams and
+waiting for exit. Expiry raises `subprocess.TimeoutExpired`. For process
+errors and timeouts, the binding retains up to the first 64 KiB of stderr
+as bytes and drains any excess.
+
 ## Browse compact pages
 
 With a native executable that supports `catalog search --page-size`, request a

@@ -685,11 +685,15 @@ def main():
             if bool(getattr(args, name)) != bool(getattr(args, name + '_sha256')):
                 parser.error(f'Supply --{name} with --{name}-sha256')
     if args.command == 'cases':
-        if args.case_id:
+        if args.case_id == ['']:
+            args.case_id = None
+        if args.case_id and len(args.case_id) > 1:
             if len(args.case_id) > MAX_CASE_LOOKUPS or '' in args.case_id:
                 parser.error(f'Supply 1 to {MAX_CASE_LOOKUPS} non-empty --case-id values')
-            if len(args.case_id) > 1 and (args.offset is not None or args.limit is not None):
+            if args.offset is not None or args.limit is not None:
                 parser.error('Batch --case-id lookups do not accept pagination')
+            if args.previous_candidate is not None or args.previous_candidate_sha256 is not None:
+                parser.error('Batch --case-id lookups do not accept previous candidate options')
         args.offset = 0 if args.offset is None else args.offset
         args.limit = 25 if args.limit is None else args.limit
         if not 1 <= args.limit <= 100 or args.offset < 0:

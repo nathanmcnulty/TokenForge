@@ -110,8 +110,9 @@ python3 -B scripts/Run-TokenForgeCatalogReview.py cases \
   --case-id "$first_case_id" --case-id "$second_case_id"
 ```
 
-One ID returns the existing `case` field. With 2 to 25 IDs, the JSON
-response has a `cases` array of full case records in request order.
+One non-empty ID returns the existing `case` field. A lone empty
+`--case-id` retains the paged browse behavior. With 2 to 25 non-empty
+IDs, the JSON response has a `cases` array of full case records in request order.
 Repeated IDs produce repeated entries, and missing IDs produce `null`
 in their corresponding positions. The command returns the catalog commit
 and bundle pin in either form. For a batch, supply only the bundle, pin

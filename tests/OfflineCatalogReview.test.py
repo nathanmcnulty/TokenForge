@@ -241,6 +241,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             expected = (json.dumps({**metadata, 'case': row}, sort_keys=True, indent=2) + '\n').encode()
             self.assertEqual(lookup('--case-id', case_id), expected)
             self.assertEqual(lookup('--case-id', case_id, '--offset', '0', '--limit', '25'), expected)
+        self.assertEqual(lookup('--case-id', '', '--limit', '1'), lookup('--limit', '1'))
 
         batch = ('--case-id', second['caseId'], '--case-id', miss, '--case-id', first['caseId'],
                  '--case-id', second['caseId'])
@@ -248,6 +249,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(json.loads(lookup(*('--case-id', miss) * 25)), {**metadata, 'cases': [None] * 25})
         for conflict in (('--state', 'open'), ('--reason', 'conflict'), ('--field', 'SignInAudience'),
                          ('--actionable',), ('--offset', '0'), ('--limit', '25'),
+                         ('--previous-candidate', ''), ('--previous-candidate-sha256', ''),
                          ('--actionable', '--previous-candidate', 'unused',
                           '--previous-candidate-sha256', pin), ('--output', 'unused'),
                          ('--case-id', ''), ('--case-id',)):

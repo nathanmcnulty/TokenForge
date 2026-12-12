@@ -6,6 +6,9 @@ comparison, prioritized cases and the trusted v3 manifest used by CLI and
 MCP. Each round has its own digest, and the source catalog and previous
 round stay available for repeat work.
 
+For a fictional practice run, follow the
+[offline catalog review walkthrough](walkthroughs/offline-catalog-review.md).
+
 ## Prepare the first round
 
 Use Python 3 on Linux. The full catalog commit and its objects must be

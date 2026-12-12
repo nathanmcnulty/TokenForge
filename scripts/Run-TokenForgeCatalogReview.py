@@ -31,6 +31,7 @@ HASH_CHUNK_BYTES = 1024 * 1024
 CASE_STATES = {'open', 'acknowledged', 'needsFollowup', 'cleared', 'outsideCurrentCohort'}
 CASE_REASONS = ('conflict', 'staleObservation', 'unknown', 'observationDateUnknown')
 MAX_CASE_LOOKUPS = 25
+MAX_DRAFT_DECISIONS = 25
 
 
 class ReviewInputError(ValueError):
@@ -703,6 +704,19 @@ def review(args, stage):
     return seal(stage, receipt['catalogCommit'], args.bundle_sha256, args.decisions_sha256, cases)
 
 
+def draft_decisions(args):
+    receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)
+    plan = decode(file_bytes(args.bundle / 'plan.json', MAX_RECEIPT, receipt['files']['plan.json']))
+    pins = {case['caseId']: case['evidenceSha256'] for case in cases}
+    decisions = {'format': 'TokenForgeCatalogReviewDecisions', 'schemaVersion': 1,
+                 'bundleSha256': args.bundle_sha256, 'decidedOn': args.decided_on,
+                 'decisions': [{'caseId': identity, 'evidenceSha256': pins.get(identity),
+                                'state': state, 'reason': reason}
+                               for identity, state, reason in args.decision]}
+    apply_review_decisions(cases, decisions, args.bundle_sha256, plain_date(plan['asOf']))
+    return decisions
+
+
 def browse(args, receipt, cases):
     result = {'catalogCommit': receipt['catalogCommit'], 'bundleSha256': args.bundle_sha256}
     if args.case_id:
@@ -766,12 +780,18 @@ def main():
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
                                ('replay', 'Reproduce the audit from a pinned bundle and local catalog'),
                                ('cases', 'Browse paged cases or read exact cases with their evidence'),
+                               ('draft-decisions', 'Draft explicit decisions for a verified private bundle'),
                                ('review', 'Apply pinned decisions into a new immutable bundle')):
         target = commands.add_parser(command, help=help_text)
         target.add_argument('--bundle', type=Path, required=True)
         target.add_argument('--bundle-sha256', required=True)
         if command == 'replay':
             target.add_argument('--catalog-repo', type=Path, default=Path('.'))
+        elif command == 'draft-decisions':
+            target.add_argument('--decided-on', required=True, metavar='YYYY-MM-DD')
+            target.add_argument('--decision', action='append', nargs=3, required=True,
+                                metavar=('CASE_ID', 'STATE', 'REASON'),
+                                help=f'Supply an explicit decision, repeatable up to {MAX_DRAFT_DECISIONS} times')
         elif command == 'review':
             target.add_argument('--decisions', type=Path, required=True)
             target.add_argument('--decisions-sha256', required=True)
@@ -790,6 +810,8 @@ def main():
     args = parser.parse_args()
     if args.command == 'replay-chain' and ((args.chain_manifest is None) != (args.chain_manifest_sha256 is None)):
         chain.error('Supply --chain-manifest with --chain-manifest-sha256')
+    if args.command == 'draft-decisions' and len(args.decision) > MAX_DRAFT_DECISIONS:
+        parser.error(f'Supply 1 to {MAX_DRAFT_DECISIONS} --decision values')
     if args.command == 'prepare':
         for name in ('baseline', 'previous'):
             if bool(getattr(args, name)) != bool(getattr(args, name + '_sha256')):
@@ -820,6 +842,8 @@ def main():
             summary = replay_chain(args.catalog_repo, rounds, case_progress=args.case_progress)
         elif args.command == 'replay':
             summary = replay_bundle(args)
+        elif args.command == 'draft-decisions':
+            summary = draft_decisions(args)
         elif args.command in ('verify', 'cases'):
             receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)
             summary = browse(args, receipt, cases) if args.command == 'cases' else {
@@ -828,7 +852,10 @@ def main():
         else:
             handler = prepare if args.command == 'prepare' else review
             summary = output_transaction(args.output, lambda stage: handler(args, stage))
-        print(encoded(summary).decode('utf-8'), end='')
+        raw = encoded(summary)
+        if args.command == 'draft-decisions' and len(raw) > MAX_RECEIPT:
+            raise ReviewInputError('Draft decisions exceed the review file size limit')
+        print(raw.decode('utf-8'), end='')
     except ReviewInputError as exc:
         parser.exit(1, f'error: {exc}\n')
     except (AttributeError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired, TypeError, ValueError):

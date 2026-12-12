@@ -126,15 +126,41 @@ Use the catalog commit recorded by `BUNDLE.json` for the revision.
 
 ## Record decisions and advance
 
-Create a `TokenForgeCatalogReviewDecisions` document with integer
-`schemaVersion` 1, the exact `bundleSha256`, an ISO `decidedOn` date and a
-`decisions` array. Each decision has the exact `caseId`, `evidenceSha256`,
-`state` and a short `reason`. The states are `acknowledged`, `needsFollowup`
-and `open`. Acknowledging a conflict leaves both claims visible. Use the
-decision reason for the review rationale and keep credentials and raw
-records outside these fields.
+Inspect each case with `cases --case-id` as shown above, using the same
+independently pinned bundle you intend to review. After examining its claims
+and history, supply your decision date, state and rationale explicitly. The
+states are `acknowledged`, `needsFollowup` and `open`. Acknowledging a conflict
+leaves both claims visible. Keep credentials and raw records out of reasons.
+Choose a fresh path for the draft file.
 
 ```sh
+decisions="$private_root/round-001-decisions.json"
+(
+  umask 077
+  set -C
+  python3 -B scripts/Run-TokenForgeCatalogReview.py draft-decisions \
+    --bundle "$private_root/round-001" --bundle-sha256 "$round_sha256" \
+    --decided-on "$decided_on" \
+    --decision "$first_case_id" acknowledged "$first_reason" \
+    --decision "$second_case_id" needsFollowup "$second_reason" > "$decisions"
+)
+```
+
+Repeat `--decision CASE_ID STATE REASON` for up to 25 distinct active cases.
+The command verifies the selected bundle once, resolves the current evidence
+pin for each exact case ID, and writes only the schema v1
+`TokenForgeCatalogReviewDecisions` JSON to stdout in request order. Case
+inspection is the separate step for viewing claims and history. Drafting is
+read-only and leaves applying decisions to `review`.
+
+After drafting succeeds, check the decision file and compute its SHA-256
+independently. Use the resulting digest as `decisions_sha256` when applying
+the decisions to a new round. You can also supply a manually authored schema
+v1 file to `review`.
+
+```sh
+sha256sum -- "$decisions"
+
 python3 -B scripts/Run-TokenForgeCatalogReview.py review \
   --bundle "$private_root/round-001" --bundle-sha256 "$round_sha256" \
   --decisions "$decisions" --decisions-sha256 "$decisions_sha256" \

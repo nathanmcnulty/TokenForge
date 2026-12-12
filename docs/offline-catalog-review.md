@@ -430,3 +430,21 @@ removals. Schema v1 attaches grant events only to pairs with token
 observations. Schema v2 can also attach events to other verified pairs.
 The command reports an empty capture list for a round without retained
 grant inputs.
+
+### Reproduce a sealed audit
+
+Use the `replay` subcommand to rebuild the entire `audit.json` in memory
+from a sealed bundle. It uses the pinned local catalog, the plan's
+retained captures, and the bundle's baseline audit. The replay verifies
+the bundle first, checks that the plan accounts for every retained input,
+and issues a receipt only when the rebuilt audit has the same digest.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py replay \
+    --catalog-repo "$catalog_repo" \
+    --bundle "$round" --bundle-sha256 "$round_sha256"
+```
+
+The receipt binds the plan, baseline, and audit digests. It applies to
+the supplied bundle and uses its baseline as input. Review decisions
+remain in the sealed bundle.

@@ -140,6 +140,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(carried['state'], 'acknowledged')
         self.assertEqual(carried['evidenceSha256'], audited['evidenceSha256'])
         self.assertEqual(len(carried['history']), 1)
+        for round_path, round_receipt in (reviewed, next_round):
+            replay = self.run_command('replay', '--catalog-repo', self.repo, '--bundle', round_path,
+                                      '--bundle-sha256', round_receipt['bundleSha256'])
+            self.assertEqual(replay['auditSha256'], digest(round_path / 'audit.json'))
         new = self.readback('2026-12-12', 'AzureADandPersonalMicrosoftAccount', [])
         refreshed = self.prepare('refreshed', self.plan(new), next_round)
         reopened = self.case(refreshed[0], 'SignInAudience')
@@ -151,6 +155,41 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         stale = self.decision(refreshed[1]['bundleSha256'], audited)
         rejected, _ = self.review(refreshed, 'rejected', stale, ok=False)
         self.assertFalse(rejected.exists())
+
+    def test_replay_rebuilds_from_configuration_inputs_and_checks_the_plan(self):
+        plan_path = self.plan(self.readback('2026-12-10', 'AzureADMyOrg'))
+        plan = json.loads(plan_path.read_bytes())
+        _, config_path, _, config_pin = FIXTURE['ObservedClientAuditTests'].configuration(self)
+        plan['inputs']['reviewedConfiguration'] = {'file': config_path.name, 'sha256': config_pin}
+        self.write(plan_path.name, plan)
+        bundle, receipt = self.prepare('with-retained-configuration', plan_path)
+        args = ('--bundle', bundle)
+        replay_args = ('replay', '--catalog-repo', self.repo, *args, '--bundle-sha256')
+        initial = self.run_command(*replay_args, receipt['bundleSha256'])
+        self.assertEqual(initial['format'], 'TokenForgeCatalogAuditReplay')
+        self.assertEqual(initial['retainedInputCount'], 3)
+        self.assertEqual(initial['auditSha256'], digest(bundle / 'audit.json'))
+        self.assertEqual(initial, self.run_command(*replay_args, receipt['bundleSha256']))
+
+        capture = bundle / 'inputs' / plan['inputs']['approvedConfigurationReadback']['file']
+        replacement = json.loads(capture.read_bytes())
+        replacement['records'][0]['signInAudience'] = 'AzureADandPersonalMicrosoftAccount'
+        capture.write_text(json.dumps(replacement))
+        replacement_pin = digest(capture)
+        plan['inputs']['approvedConfigurationReadback']['sha256'] = replacement_pin
+        (bundle / 'plan.json').write_text(json.dumps(plan))
+        outer = bundle / 'BUNDLE.json'
+        edited = json.loads(outer.read_bytes())
+        edited['files'][str(capture.relative_to(bundle))] = replacement_pin
+        edited['files']['plan.json'] = digest(bundle / 'plan.json')
+        outer.write_text(json.dumps(edited))
+        edited_pin = digest(outer)
+        self.run_command('verify', *args, '--bundle-sha256', edited_pin)
+        rejected = subprocess.run([sys.executable, '-B', SCRIPT, *replay_args, edited_pin],
+                                  capture_output=True, timeout=20)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn(b'audit does not reproduce', rejected.stderr)
+        self.assertFalse(rejected.stdout)
 
     def test_stage_private_audience_and_verify_exact_parent(self):
         old = self.readback('2025-12-01', 'AzureADMyOrg')
@@ -386,6 +425,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
 
         self.write(plan_path.name, dict(plan, includeGrantOnlyPairs=True))
         v2_bundle, v2_receipt = self.prepare('grant-only-lookup', plan_path, first)
+        replay = self.run_command('replay', '--catalog-repo', self.repo, '--bundle', v2_bundle,
+                                  '--bundle-sha256', v2_receipt['bundleSha256'])
+        self.assertEqual(replay['auditSha256'], digest(v2_bundle / 'audit.json'))
+        self.assertEqual(replay['retainedInputCount'], 2)
         v2_audit = json.loads((v2_bundle / 'audit.json').read_bytes())
         self.assertEqual(v2_audit['schemaVersion'], 2)
         self.assertEqual(v2_audit['coverage']['grantOnlyPairs'], 1)

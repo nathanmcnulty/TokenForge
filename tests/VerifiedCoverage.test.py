@@ -95,8 +95,8 @@ class VerifiedCoverageTests(unittest.TestCase):
                  'commit', '-qm', 'Public fixture')
         self.pin = self.git('rev-parse', 'HEAD')
 
-    def run_cli(self, *chunks, receipts=(), pin=None, ok=True):
-        command = [sys.executable, str(SCRIPT), '--catalog-repo', str(self.repo),
+    def run_cli(self, *chunks, receipts=(), pin=None, ok=True, script=SCRIPT):
+        command = [sys.executable, str(script), '--catalog-repo', str(self.repo),
                    '--catalog-commit', pin if pin is not None else self.pin]
         for path in chunks:
             command.extend(('--scope-chunk', path))
@@ -199,6 +199,14 @@ class VerifiedCoverageTests(unittest.TestCase):
                 self.run_cli(*paths, ok=False)
         self.run_cli(receipts=(DEEP, DEEP), ok=False)
         self.run_cli(pin=self.pin[:7], ok=False)
+
+    def test_missing_verified_applications_precedes_invalid_non_verified_format(self):
+        self.write('applications.json', {'Format': 'TokenForgeApplicationMetadata', 'SchemaVersion': 2})
+        self.write('applications.non-verified.json', {'Format': 'Invalid', 'SchemaVersion': 1})
+        self.commit()
+        for script in (SCRIPT, SCRIPT.with_name('Measure-TokenForgeObservedClientAudit.py')):
+            with self.subTest(script=script.name):
+                self.assertEqual(self.run_cli(ok=False, script=script).stderr, "error: 'Applications'\n")
 
     def test_evidence_membership_requires_exact_keys(self):
         for ids in ((CLIENT,), (CLIENT, RESOURCE, EXCLUDED), (CLIENT, EXCLUDED)):

@@ -8,7 +8,7 @@ from importlib import import_module
 from pathlib import Path
 import subprocess
 
-from tokenforge_offline_catalog import CATALOG_PATHS, canonical, decode, OfflineCatalog, read_blob
+from tokenforge_offline_catalog import CATALOG_PATHS, app_id_is_canonical, canonical, decode, OfflineCatalog, read_blob
 
 rounds = import_module('Run-TokenForgeCatalogReview')
 staging = import_module('Stage-TokenForgeCatalogAudienceReview')
@@ -202,23 +202,122 @@ def report(args):
     }
 
 
+def review_summary(packet):
+    delta = packet['delta']
+    before = packet['baseline']['coverage']
+    current = packet['current']['coverage']
+    review = packet['review']
+    pending = [row for row in review['queue'] if row['eligibleClaimSha256'] and not row['stagedInCandidate']]
+    candidate = review['candidate']
+    by_source = {}
+    for kind in KINDS:
+        rows = [entry for pair in delta['pairChanges'] for entry in pair['sources'] if entry['kind'] == kind]
+        # Missing or unknown scope lists supply no named values for this comparison.
+        values = [(set((entry['before'] or {}).get('scopes') or ()), set((entry['after'] or {}).get('scopes') or ()))
+                  for entry in rows]
+        by_source[kind] = {
+            'beforePairs': before['bySource'][kind]['pairs'], 'currentPairs': current['bySource'][kind]['pairs'],
+            'changedPairs': len(rows), 'newlyKnownPairScopes': delta['newlyKnownPairScopesBySource'][kind],
+            'newlyListedPairScopeValues': sum(len(new - old) for old, new in values),
+            'noLongerListedPairScopeValues': sum(len(old - new) for old, new in values),
+        }
+    return {
+        'format': 'TokenForgeCatalogRefreshSummary', 'schemaVersion': 1, 'asOf': packet['asOf'],
+        'baseline': packet['baseline'], 'current': packet['current'], 'scopeMeaning': packet['scopeMeaning'],
+        'delta': {'addedVerifiedApps': len(delta['addedVerifiedApps']), 'removedVerifiedApps': len(delta['removedVerifiedApps']),
+                  'metadataFieldStatusChanges': len(delta['metadataFieldStatusChanges']),
+                  'newlyKnownMetadataFields': delta['newlyKnownMetadataFields'], 'bySource': by_source},
+        'review': {'caseCounts': review['caseCounts'], 'actionableCaseCount': len(pending),
+                   'comparisonSha256': review['comparisonSha256'],
+                   'candidate': {key: value for key, value in candidate.items() if key != 'changes'} if candidate else None},
+    }
+
+
+def exact_view(packet, app_id, resource_id):
+    review = packet['review']
+    delta = packet['delta']
+    app = next((row for row in packet['apps'] if row['appId'] == app_id), None)
+    candidate = review['candidate']
+    if app is not None and resource_id:
+        app = {key: value for key, value in app.items() if key != 'resources'} | {
+            'resourcePairCount': len(app['resources']),
+        }
+
+    def matches(row):
+        return row['appId'] == app_id and (resource_id is None or row['resourceId'] == resource_id)
+
+    return {
+        'format': 'TokenForgeCatalogRefreshLookup', 'schemaVersion': 1, 'asOf': packet['asOf'],
+        'baselineBundleSha256': packet['baseline']['bundleSha256'],
+        'currentBundleSha256': packet['current']['bundleSha256'],
+        'catalogCommit': packet['current']['catalogCommit'], 'scopeMeaning': packet['scopeMeaning'],
+        'appId': app_id, 'resourceId': resource_id, 'application': app,
+        'resourceVerified': (any(row['appId'] == resource_id for row in packet['apps']) if resource_id else None),
+        'pairs': [row for row in packet['pairs'] if matches(row)],
+        'delta': {'addedToVerified': app_id in delta['addedVerifiedApps'],
+                  'removedFromVerified': app_id in delta['removedVerifiedApps'],
+                  'metadataFieldStatusChanges': [row for row in delta['metadataFieldStatusChanges'] if row['appId'] == app_id],
+                  'pairChanges': [row for row in delta['pairChanges'] if matches(row)]},
+        'review': {'queue': [row for row in review['queue'] if row['caseId'].startswith(app_id + '/')],
+                   'configurationChanges': {
+                       field: [row for row in rows if row['appId'] == app_id]
+                       for field, rows in review['configurationChanges'].items()},
+                   'candidateCommit': candidate['candidateCommit'] if candidate else None,
+                   'candidateBundleSha256': candidate['candidateBundleSha256'] if candidate else None,
+                   'candidateChanges': [row for row in candidate['changes'] if row['appId'] == app_id] if candidate else []},
+    }
+
+
+def canonical_id(value):
+    value = value.lower()
+    if not app_id_is_canonical(value):
+        raise argparse.ArgumentTypeError('Use a hyphenated nonzero AppId')
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--catalog-repo', type=Path, default=Path('.'))
-    parser.add_argument('--baseline', type=Path, required=True)
-    parser.add_argument('--baseline-sha256', required=True)
-    parser.add_argument('--review-bundle', type=Path, required=True)
-    parser.add_argument('--review-bundle-sha256', required=True)
+    parser.add_argument('--baseline', type=Path)
+    parser.add_argument('--baseline-sha256')
+    parser.add_argument('--review-bundle', type=Path)
+    parser.add_argument('--review-bundle-sha256')
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--candidate-sha256')
     parser.add_argument('--previous-candidate', type=Path)
     parser.add_argument('--previous-candidate-sha256')
+    parser.add_argument('--saved-report', type=Path, help='Read a saved full packet without rebuilding it')
+    parser.add_argument('--saved-report-sha256', help='Independent SHA-256 of the saved full packet')
+    views = parser.add_mutually_exclusive_group()
+    views.add_argument('--summary', action='store_true', help='Show coverage, change counts and action counts')
+    views.add_argument('--app-id', type=canonical_id, help='Show one verified client and its evidence')
+    parser.add_argument('--resource-id', type=canonical_id, help='Restrict pair evidence to this exact resource')
     args = parser.parse_args()
-    if (bool(args.candidate) != bool(args.candidate_sha256)
-            or bool(args.previous_candidate) != bool(args.previous_candidate_sha256)):
-        parser.error('Supply independent pins for both optional candidate paths')
+    round_options = ('baseline', 'review_bundle', 'candidate', 'previous_candidate')
+    for name in (*round_options, 'saved_report'):
+        if bool(getattr(args, name)) != bool(getattr(args, name + '_sha256')):
+            parser.error(f'Supply a path and its SHA-256 for --{name.replace("_", "-")}')
+    if args.saved_report and any(getattr(args, name) for name in round_options):
+        parser.error('Use a saved report or the original round inputs')
+    if not args.saved_report and not (args.baseline and args.review_bundle):
+        parser.error('Supply both pinned review rounds or a pinned saved report')
+    if args.saved_report and not (args.summary or args.app_id):
+        parser.error('Choose --summary or --app-id for a saved report')
+    if args.resource_id and not args.app_id:
+        parser.error('Supply --app-id with --resource-id')
     try:
-        print(rounds.encoded(report(args)).decode('utf-8'), end='')
+        if args.saved_report:
+            raw = rounds.file_bytes(args.saved_report, rounds.MAX_FILE, args.saved_report_sha256)
+            packet = decode(raw)
+            rounds.validate_header(packet, 'TokenForgeCatalogRefreshReport',
+                                   {'asOf', 'baseline', 'current', 'delta', 'apps', 'pairs', 'review', 'scopeMeaning'})
+        else:
+            packet = report(args)
+        if args.summary:
+            packet = review_summary(packet)
+        elif args.app_id:
+            packet = exact_view(packet, args.app_id, args.resource_id)
+        print(rounds.encoded(packet).decode('utf-8'), end='')
     except rounds.ReviewInputError as exc:
         parser.exit(1, f'error: {exc}\n')
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError):

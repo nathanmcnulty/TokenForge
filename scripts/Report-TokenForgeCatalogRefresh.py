@@ -216,10 +216,75 @@ def changes(before, after):
     }
 
 
+def scope_support(sources):
+    by_scope = defaultdict(list)
+    for kind in KINDS:
+        for scope in sources[kind]['scopes'] or ():
+            by_scope[scope].append(kind)
+    return {scope: tuple(kinds) for scope, kinds in by_scope.items()}
+
+
+def scope_gaps(old, new, baseline_pin, current_pin, limit, source):
+    def partition(coverage):
+        pairs = {pair: scope_support(sources) for pair, sources in coverage.pairs.items()}
+        counts = Counter(kinds for scopes in pairs.values() for kinds in scopes.values())
+        return pairs, {
+            'catalogCommit': coverage.receipt['catalogCommit'],
+            'verifiedApps': coverage.stats['verifiedApps'],
+            'appsWithoutAnyPairEvidence': coverage.stats['appsWithoutAnyPairEvidence'],
+            'pairsWithAnyEvidence': len(pairs),
+            'pairsWithoutNamedScopes': sum(not scopes for scopes in pairs.values()),
+            'pairScopeCountsBySourceCombination': [
+                {'sources': list(kinds), 'count': count} for kinds, count in sorted(counts.items())],
+            'sourceCoverage': coverage.stats['bySource'],
+            'directoryGrantInputSupplied': coverage.stats['directoryGrantInputSupplied'],
+        }
+
+    before, baseline = partition(old)
+    after, current = partition(new)
+    transitions = Counter()
+    queue = []
+    for app, resource in sorted(before.keys() | after.keys()):
+        pair = app, resource
+        previous, observed = before.get(pair, {}), after.get(pair, {})
+        for scope in previous.keys() | observed.keys():
+            a, b = previous.get(scope, ()), observed.get(scope, ())
+            if a != b:
+                transitions[a, b] += 1
+        single_source = {kind: sorted(scope for scope, kinds in observed.items() if kinds == (kind,))
+                         for kind in KINDS}
+        count = sum(map(len, single_source.values()))
+        if count:
+            newly_single_source = sum(previous.get(scope) != (kind,)
+                                      for kind, scopes in single_source.items() for scope in scopes)
+            queue.append({'appId': app, 'resourceId': resource, 'singleSourceScopeCount': count,
+                          'newSingleSourceScopeCount': newly_single_source, 'singleSourceScopes': single_source,
+                          'scopeEvidence': new.pairs[pair]})
+    queue.sort(key=lambda row: (-(len(row['singleSourceScopes'][source]) if source else row['singleSourceScopeCount']),
+                               -row['newSingleSourceScopeCount'], row['appId'], row['resourceId']))
+    matching = [row for row in queue if source is None or row['singleSourceScopes'][source]]
+    return {
+        'format': 'TokenForgeCatalogScopeGaps', 'schemaVersion': 1,
+        'baseline': {'bundleSha256': baseline_pin, **baseline},
+        'current': {'bundleSha256': current_pin, **current},
+        'scopeSupportChanges': [{'before': list(a), 'current': list(b), 'count': count}
+                                for (a, b), count in sorted(transitions.items())],
+        'queueSelection': {'source': source, 'totalPairs': len(queue), 'matchingPairs': len(matching),
+                           'limit': limit or None},
+        'reviewQueue': matching[:limit] if limit else matching,
+        'meaning': 'Counts use exact verified client, resource, and case-sensitive scope tuples. '
+                   'Source combinations describe only supplied historical evidence. Missing evidence does not '
+                   'establish absence, and overlap does not establish independent corroboration or current access.',
+    }
+
+
 def report(args):
     old = round_coverage(args.catalog_repo, args.baseline, args.baseline_sha256, attribute_sources=args.sources)
     new = round_coverage(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, attribute_sources=args.sources)
     require_adjacent(old.receipt, new.receipt, args.baseline_sha256)
+    if args.scope_gaps:
+        return scope_gaps(old, new, args.baseline_sha256, args.review_bundle_sha256,
+                          args.scope_gap_limit if args.scope_gap_limit is not None else 50, args.scope_gap_source)
     if args.sources:
         totals, sources = compare_sources(old.sources, new.sources)
         def scope(coverage, pin):
@@ -471,6 +536,10 @@ def main():
     views.add_argument('--summary', action='store_true', help='Show coverage, change counts and action counts')
     views.add_argument('--app-id', type=canonical_id, help='Show one verified client and its evidence')
     views.add_argument('--sources', action='store_true', help='Attribute scope and configuration coverage to individual sources')
+    views.add_argument('--scope-gaps', action='store_true',
+                       help='Rank exact pairs by scopes with only one supplied evidence category')
+    parser.add_argument('--scope-gap-limit', type=int, help='Return up to this many queued pairs (default 50, 0 for all)')
+    parser.add_argument('--scope-gap-source', choices=KINDS, help='Rank single-category scopes from this source category')
     pair_views = parser.add_mutually_exclusive_group()
     pair_views.add_argument('--timeline', action='store_true', help='Show dated token and grant observations for one exact pair')
     pair_views.add_argument('--scope-evidence', action='store_true',
@@ -487,8 +556,12 @@ def main():
         parser.error('Use a saved report or the original round inputs')
     if args.rebase and not (args.candidate and args.previous_candidate):
         parser.error('Use --rebase with a pinned current and previous candidate')
-    if args.sources and (args.saved_report or args.candidate or args.previous_candidate):
-        parser.error('Use --sources with the two pinned input rounds')
+    if (args.sources or args.scope_gaps) and (args.saved_report or args.candidate or args.previous_candidate):
+        parser.error('Use --sources or --scope-gaps with the two pinned input rounds')
+    if (args.scope_gap_limit is not None or args.scope_gap_source) and not args.scope_gaps:
+        parser.error('Use scope gap options with --scope-gaps')
+    if args.scope_gap_limit is not None and args.scope_gap_limit < 0:
+        parser.error('--scope-gap-limit must be zero or positive')
     pair_view = args.timeline or args.scope_evidence
     if pair_view and (not args.resource_id or not args.app_id or args.saved_report or args.candidate or args.previous_candidate):
         parser.error('Use --timeline or --scope-evidence with pinned rounds and an exact --app-id and --resource-id')

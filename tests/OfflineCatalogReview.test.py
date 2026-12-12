@@ -271,6 +271,39 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(by_scope['example.Read']['tokenEvents'], [])
         self.assertEqual(by_scope['example.Read']['grantAddedEvents'], [2])
         self.assertEqual(by_scope['Removed.Read']['grantRemovedEvents'], [3])
+        gap_args = [*args, '--scope-gaps']
+        raw_gaps = subprocess.check_output(gap_args, timeout=20)
+        self.assertEqual(raw_gaps, subprocess.check_output(gap_args, timeout=20))
+        gaps = json.loads(raw_gaps)
+        self.assertEqual(gaps['current']['pairsWithoutNamedScopes'], 1)
+        self.assertFalse(gaps['baseline']['directoryGrantInputSupplied'])
+        self.assertTrue(gaps['current']['directoryGrantInputSupplied'])
+        by_source_combination = {tuple(row['sources']): row['count']
+                                 for row in gaps['current']['pairScopeCountsBySourceCombination']}
+        self.assertEqual(by_source_combination, {
+            ('tokenObservation', 'directoryGrantEvent'): 1, ('tokenObservation',): 1,
+            ('directoryGrantEvent',): 2, ('publishedPermissionClaim',): 2,
+        })
+        first_gap, second_gap = gaps['reviewQueue']
+        self.assertEqual((first_gap['appId'], first_gap['resourceId']), (APP, RESOURCE))
+        self.assertEqual(first_gap['singleSourceScopeCount'], 4)
+        self.assertEqual(first_gap['newSingleSourceScopeCount'], 2)
+        self.assertEqual(first_gap['singleSourceScopes'], {
+            'tokenObservation': ['openid'], 'publishedPermissionClaim': ['Declared.Read'],
+            'directoryGrantEvent': ['Removed.Read', 'example.Read'],
+        })
+        self.assertEqual((second_gap['appId'], second_gap['resourceId']), (RESOURCE, APP))
+        selected = json.loads(subprocess.check_output(
+            [*gap_args, '--scope-gap-source', 'tokenObservation', '--scope-gap-limit', '1'], timeout=20))
+        self.assertEqual(selected['current'], gaps['current'])
+        self.assertEqual(selected['queueSelection'], {
+            'source': 'tokenObservation', 'totalPairs': 2, 'matchingPairs': 1, 'limit': 1,
+        })
+        self.assertEqual(selected['reviewQueue'], [first_gap])
+        self.assertEqual(gaps['scopeSupportChanges'], [
+            {'before': [], 'current': ['directoryGrantEvent'], 'count': 2},
+            {'before': ['tokenObservation'], 'current': ['tokenObservation', 'directoryGrantEvent'], 'count': 1},
+        ])
         grant_only = json.loads(subprocess.check_output(
             [*args, '--timeline', '--app-id', RESOURCE, '--resource-id', RESOURCE], timeout=20))
         event, = grant_only['events']

@@ -255,21 +255,19 @@ def check_freshness_pilot(directory, command):
     revision = git("rev-parse", "HEAD")
     scripts = Path(__file__).resolve().parents[1] / "scripts"
 
-    def reviewed_capture(name, value, day, kind):
-        capture = directory / (name + "-capture.json")
-        review = directory / (name + "-review.json")
-        write(capture, {"appId": APP, "signInAudience": value})
-        source = {"kind": kind, "file": capture.name, "sha256": digest(capture), "evidenceDate": day}
-        if kind == "publicDirectoryReadback":
-            source["url"] = "https://example.invalid/historical-capture"
-        write(review, {"format": "TokenForgeReviewedConfigurationEvidence", "schemaVersion": 1,
-                       "catalogCommit": revision, "sources": [source], "claims": [
-                           {"appId": APP, "field": "SignInAudience", "value": value,
-                            "locator": "signInAudience", "sourceSha256": source["sha256"]},
-                       ]})
-        return review
+    value = "AzureADMultipleOrgs"
+    capture = directory / "historical-capture.json"
+    review = directory / "historical-review.json"
+    write(capture, {"appId": APP, "signInAudience": value})
+    source = {"kind": "publicDirectoryReadback", "file": capture.name, "sha256": digest(capture),
+              "evidenceDate": "2020-02-24", "url": "https://example.invalid/historical-capture"}
+    write(review, {"format": "TokenForgeReviewedConfigurationEvidence", "schemaVersion": 1,
+                   "catalogCommit": revision, "sources": [source], "claims": [
+                       {"appId": APP, "field": "SignInAudience", "value": value,
+                        "locator": "signInAudience", "sourceSha256": source["sha256"]},
+                   ]})
 
-    def audit(name, review, *arguments):
+    def audit(name, *arguments):
         path = directory / (name + ".json")
         path.write_bytes(subprocess.check_output([
             sys.executable, "-B", scripts / "Measure-TokenForgeObservedClientAudit.py", "--catalog-repo", directory,
@@ -278,15 +276,20 @@ def check_freshness_pilot(directory, command):
         ], timeout=15))
         return path
 
-    value = "AzureADMultipleOrgs"
-    before = audit("baseline", reviewed_capture("baseline", value, "2020-02-24", "publicDirectoryReadback"))
+    before = audit("baseline")
+    readback = directory / "readback.json"
+    write(readback, {"format": "TokenForgeApprovedConfigurationReadback", "schemaVersion": 1,
+                     "catalogCommit": revision, "records": [{"appId": APP, "observedOn": "2026-12-03",
+                         "recordKind": "applicationRegistration", "signInAudience": value,
+                         "identifierUris": [f"api://{APP}"]}]})
     grant = directory / "consent.json"
     write(grant, {"Format": "TokenForgeGrantConsentAuditInput", "SchemaVersion": 2, "Events": [{
         "Activity": "Add delegated permission grant", "ObservedAt": "2026-12-03T00:00:00Z", "Result": "success",
         "ClientAppId": APP, "ResourceAppId": RESOURCE, "GrantId": None,
         "ScopesBefore": [], "ScopesAfter": ["Consent.Read"],
     }]})
-    current = audit("current", reviewed_capture("current", value, "2026-12-03", "approvedDirectoryReadback"),
+    current = audit("current", "--approved-configuration-readback", readback,
+                    "--approved-configuration-readback-sha256", digest(readback),
                     "--approved-grant-audit", grant)
     comparison = json.loads(subprocess.check_output([
         sys.executable, "-B", scripts / "Compare-TokenForgeObservedClientAudits.py", "--baseline", before,
@@ -304,8 +307,10 @@ def check_freshness_pilot(directory, command):
                "--private-scope-audit", current]
     cli = json.loads(subprocess.check_output([*command, "catalog", "get", *options,
                                               "--id", APP, "--resource", RESOURCE], timeout=15))
-    source, = cli["Audit"]["Metadata"]["SignInAudience"]["claims"]
-    assert source["source"]["evidenceDate"] == "2026-12-03"
+    metadata = cli["Audit"]["Metadata"]
+    assert sorted(claim["source"]["evidenceDate"] for claim in metadata["SignInAudience"]["claims"]) == [
+        "2020-02-24", "2026-12-03"]
+    assert metadata["IdentifierUris"]["claims"][0]["value"] == [f"api://{APP}"]
     assert cli["Audit"]["TenantConsentEvidence"]["observations"][0]["ScopesAfter"] == ["Consent.Read"]
     assert cli["Audit"]["PublishedPermissionClaims"][0]["scopes"] == ["Declared.Read"]
     assert cli["Audit"]["TokenScopeObservations"][0]["Scopes"] == ["Observed.Read"]

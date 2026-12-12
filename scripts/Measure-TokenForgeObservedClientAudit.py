@@ -197,6 +197,46 @@ def read_configuration(path, digest, revision):
     }
 
 
+def read_approved_configuration(path, digest, revision):
+    """Read minimized, operator-approved facts without a per-claim transcription."""
+    document = decode(pinned_configuration_bytes(path, digest))
+    if (document.keys() != {'format', 'schemaVersion', 'catalogCommit', 'records'}
+            or document['format'] != 'TokenForgeApprovedConfigurationReadback'
+            or type(document['schemaVersion']) is not int or document['schemaVersion'] != 1
+            or document['catalogCommit'] != revision or not isinstance(document['records'], list)):
+        raise ValueError('Invalid approved configuration readback or catalog pin')
+    claims = {}
+    seen = set()
+    for row in document['records']:
+        app_id, day, record_kind = (row[key] for key in ('appId', 'observedOn', 'recordKind'))
+        supported = {'appId', 'observedOn', 'recordKind', 'signInAudience'}
+        if record_kind == 'applicationRegistration':
+            supported.add('identifierUris')
+        elif record_kind != 'applicationBackedServicePrincipal':
+            raise ValueError('Unsupported approved readback record kind')
+        if (not app_id_is_canonical(app_id) or not isinstance(day, str)
+                or date.fromisoformat(day).isoformat() != day or row.keys() - supported):
+            raise ValueError('Invalid approved readback identity, date or field')
+        normalized = canonical(row)
+        if normalized in seen:
+            raise ValueError('Duplicate approved readback record')
+        seen.add(normalized)
+        audience = row.get('signInAudience')
+        if audience is not None and audience not in AUDIENCES:
+            raise ValueError('Invalid approved readback signInAudience')
+        identifiers = row.get('identifierUris')
+        if identifiers is not None and (not isinstance(identifiers, list)
+                or not all(isinstance(uri, str) and urlsplit(uri).scheme for uri in identifiers)):
+            raise ValueError('Invalid approved readback identifierUris')
+        source = {'kind': 'approvedDirectoryReadback', 'sha256': digest,
+                  'recordKind': record_kind, 'evidenceDate': day}
+        app_claims = claims.setdefault(app_id, [])
+        for key, field in (('signInAudience', 'SignInAudience'), ('identifierUris', 'IdentifierUris')):
+            if row.get(key) is not None:
+                app_claims.append((field, row[key], {**source, 'locator': key}))
+    return claims, {'kind': 'approvedConfigurationReadback', 'sha256': digest}
+
+
 def read_consent(path):
     if not path.is_file():
         raise ValueError('The approved grant audit must be a regular file')
@@ -214,7 +254,7 @@ def read_consent(path):
 
 
 def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
-                configuration=None, configuration_source=None):
+                configuration=None, configuration_sources=()):
     paths = sorted(path for path in regular_files(catalog)
                    if WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path))
     ledger = build_coverage(catalog, paths, ())
@@ -266,7 +306,7 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
         for name in sorted(additional_apps.get(app_id, ())):
             add_claim(fields, 'Name', name, additional_source)
             add_claim(fields, 'Ownership', 'Microsoft', additional_source)
-        if configuration_source:
+        if configuration_sources:
             configuration_baseline.append({'after': describe(fields)})
         for field, value, source in configuration.get(app_id, ()):
             add_claim(fields, field, value, source, explicit_empty=True)
@@ -279,7 +319,7 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
         'format': 'TokenForgeObservedClientAudit', 'schemaVersion': 1,
         'catalog': ledger['catalog'],
         'scopeSources': scope['sources'],
-        'additionalSources': [source for source in (additional_source, consent_source, configuration_source) if source],
+        'additionalSources': [source for source in (additional_source, consent_source, *configuration_sources) if source],
         'clients': clients,
         'pairs': [{'AppId': app_id, 'ResourceId': resource_id,
                    'publishedPermissionClaims': declared.get((app_id, resource_id), []),
@@ -309,7 +349,7 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
         },
         'disclaimer': scope['disclaimer'],
     }
-    if configuration_source:
+    if configuration_sources:
         scoped_clients = {client['AppId'] for client in clients}
         if outside := set(configuration) - scoped_clients:
             raise ValueError(f'Reviewed configuration includes AppIds outside this cohort: {", ".join(sorted(outside))}')
@@ -336,11 +376,16 @@ def main():
     parser.add_argument('--reviewed-configuration', type=Path,
                         help='Local exact-AppId claim review referencing hash-pinned captures')
     parser.add_argument('--reviewed-configuration-sha256')
+    parser.add_argument('--approved-configuration-readback', type=Path,
+                        help='Local approved minimized registration or service-principal readback')
+    parser.add_argument('--approved-configuration-readback-sha256')
     args = parser.parse_args()
     if bool(args.microsoft_first_party_table) != bool(args.microsoft_table_sha256):
         parser.error('Supply the Microsoft Learn capture and its independently recorded SHA-256 together')
     if bool(args.reviewed_configuration) != bool(args.reviewed_configuration_sha256):
         parser.error('Supply the reviewed configuration manifest and its independently recorded SHA-256 together')
+    if bool(args.approved_configuration_readback) != bool(args.approved_configuration_readback_sha256):
+        parser.error('Supply the approved configuration readback and its independently recorded SHA-256 together')
     try:
         catalog = OfflineCatalog(args.catalog_repo, args.catalog_commit)
         apps = {}
@@ -350,11 +395,18 @@ def main():
             source = {'kind': 'microsoftFirstPartyTable', 'url': MICROSOFT_TABLE,
                       'sha256': args.microsoft_table_sha256}
         consent, consent_source = read_consent(args.approved_grant_audit) if args.approved_grant_audit else ((), None)
-        configuration, configuration_source = ({}, None)
+        configuration, configuration_sources = {}, []
         if args.reviewed_configuration:
-            configuration, configuration_source = read_configuration(
+            configuration, metadata_source = read_configuration(
                 args.reviewed_configuration, args.reviewed_configuration_sha256, args.catalog_commit)
-        report = build_audit(catalog, apps, source, consent, consent_source, configuration, configuration_source)
+            configuration_sources.append(metadata_source)
+        if args.approved_configuration_readback:
+            readback, readback_source = read_approved_configuration(args.approved_configuration_readback,
+                args.approved_configuration_readback_sha256, args.catalog_commit)
+            configuration_sources.append(readback_source)
+            for app_id, claims in readback.items():
+                configuration.setdefault(app_id, []).extend(claims)
+        report = build_audit(catalog, apps, source, consent, consent_source, configuration, configuration_sources)
         print(json.dumps(report, sort_keys=True, indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f'error: {exc}\n')

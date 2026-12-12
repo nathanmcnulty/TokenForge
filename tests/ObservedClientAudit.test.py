@@ -131,6 +131,31 @@ class ObservedClientAuditTests(unittest.TestCase):
         (self.repo / 'reviewed-capture.json').write_text('modified', encoding='utf-8')
         self.run_audit(*args, success=False)
 
+    def test_approved_configuration_readback_only_accepts_minimized_exact_records(self):
+        path = self.repo / 'approved.json'
+        baseline = {'appId': CLIENT, 'observedOn': '2026-12-03', 'recordKind': 'applicationRegistration',
+                    'signInAudience': 'AzureADMultipleOrgs', 'identifierUris': []}
+
+        def run(*rows, success=True):
+            self.write(path.name, {'format': 'TokenForgeApprovedConfigurationReadback', 'schemaVersion': 1,
+                                   'catalogCommit': self.pin, 'records': rows})
+            return self.run_audit('--approved-configuration-readback', path,
+                                  '--approved-configuration-readback-sha256',
+                                  hashlib.sha256(path.read_bytes()).hexdigest(), success=success)
+
+        newer = {'appId': CLIENT, 'observedOn': '2026-12-04', 'recordKind': 'applicationBackedServicePrincipal',
+                 'signInAudience': 'AzureADandPersonalMicrosoftAccount'}
+        report = json.loads(run(baseline, newer))
+        row, = report['clients']
+        self.assertEqual(row['after']['IdentifierUris']['claims'][0]['value'], [])
+        self.assertEqual(row['after']['SignInAudience']['status'], 'conflicting')
+        for rows in ((baseline, baseline),
+                     ({**newer, 'identifierUris': []},),
+                     ({**newer, 'servicePrincipalNames': []},),
+                     ({**newer, 'appId': EXCLUDED},),
+                     ({**baseline, 'identifierUris': ''},)):
+            run(*rows, success=False)
+
     def test_enrichment_preserves_sources_conflicts_and_observed_rows(self):
         capture, digest = self.capture()
         args = ('--microsoft-first-party-table', capture, '--microsoft-table-sha256', digest)

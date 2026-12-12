@@ -243,3 +243,17 @@ fields as unknown. In exact CLI and MCP lookup, the date is under
 The Linux scope-evidence suite rehearses this intake, comparison and CLI/MCP
 readback using synthetic configuration and consent records. A real tenant
 pilot needs approved retained inputs for the selected clients and pairs.
+
+For approved records already in minimized form, pass
+`--approved-configuration-readback "$readback"` and
+`--approved-configuration-readback-sha256 "$readback_sha256"` to the audit
+command. This input can accompany the historical reviewed configuration so
+the audit retains both dates. Its format is
+`TokenForgeApprovedConfigurationReadback`, with integer `schemaVersion` 1,
+the full `catalogCommit`, and a `records` array. Each record needs an exact
+`appId`, `observedOn` in UTC `YYYY-MM-DD` form, and `recordKind` of
+`applicationRegistration` or `applicationBackedServicePrincipal`. Either
+kind may carry `signInAudience`. Only a registration record may carry
+`identifierUris`. Omit unavailable values or use `null`. An empty
+`identifierUris` array means the registration explicitly reported no URIs.
+Keep the approved input and its digest local.

@@ -16,6 +16,7 @@ from tokenforge_refresh_sources import SourceCoverage, compare_sources
 rounds = import_module('Run-TokenForgeCatalogReview')
 staging = import_module('Stage-TokenForgeCatalogAudienceReview')
 KINDS = ('tokenObservation', 'publishedPermissionClaim', 'directoryGrantEvent')
+TOKEN_ONLY_FILTER = 'tokenOnly'
 MAX_TIMELINE_PAIRS = 50
 
 
@@ -84,7 +85,13 @@ def require_adjacent(old, new, baseline_pin):
 
 def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=None, previous=None, selection=None,
                    audit_verifier=None):
-    catalog, receipt, audit, cases, plan = pinned_round(repo, path, pin, catalog_pins, audit_verifier)
+    snapshot = pinned_round(repo, path, pin, catalog_pins, audit_verifier)
+    return coverage_from_round(path, snapshot, attribute_sources=attribute_sources, previous=previous,
+                               selection=selection)
+
+
+def coverage_from_round(path, snapshot, *, attribute_sources=False, previous=None, selection=None):
+    catalog, receipt, audit, cases, plan = snapshot
     files = receipt['files']
     comparison = decode(rounds.file_bytes(path / 'comparison.json', rounds.MAX_FILE, files['comparison.json']))
     coverage_inputs = rounds.digest(canonical((
@@ -339,8 +346,9 @@ def token_freshness(args):
     verifier = rounds.AuditVerifier()
     baseline_catalog, old_receipt, old_audit, _, _ = pinned_round(
         args.catalog_repo, args.baseline, args.baseline_sha256, catalog_pins, verifier)
-    current_catalog, new_receipt, new_audit, _, plan = pinned_round(
+    snapshot = pinned_round(
         args.catalog_repo, args.review_bundle, args.review_bundle_sha256, catalog_pins, verifier)
+    current_catalog, new_receipt, new_audit, _, plan = snapshot
     require_adjacent(old_receipt, new_receipt, args.baseline_sha256)
     verified = set(baseline_catalog.partition(True)['Applications'])
     current_verified = verified if current_catalog.commit == baseline_catalog.commit else set(
@@ -351,6 +359,9 @@ def token_freshness(args):
     stale_days = args.token_freshness_days if args.token_freshness_days is not None else plan['staleAfterDays']
     before = token_dates(old_audit, as_of, stale_days)
     current = token_dates(new_audit, as_of, stale_days)
+    if args.token_freshness_token_only:
+        coverage = coverage_from_round(args.review_bundle, snapshot)
+        support = {pair: scope_support(sources) for pair, sources in coverage.pairs.items()}
 
     def totals(receipt, pin, rows):
         return {
@@ -372,6 +383,10 @@ def token_freshness(args):
         if old_state != new_state:
             transitions[old_state, new_state] += 1
         if new is None or new_state != 'recent' or new['latestFuture'] is not None:
+            if args.token_freshness_token_only and (
+                new is None or support.get((app, resource), {}).get(scope) != ('tokenObservation',)
+            ):
+                continue
             queue.append({'appId': app, 'resourceId': resource, 'scope': scope, 'baseline': old, 'current': new})
     queue.sort(key=lambda row: (
         0 if row['current'] and row['current']['latestFuture'] else 1 if row['current'] else 2,
@@ -386,6 +401,7 @@ def token_freshness(args):
         'statusChanges': [{'baseline': old, 'current': new, 'count': count}
                           for (old, new), count in sorted(transitions.items())],
         'matchingReviewItems': len(queue), 'reviewLimit': limit or None,
+        **({'reviewFilter': TOKEN_ONLY_FILTER} if args.token_freshness_token_only else {}),
         'reviewQueue': queue[:limit] if limit else queue,
         'meaning': 'Freshness measures UTC dates of supplied token observations. Future-dated observations do not '
                    'contribute to age. Absence from a round does not demonstrate revocation or loss of access.',
@@ -551,9 +567,12 @@ def queue_pairs(args):
     common = {'baseline', 'current', 'reviewQueue', 'meaning'}
     freshness = isinstance(packet, dict) and packet.get('format') == 'TokenForgeCatalogTokenFreshness'
     if freshness:
+        filter_keys = {'reviewFilter'} if 'reviewFilter' in packet else set()
         rounds.validate_header(packet, 'TokenForgeCatalogTokenFreshness', common | {
             'asOf', 'staleAfterDays', 'statusChanges', 'matchingReviewItems', 'reviewLimit',
-        })
+        } | filter_keys)
+        if filter_keys and packet['reviewFilter'] != TOKEN_ONLY_FILTER:
+            raise rounds.ReviewInputError('The saved freshness queue has an invalid review filter')
         matching, limit = packet['matchingReviewItems'], packet['reviewLimit']
         stale_days = packet['staleAfterDays']
         if type(stale_days) is not int or not 1 <= stale_days <= 3650:
@@ -595,6 +614,8 @@ def queue_pairs(args):
                         staleAfterDays=stale_days, matchingScopeRows=matching,
                         materializedScopeRows=len(rows),
                         matchingPairs=len(ranked) if len(rows) == matching else None)
+        if filter_keys:
+            metadata['reviewFilter'] = packet['reviewFilter']
     return pairs, metadata
 
 
@@ -838,6 +859,8 @@ def main():
                        help='Verify audit grant rows against the retained captures and pinned token cohort')
     parser.add_argument('--token-freshness-days', type=int, help='Use this stale threshold in days instead of the current plan')
     parser.add_argument('--token-freshness-limit', type=int, help='Return up to this many review items (default 50, 0 for all)')
+    parser.add_argument('--token-freshness-token-only', action='store_true',
+                        help='Queue only stale or future-dated scopes supported solely by current token observations')
     parser.add_argument('--scope-gap-limit', type=int, help='Return up to this many queued pairs (default 50, 0 for all)')
     parser.add_argument('--scope-gap-source', choices=KINDS, help='Rank single-category scopes from this source category')
     pair_views = parser.add_mutually_exclusive_group()
@@ -866,7 +889,8 @@ def main():
     if (args.sources or args.scope_gaps or args.token_freshness or args.token_provenance or args.grant_provenance) and (
             args.saved_report or args.candidate or args.previous_candidate):
         parser.error('Use source, scope gap, freshness, and provenance views with the two pinned input rounds')
-    if (args.token_freshness_days is not None or args.token_freshness_limit is not None) and not args.token_freshness:
+    if (args.token_freshness_days is not None or args.token_freshness_limit is not None
+            or args.token_freshness_token_only) and not args.token_freshness:
         parser.error('Use token freshness options with --token-freshness')
     if args.token_freshness_days is not None and not 1 <= args.token_freshness_days <= 3650:
         parser.error('--token-freshness-days must be from 1 to 3650')

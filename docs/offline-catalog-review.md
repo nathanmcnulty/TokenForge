@@ -404,12 +404,25 @@ defaults to 50 items. Use `--token-freshness-limit 0` to see the entire
 queue. A missing observation does not establish a revocation, and the
 signature flag records what the supplied evidence says.
 
+Add `--token-freshness-token-only` to queue stale scopes and scopes with
+future-dated observations whose only support in the supplied current
+evidence is token observations. The filter uses the scope-gap categories
+for each exact app/resource pair and case-sensitive scope. A pinned
+catalog declaration or a named scope in the before or after values of a
+retained directory grant event excludes that tuple. Tuples without a
+current token observation are omitted. These categories describe the
+supplied evidence and establish neither consent nor access.
+The filter applies before the review limit. Round totals and status
+changes still cover all observations in the pinned rounds.
+
 Save the freshness report and its SHA-256 to use it with `--pair-queue`.
 The drill-down opens each app/resource pair once, in order of its first
 appearance in the freshness queue. It reports the original scope-row
 counts alongside the distinct pairs. When the saved report contains only
 some of the matching scope rows, the total count of distinct pairs is
 unknown. Use `--token-freshness-limit 0` when saving a complete queue.
+Filtered reports and their drill-down queue metadata include
+`"reviewFilter": "tokenOnly"`.
 
 ### Verify token observation provenance
 

@@ -2,6 +2,7 @@
 """Prepare, verify and review immutable, private TokenForge evidence rounds."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import date
 import hashlib
 from importlib import import_module
@@ -26,6 +27,7 @@ MAX_RECEIPT = 4 * 1024 * 1024
 MAX_FILE = 128 * 1024 * 1024
 MAX_BUNDLE = 512 * 1024 * 1024
 MAX_INTAKE = 64 * 1024 * 1024
+HASH_CHUNK_BYTES = 1024 * 1024
 CASE_STATES = {'open', 'acknowledged', 'needsFollowup', 'cleared', 'outsideCurrentCohort'}
 CASE_REASONS = ('conflict', 'staleObservation', 'unknown', 'observationDateUnknown')
 
@@ -50,18 +52,43 @@ def plain_date(value):
     return date.fromisoformat(value)
 
 
-def file_bytes(path, limit, expected=None):
+@contextmanager
+def open_evidence(path, limit):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ReviewInputError('Evidence input must be a bounded regular file')
+        yield stream
+
+
+def require_digest(actual, expected):
+    if not isinstance(expected, str) or not SHA256.fullmatch(expected) or actual != expected:
+        raise ReviewInputError('Evidence digest does not match its independent pin')
+
+
+def file_bytes(path, limit, expected=None):
+    with open_evidence(path, limit) as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise ReviewInputError('Evidence input exceeds its size limit')
-    if expected is not None and (not isinstance(expected, str) or not SHA256.fullmatch(expected)
-                                 or digest(raw) != expected):
-        raise ReviewInputError('Evidence digest does not match its independent pin')
+    if expected is not None:
+        require_digest(digest(raw), expected)
     return raw
+
+
+def file_digest(path, limit, expected=None):
+    checksum = hashlib.sha256()
+    size = 0
+    with open_evidence(path, limit) as stream:
+        while chunk := stream.read(min(HASH_CHUNK_BYTES, limit - size + 1)):
+            size += len(chunk)
+            if size > limit:
+                raise ReviewInputError('Evidence input exceeds its size limit')
+            checksum.update(chunk)
+    actual = checksum.hexdigest()
+    if expected is not None:
+        require_digest(actual, expected)
+    return actual, size
 
 
 def private_write(path, raw):
@@ -249,10 +276,11 @@ def inventory(root):
                 raise ReviewInputError('Review bundle contains an invalid object or too many files')
             if relative == 'BUNDLE.json':
                 continue
-            total += info.st_size
-            if total > MAX_BUNDLE:
+            if total + info.st_size > MAX_BUNDLE:
                 raise ReviewInputError('Review bundle exceeds its aggregate byte limit')
-            result[relative] = digest(file_bytes(path, MAX_FILE))
+            checksum, size = file_digest(path, min(MAX_FILE, MAX_BUNDLE - total))
+            result[relative] = checksum
+            total += size
     return result
 
 
@@ -263,9 +291,10 @@ class AuditVerifier:
         self.previous = None
 
     def read(self, path, pin):
-        raw = file_bytes(path, MAX_FILE, pin)
         if self.previous is not None and self.previous[0] == pin:
+            file_digest(path, MAX_FILE, pin)
             return self.previous[1:]
+        raw = file_bytes(path, MAX_FILE, pin)
         audit = decode(raw)
         return audit, compare_tool.audit_index(audit)
 

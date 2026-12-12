@@ -179,7 +179,7 @@ def import_candidate(root, outer, git, repository):
     files = outer['files']
     revision = outer['candidateCommit']
     bundle = root / 'candidate.bundle'
-    rounds.file_bytes(bundle, rounds.MAX_FILE, files['candidate.bundle'])
+    rounds.file_digest(bundle, rounds.MAX_FILE, files['candidate.bundle'])
     references = git._read('bundle', 'unbundle', str(bundle.resolve())).decode().splitlines()
     if references != [f'{revision} {REF}']:
         raise ERROR('The Git bundle must contain exactly the private candidate reference')

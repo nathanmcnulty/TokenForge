@@ -13,3 +13,7 @@ Use deterministic scripts and structured summaries for routine validation. Selec
 Use Maximum reasoning (`max`) when delegating to Luna. Use Luna for running deterministic scripts, assessing outputs, token/metadata analysis, and read-only investigation with clear acceptance criteria. Production code, scripts, and tests should be implemented by the primary agent or Sol; do not delegate coding to Luna unless the user explicitly requests it. Use Sol for security reviews, architectural decisions, and failures that need deeper investigation. Delegate only when authorized by the user or these instructions, and give agents narrow file ownership.
 
 The local validation runner is `scripts/Invoke-TokenForgeLocalValidation.ps1`. It never builds, installs dependencies, dispatches Actions, or performs live authentication. Weekly is a focused report/recipe/bootstrap check; Native is the broader Linux package check; ReleaseGuards checks release validators. Invoke it in a fresh PowerShell process with an existing trusted Linux package when required.
+
+# Evidence retention
+
+For catalog, discovery, or audit evidence, check the TokenForge memory note `evidence/index.md` before requesting an input location. Archive reusable evidence and its checksums on persistent storage before closing the work, then add its locator and source pin to that index. Follow [the evidence retention runbook](docs/evidence-retention.md).

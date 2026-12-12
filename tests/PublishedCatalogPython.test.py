@@ -1,5 +1,7 @@
 """Build both Python artifacts and smoke-test their installed wheels on Linux."""
 
+import hashlib
+import json
 from pathlib import Path
 import runpy
 import shlex
@@ -69,6 +71,24 @@ def smoke(executable):
             for app in ids
         ]
 
+    export = Path("Retained scope export.json")
+    manifest = Path("Trusted scope manifest.json")
+    resource = contract["RESOURCE"]
+    app = ids[0].lower()
+    export.write_text(json.dumps({"SchemaVersion": 1,
+        "Disclaimer": "Observed scopes are session/tenant dependent, not universal consent or guaranteed API access.",
+        "Observations": [{"ClientId": app, "ResourceId": resource, "ObservedAt": "2026-11-22T12:00:00Z",
+                          "Scopes": ["Observed.Read"], "Evidence": "AnonymousTenantTokenObservation",
+                          "SignatureValidated": False}]}))
+    manifest.write_text(json.dumps({"SchemaVersion": 2, "CatalogRevision": data["revision"],
+        "Files": {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in contract["FILES"]},
+        "PublicScopeExportSha256": hashlib.sha256(export.read_bytes()).hexdigest()}))
+    public = PublishedCatalog(snapshot, data["revision"], executable=executable, trusted_manifest=manifest)
+    scope_pairs = [(app, resource), (ids[2], resource), (app, resource)]
+    result = public.get_scope_evidence_batch(scope_pairs, public_scope_export=export, evidence_summary=True)["Results"]
+    assert result[0] == result[2] and result[1]["Result"]["AnonymousObservations"] == []
+    assert result[0]["Result"]["AnonymousObservations"][0]["Scopes"] == ["Observed.Read"]
+
     missing = PublishedCatalog("Missing snapshot", data["revision"], executable=executable)
     error = expect_error(subprocess.CalledProcessError, missing.search, "non-zero exit status")
     assert error.returncode > 0
@@ -86,7 +106,7 @@ def smoke(executable):
         expect_error(CatalogResultError, bad.search, message)
 
     print(f"Installed smoke passed {len(data['searches'])} searches, "
-          f"{len(data['details'])} single lookups, 2 batch comparisons and 5 failure cases.", flush=True)
+          f"{len(data['details'])} single lookups, 2 batch comparisons, pinned scope batch and 5 failure cases.", flush=True)
 
 
 def run(*args, cwd):

@@ -166,6 +166,13 @@ preserves input order and duplicates. Each result is the same payload
 returned by `catalog get` for its pair, including empty evidence for a
 lookup with no match in the supplied export.
 
+In PowerShell, use `Find-TokenForgeApplicationEvidence -ScopePairs`
+with an array of the same `APP_GUID/RESOURCE_GUID` strings. Supply
+`-TrustedManifestPath` and either `-PublicScopeExportPath` or
+`-PrivateScopeAuditPath`. The Python binding offers
+`PublishedCatalog.get_scope_evidence_batch` and uses a sequence of
+`(app_id, resource_id)` pairs.
+
 ### Add reviewed application configuration
 
 Use `--reviewed-configuration` and `--reviewed-configuration-sha256` with

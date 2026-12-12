@@ -211,6 +211,63 @@ class PublishedCatalog:
                 raise CatalogResultError("Catalog batch lookup returned an unexpected application")
         return batch
 
+    def get_scope_evidence_batch(self, pairs, *, public_scope_export=None, private_scope_audit=None,
+                                 include_non_verified=False, evidence_summary=False):
+        """Return pinned scope evidence for 1–25 exact (AppId, ResourceId) pairs."""
+        if self._trusted_manifest is None or (public_scope_export is None) == (private_scope_audit is None):
+            raise ValueError("Supply a trusted manifest and exactly one scope evidence input")
+        if isinstance(pairs, (str, bytes)):
+            raise TypeError("Pass pairs as an iterable of (AppId, ResourceId) tuples")
+        pairs = list(islice(pairs, _MAX_BATCH_IDS + 1))
+        if not 1 <= len(pairs) <= _MAX_BATCH_IDS:
+            raise ValueError(f"Pass from 1 to {_MAX_BATCH_IDS} application/resource pairs")
+        ids = []
+        for pair in pairs:
+            if (not isinstance(pair, (tuple, list)) or len(pair) != 2 or
+                    any(not isinstance(value, str) or not _APP_ID.fullmatch(value) or
+                        not any(char not in "0-" for char in value) for value in pair)):
+                raise ValueError("Each pair must contain two non-empty hyphenated GUIDs")
+            ids.append((pair[0].lower(), pair[1].lower()))
+        private = private_scope_audit is not None
+        options = (["--private-scope-audit", os.path.abspath(private_scope_audit)] if private
+                   else ["--public-scope-export", os.path.abspath(public_scope_export)])
+        if evidence_summary:
+            options.append("--evidence-summary")
+        for app, resource in ids:
+            options.extend(("--pair", f"{app}/{resource}"))
+        batch = self._read_result("get-scope-many", options, include_non_verified)
+        self._validate_version(batch)
+        rows = batch.get("Results")
+        if batch.get("CatalogRevision") != self._revision or not isinstance(rows, list) or len(rows) != len(ids):
+            raise CatalogResultError("Invalid scope evidence batch envelope")
+        for pair, row in zip(ids, rows):
+            self._validate_scope_pair(row, pair)
+            detail = row.get("Result")
+            self._validate_version(detail, 2 if private else 1)
+            self._validate_scope_pair(detail, pair)
+            observations = detail.get("AnonymousObservations")
+            audit, export = detail.get("Audit"), detail.get("PublicScopeExportSha256")
+            if (detail.get("CatalogRevision") != self._revision or not isinstance(observations, list)
+                    or (private and (not isinstance(audit, dict) or "PublicScopeExportSha256" not in detail or export is not None))
+                    or (not private and ("Audit" in detail or not isinstance(export, str)
+                                         or not re.fullmatch(r"[0-9a-f]{64}", export)))):
+                raise CatalogResultError("Invalid scope evidence result")
+            for observation in observations:
+                self._validate_scope_pair(observation, pair, keys=("ClientId", "ResourceId"))
+            claims = detail.get("PublishedClaims")
+            self._validate_result(claims, None, "full", False)
+            if claims["Count"] > 1 or any(app.get("AppId") != pair[0] for app in claims["Applications"]):
+                raise CatalogResultError("Scope evidence returned an unexpected application")
+            summary = detail.get("EvidenceSummary")
+            if evidence_summary and (not isinstance(summary, dict) or summary.get("SnapshotTrust") != "manifestVerified"):
+                raise CatalogResultError("Invalid scope evidence summary")
+        return batch
+
+    @staticmethod
+    def _validate_scope_pair(row, pair, *, keys=("AppId", "ResourceId")):
+        if not isinstance(row, dict) or (row.get(keys[0]), row.get(keys[1])) != pair:
+            raise CatalogResultError("Scope evidence does not match the requested application/resource pair")
+
     def _read_result(self, operation, options, include_non_verified):
         command = [
             self._executable, "catalog", operation, "--snapshot", self._snapshot,
@@ -232,12 +289,13 @@ class PublishedCatalog:
         return result
 
     @staticmethod
-    def _validate_version(result):
+    def _validate_version(result, expected=1):
         if not isinstance(result, dict):
             raise CatalogResultError("Expected a catalog result object")
         version = result.get("SchemaVersion")
-        if type(version) is not int or version != 1:
+        if type(version) is not int or version != expected:
             raise CatalogResultError("Unsupported catalog result schema version")
+
     def _query(self, operation, options, include_non_verified, page=None, projection="full", evidence_summary=False):
         result = self._read_result(operation, options, include_non_verified)
         self._validate_result(result, page, projection, evidence_summary)

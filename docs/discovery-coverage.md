@@ -49,13 +49,15 @@ measure=(python3 -B scripts/Measure-TokenForgeVerifiedCoverage.py --catalog-comm
 work=$(mktemp -d) || exit 1
 ledger="$work/coverage.json"
 "${measure[@]}" > "$work/inventory.json" || exit 1
-mapfile -t paths < <(jq -r '.scopeExports.availablePaths[]' "$work/inventory.json")
+jq -er '.scopeExports.availablePaths[]' "$work/inventory.json" > "$work/paths.txt" || exit 1
+mapfile -t paths < "$work/paths.txt" || exit 1
 chunks=()
 for path in "${paths[@]}"; do
     chunks+=(--scope-chunk "$path")
 done
 "${measure[@]}" "${chunks[@]}" --coverage-receipt coverage-shallow.json \
     --coverage-receipt coverage-deep.json > "$ledger" || exit 1
+jq -e '.scopeExports.selection == "complete"' "$ledger" > /dev/null || exit 1
 sha256sum "$ledger"
 ```
 

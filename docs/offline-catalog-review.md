@@ -308,6 +308,41 @@ evidence with no named scopes. The report flags whether a grant audit was
 supplied. A pair leaving that evidence window is a coverage change and
 does not establish revocation. Archive the packet with its pinned inputs.
 
+### Browse verified application metadata
+
+Use one pinned review bundle and the local catalog repository to see metadata
+coverage for every verified AppId, including apps outside the token audit.
+The catalog repository defaults to the current directory.
+
+```sh
+python3 -B scripts/Report-TokenForgeCatalogRefresh.py \
+  --catalog-repo "$catalog_repo" --metadata-coverage \
+  --review-bundle "$private_root/round-002" --review-bundle-sha256 "$next_round_sha256" \
+  --metadata-field SignInAudience --metadata-status unknown \
+  --metadata-basis publishedCatalog --metadata-limit 50
+```
+
+The fields are `Name`, `Ownership`, `SignInAudience`, `PublicClient`,
+`RedirectUris`, and `IdentifierUris`. Omit `--metadata-field` to include
+all six. Use `--metadata-status` with a single selected field. The status
+`unknown` means the supplied evidence has no value. `observed` means it
+supports one distinct value, and `conflicting` means it contains multiple
+distinct values. Observed `SignInAudience` describes the configured
+audience. Ownership and consent require their own evidence.
+
+The per-app basis is `reviewAudit` for audited clients and
+`publishedCatalog` for apps using the published catalog fallback.
+`statusCounts` covers the selected fields across all verified apps and
+within each basis, including zero counts. The corresponding
+`denominators` and counts ignore status and basis filters. Those filters
+apply together to the `apps` list.
+
+Results are sorted by AppId. The default page starts at offset zero and
+returns up to 50 matches. Repeat the same pinned query with
+`--metadata-offset` set to `page.nextOffset` to continue. A null next
+offset marks the end. Use `--metadata-limit 0` for all remaining matches.
+Keep the output with its pins for offline replay.
+
 ### Read a smaller report
 
 Add `--summary` to get only coverage totals, counts of changes and cases

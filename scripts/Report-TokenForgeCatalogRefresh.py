@@ -81,12 +81,12 @@ def require_adjacent(old, new, baseline_pin):
         raise rounds.ReviewInputError('The current round must directly follow the pinned baseline round')
 
 
-def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=None, previous=None):
+def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=None, previous=None, selection=None):
     catalog, receipt, audit, cases, plan = pinned_round(repo, path, pin, catalog_pins)
     files = receipt['files']
     comparison = decode(rounds.file_bytes(path / 'comparison.json', rounds.MAX_FILE, files['comparison.json']))
     coverage_inputs = rounds.digest(canonical((
-        catalog.commit, attribute_sources, audit['catalog']['verifiedIds'], audit['clients'],
+        catalog.commit, attribute_sources, selection, audit['catalog']['verifiedIds'], audit['clients'],
         audit['scopeSources'], audit['pairs'], audit['coverage']['excludedObservations'],
         'approvedGrantAudits' in plan['inputs'],
         [capture['sha256'] for capture in rounds.grant_capture_entries(plan)],
@@ -104,6 +104,8 @@ def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=Non
         raise rounds.ReviewInputError('Verified AppIds differ from the audit denominator')
 
     def add(pair, kind, record, *scope_lists, location=None, artifact=None):
+        if selection is not None and pair[0] != selection[0]:
+            return
         if pair[0] not in clients or pair[1] not in clients:
             excluded[kind] += 1
             return
@@ -124,8 +126,11 @@ def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=Non
                 raise rounds.ReviewInputError('A token observation is missing its pinned scope export')
             add(key, 'tokenObservation', row, row['Scopes'], location=location,
                 artifact=scope_artifacts.get(location))
-    attributes = {app: entry.get('Records', {}).get('Discovery///', {}).get('Attributes', {})
-                  for app, entry in clients.items()}
+    # Retain the requested resource as well so the exact view can report
+    # verified membership even when there is no evidence for the pair.
+    app_ids = clients.keys() if selection is None else clients.keys() & set(selection)
+    attributes = {app: clients[app].get('Records', {}).get('Discovery///', {}).get('Attributes', {})
+                  for app in sorted(app_ids)}
     for app, attrs in attributes.items():
         for grant, location, label in published_grants(attrs):
             add((app, grant['ResourceId']), 'publishedPermissionClaim',
@@ -161,7 +166,7 @@ def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=Non
         by_app[app].append(resource)
     apps = {}
     catalog_files = {name: files[f'snapshot/{name}'] for name in CATALOG_PATHS} if attribution else {}
-    for app in sorted(clients):
+    for app in attributes:
         fields = audited_fields.get(app)
         if fields is None:
             fields = rounds.audit_tool.describe(rounds.audit_tool.catalog_configuration(verification[app], attributes[app]))
@@ -172,6 +177,9 @@ def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=Non
             for field, metadata in fields.items():
                 for claim in metadata['claims']:
                     attribution.configuration(app, field, claim, catalog_files)
+    if selection is not None:
+        return RoundCoverage(receipt, plan, cases, comparison, apps, by_pair, {}, attribution, coverage_inputs)
+
     per_source = {}
     for kind in KINDS:
         observed = [pair for pair, sources in by_pair.items() if sources[kind]['records']]
@@ -292,10 +300,11 @@ def scope_gaps(old, new, baseline_pin, current_pin, limit, source):
 
 def report(args):
     catalog_pins = {}
+    selection = (args.app_id, args.resource_id) if args.app_id else None
     old = round_coverage(args.catalog_repo, args.baseline, args.baseline_sha256, attribute_sources=args.sources,
-                         catalog_pins=catalog_pins)
+                         catalog_pins=catalog_pins, selection=selection)
     new = round_coverage(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, attribute_sources=args.sources,
-                         catalog_pins=catalog_pins, previous=old)
+                         catalog_pins=catalog_pins, previous=old, selection=selection)
     require_adjacent(old.receipt, new.receipt, args.baseline_sha256)
     if args.scope_gaps:
         return scope_gaps(old, new, args.baseline_sha256, args.review_bundle_sha256,

@@ -31,7 +31,8 @@ public sealed partial class PublishedCatalog
             _ => "noMatchInSuppliedAudit"
         };
         return result with { EvidenceSummary = new PublishedCatalogEvidenceSummary("manifestVerified",
-            result.PublishedClaims.Count != 0 || result.AnonymousObservations.Count != 0 ? "matched" : "noMatchInSuppliedEvidence",
+            result.PublishedClaims.Count != 0 || result.AnonymousObservations.Count != 0 || consentStatus == "observed"
+                ? "matched" : "noMatchInSuppliedEvidence",
             tokenStatus, consentStatus) };
     }
 

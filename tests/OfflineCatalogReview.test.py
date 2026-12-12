@@ -259,6 +259,46 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertIsNone(event['evidence']['ScopesBefore'])
         self.assertEqual(event['evidence']['ScopesAfter'], [])
 
+        self.write(plan_path.name, dict(plan, includeGrantOnlyPairs=True))
+        v2_bundle, _ = self.prepare('grant-only-lookup', plan_path, first)
+        v2_audit = json.loads((v2_bundle / 'audit.json').read_bytes())
+        self.assertEqual(v2_audit['schemaVersion'], 2)
+        self.assertEqual(v2_audit['coverage']['grantOnlyPairs'], 1)
+        self.assertEqual(v2_audit['coverage']['observations'], audit['coverage']['observations'])
+        grant_pair, = (row for row in v2_audit['pairs'] if row['AppId'] == RESOURCE)
+        self.assertEqual(grant_pair['ResourceId'], RESOURCE)
+        self.assertEqual(grant_pair['tokenScopeObservations'], [])
+        grant_event, = grant_pair['tenantConsentEvidence']['observations']
+        self.assertIsNone(grant_event['ScopesBefore'])
+        self.assertEqual(grant_event['ScopesAfter'], [])
+        self.assertEqual([source['sha256'] for source in grant_event['sources']], [captures[1]['sha256']])
+        self.assertNotIn('GrantId', grant_event)
+        if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
+            lookup = self.installed_lookup(Path(binary), v2_bundle, self.pin, RESOURCE, RESOURCE, True)
+            self.assertEqual(lookup['Audit']['TokenScopeObservations'], [])
+            self.assertEqual(lookup['Audit']['TenantConsentEvidence']['observations'], [grant_event])
+            self.assertEqual(lookup['EvidenceSummary'], {
+                'SnapshotTrust': 'manifestVerified', 'LookupStatus': 'matched',
+                'TokenScopeStatus': 'noMatchInSuppliedAudit', 'TenantConsentStatus': 'observed',
+            })
+            manifest = json.loads((v2_bundle / 'trusted-v3.json').read_bytes())
+            for field, value in [('AddedScopes', ['False.Read']),
+                                 ('sources', [dict(grant_event['sources'][0], sha256='0' * 64)])]:
+                with self.subTest(invalid_grant_field=field):
+                    original = grant_event[field]
+                    grant_event[field] = value
+                    audit_path = self.repo / 'invalid-grant-audit.json'
+                    self.write(audit_path.name, v2_audit)
+                    grant_event[field] = original
+                    manifest_path = self.repo / 'invalid-grant-manifest.json'
+                    self.write(manifest_path.name, dict(manifest, PrivateAuditSha256=digest(audit_path)))
+                    result = subprocess.run([binary, 'catalog', 'get', '--id', RESOURCE, '--resource', RESOURCE,
+                                             '--snapshot', v2_bundle / 'snapshot', '--revision', self.pin,
+                                             '--trusted-manifest', manifest_path, '--private-scope-audit', audit_path],
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result.stderr.decode())
+                    self.assertFalse(result.stdout)
+
         ended, ended_summary = self.prepare('outside-grant-window', self.plan(), (bundle, receipt))
         expired = json.loads(subprocess.check_output(
             [sys.executable, '-B', report, '--catalog-repo', self.repo, '--baseline', bundle,
@@ -595,17 +635,19 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
             self.check_installed_review(Path(binary), (one, two, three, rebased))
 
-    def installed_lookup(self, binary, path, revision):
+    def installed_lookup(self, binary, path, revision, app_id=APP, resource_id=RESOURCE, evidence_summary=False):
         options = ['--snapshot', path / 'snapshot', '--revision', revision,
                    '--trusted-manifest', path / 'trusted-v3.json', '--private-scope-audit', path / 'audit.json']
+        if evidence_summary:
+            options.append('--evidence-summary')
         cli = json.loads(subprocess.check_output([
-            binary, 'catalog', 'get', *options, '--id', APP, '--resource', RESOURCE,
+            binary, 'catalog', 'get', *options, '--id', app_id, '--resource', resource_id,
         ], timeout=10))
         requests = [
             {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25'}},
             {'jsonrpc': '2.0', 'method': 'notifications/initialized'},
             {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'get_scope_evidence',
-             'arguments': {'appId': APP, 'resourceId': RESOURCE}}},
+             'arguments': {'appId': app_id, 'resourceId': resource_id}}},
             {'jsonrpc': '2.0', 'id': 3, 'method': 'ping'},
         ]
         mcp = subprocess.run([binary, 'catalog', 'mcp', *options],

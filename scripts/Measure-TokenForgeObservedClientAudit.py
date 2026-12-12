@@ -294,7 +294,8 @@ def grant_evidence(captures):
 
 
 def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
-                configuration=None, configuration_sources=(), retained_configuration=None, *, consent_captures=()):
+                configuration=None, configuration_sources=(), retained_configuration=None, *, consent_captures=(),
+                include_grant_only_pairs=False):
     paths = sorted(path for path in regular_files(catalog)
                    if WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path))
     ledger = build_coverage(catalog, paths, ())
@@ -307,15 +308,22 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
     for row in scope['observations']:
         pairs.setdefault((row['ClientId'], row['ResourceId']), []).append(row)
 
+    token_pair_count = len(pairs)
     consent_by_pair = {}
+
+    def admit(pair):
+        if include_grant_only_pairs and all(app in verified for app in pair):
+            pairs.setdefault(pair, [])
+        return pair in pairs
+
     if consent_captures:
         for pair, minimal, sources in grant_evidence(consent_captures):
-            if pair in pairs:
+            if admit(pair):
                 consent_by_pair.setdefault(pair, []).append({**minimal, 'sources': sources})
     else:
         for row in consent:
             pair = row['ClientAppId'], row['ResourceAppId']
-            if pair in pairs:
+            if admit(pair):
                 minimal = {key: row[key] for key in ('ObservedAt', 'Activity', 'ScopesBefore', 'ScopesAfter',
                                                      'AddedScopes', 'RemovedScopes')}
                 consent_by_pair.setdefault(pair, []).append({**minimal, 'source': consent_source})
@@ -327,7 +335,7 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
     configuration_baseline = []
     for app_id in sorted({key[0] for key in pairs}):
         verification = evidence[app_id]
-        attrs = verified[app_id]['Records']['Discovery///']['Attributes']
+        attrs = verified[app_id].get('Records', {}).get('Discovery///', {}).get('Attributes', {})
         fields = catalog_configuration(verification, attrs)
         for claim in attrs.get('SourceClaims') or []:
             source = {'kind': 'publishedCatalogClaim', 'path': 'applications.json',
@@ -352,7 +360,7 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
     before = count_fields(clients, 'before')
     after = count_fields(clients, 'after')
     report = {
-        'format': 'TokenForgeObservedClientAudit', 'schemaVersion': 1,
+        'format': 'TokenForgeObservedClientAudit', 'schemaVersion': 2 if include_grant_only_pairs else 1,
         'catalog': ledger['catalog'],
         'scopeSources': scope['sources'],
         'additionalSources': [source for source in (additional_source, consent_source, *configuration_sources) if source]
@@ -379,13 +387,15 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
                             and client['after'][field]['status'] != 'unknown' for client in clients)}
                 for field in FIELDS
             },
-            'pairsWithTokenScopeEvidence': {'before': len(pairs), 'after': len(pairs), 'gained': 0},
+            'pairsWithTokenScopeEvidence': {'before': token_pair_count, 'after': token_pair_count, 'gained': 0},
             'pairsWithPublishedPermissionClaims': len(declared),
             'pairsWithTenantConsentEvidence': {'before': 0, 'after': len(consent_by_pair),
                                                'gained': len(consent_by_pair)},
         },
         'disclaimer': scope['disclaimer'],
     }
+    if include_grant_only_pairs:
+        report['coverage']['grantOnlyPairs'] = len(pairs) - token_pair_count
     if configuration_sources:
         scoped_clients = {client['AppId'] for client in clients}
         if outside := set(configuration) - scoped_clients:
@@ -410,6 +420,8 @@ def main():
     parser.add_argument('--microsoft-table-sha256')
     parser.add_argument('--approved-grant-audit', type=Path,
                         help='Local operator-approved, minimized schema v2 audit from one tenant')
+    parser.add_argument('--include-grant-only-pairs', action='store_true',
+                        help='Produce a schema v2 audit including verified pairs with only reviewed grant evidence')
     parser.add_argument('--reviewed-configuration', type=Path,
                         help='Local exact-AppId claim review referencing hash-pinned captures')
     parser.add_argument('--reviewed-configuration-sha256')
@@ -443,7 +455,8 @@ def main():
             configuration_sources.append(readback_source)
             for app_id, claims in readback.items():
                 configuration.setdefault(app_id, []).extend(claims)
-        report = build_audit(catalog, apps, source, consent, consent_source, configuration, configuration_sources)
+        report = build_audit(catalog, apps, source, consent, consent_source, configuration, configuration_sources,
+                             include_grant_only_pairs=args.include_grant_only_pairs)
         print(json.dumps(report, sort_keys=True, indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f'error: {exc}\n')

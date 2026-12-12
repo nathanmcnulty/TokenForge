@@ -275,6 +275,8 @@ Omit `TrustedManifestPath` to use caller-labelled mode. Published snapshot queri
 zero and an empty applications array. Use `-IncludeNonVerified` to include
 the non-verified partition and `-TenancyEvidence` to filter searches by the
 recorded owner tenancy evidence. Query failures are terminating errors.
+PowerShell limits the subprocess response to 128 MiB while reading it.
+Use a smaller page if a search reaches that limit.
 
 Use `-Path` for the application ledger, where `-MaxAgeHours` controls
 freshness and `-ObservationPath` accepts anonymous scope exports.

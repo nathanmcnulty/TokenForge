@@ -35,27 +35,55 @@ function Invoke-TokenForgeNativeEvidence {
 }
 
 function Invoke-TokenForgeNativeJsonProcess {
-    param([Diagnostics.ProcessStartInfo]$StartInfo, [string]$Operation, [string]$TimeoutHint)
+    param([Diagnostics.ProcessStartInfo]$StartInfo, [string]$Operation, [string]$TimeoutHint,
+        [ValidateRange(1, 128MB)][int]$MaximumStdoutBytes = 128MB,
+        [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000)
 
     $StartInfo.UseShellExecute = $false
     $StartInfo.RedirectStandardOutput = $true
     $StartInfo.RedirectStandardError = $true
     $process = [Diagnostics.Process]::Start($StartInfo)
+    $deadline = [Threading.CancellationTokenSource]::new($TimeoutMilliseconds)
+    $outputBuffer = [IO.MemoryStream]::new()
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(60000)) {
-            $process.Kill($true)
-            throw "Native ${Operation} operation timed out${TimeoutHint}."
+        $stdout = $process.StandardOutput.BaseStream
+        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, $deadline.Token)
+        $chunk = [byte[]]::new([Math]::Min(32768L, [long]$MaximumStdoutBytes + 1))
+        while ($true) {
+            $read = $stdout.ReadAsync($chunk, 0, $chunk.Length, $deadline.Token)
+            $count = $read.WaitAsync($deadline.Token).GetAwaiter().GetResult()
+            if ($count -eq 0) { break }
+            $length = $outputBuffer.Length + $count
+            if ($length -gt $MaximumStdoutBytes) {
+                throw "Native $Operation operation failed; details suppressed."
+            }
+            if ($length -gt $outputBuffer.Capacity) {
+                $outputBuffer.Capacity = [Math]::Min($MaximumStdoutBytes, [Math]::Max($length, 2L * $outputBuffer.Capacity))
+            }
+            $outputBuffer.Write($chunk, 0, $count)
         }
-        $json = $stdout.GetAwaiter().GetResult()
-        $null = $stderr.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($json) -gt 134217728) {
+        $null = $process.WaitForExitAsync($deadline.Token).GetAwaiter().GetResult()
+        $null = $stderr.WaitAsync($deadline.Token).GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
             throw "Native $Operation operation failed; details suppressed."
         }
-        $json
+        $outputBuffer.Position = 0
+        $reader = [IO.StreamReader]::new($outputBuffer, $process.StandardOutput.CurrentEncoding)
+        try { $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
+    } catch [OperationCanceledException] {
+        throw "Native ${Operation} operation timed out${TimeoutHint}."
     } finally {
-        $process.Dispose()
+        try {
+            if (-not $process.HasExited) {
+                try { $process.Kill($true) }
+                catch [InvalidOperationException] { if (-not $process.HasExited) { throw } }
+            }
+        } finally {
+            $process.Dispose()
+            $outputBuffer.Dispose()
+            $deadline.Dispose()
+        }
     }
 }
 

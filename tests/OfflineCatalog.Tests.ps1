@@ -1,3 +1,44 @@
+Describe 'Native JSON process output' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot '../src/TokenForge/Private/NativeEvidence.ps1')
+        $python = (Get-Command python3 -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
+
+        function Invoke-TestJsonProcess([string]$Program, [int]$Limit, [int]$Timeout = 5000) {
+            $start = [Diagnostics.ProcessStartInfo]::new($python)
+            $start.ArgumentList.Add('-I')
+            $start.ArgumentList.Add('-c')
+            $start.ArgumentList.Add($Program)
+            Invoke-TokenForgeNativeJsonProcess $start -Operation 'fixture' -TimeoutHint '; retry the fixture' `
+                -MaximumStdoutBytes $Limit -TimeoutMilliseconds $Timeout
+        }
+    }
+
+    It 'accepts an exact UTF-8 byte boundary and discards concurrent stderr' {
+        $program = 'import sys; sys.stderr.buffer.write(b"diagnostic" * 100000); sys.stdout.buffer.write(b"\x22\xc3\xa9\x22")'
+        Invoke-TestJsonProcess $program 4 | Should -BeExactly '"é"'
+        Invoke-TestJsonProcess 'import sys; sys.stdout.buffer.write(b"\xef\xbb\xbf{}")' 5 |
+            Should -BeExactly '{}'
+    }
+
+    It 'rejects output above the byte limit before waiting for process exit' {
+        $program = 'import sys, time; sys.stdout.write("x" * 1024); sys.stdout.flush(); time.sleep(10)'
+        { Invoke-TestJsonProcess $program 32 } | Should -Throw 'Native fixture operation failed; details suppressed.'
+    }
+
+    It 'preserves the timeout diagnostic and redacts nonzero process output' {
+        { Invoke-TestJsonProcess 'import time; time.sleep(10)' 32 500 } |
+            Should -Throw 'Native fixture operation timed out; retry the fixture.'
+        { Invoke-TestJsonProcess 'import sys; sys.stderr.write("test stderr"); sys.exit(2)' 32 } |
+            Should -Throw 'Native fixture operation failed; details suppressed.'
+    }
+
+    It 'keeps the deadline when an exited process leaves its stderr pipe open' {
+        $program = 'import subprocess, sys; subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(2)"], stdout=subprocess.DEVNULL); print("{}")'
+        { Invoke-TestJsonProcess $program 32 500 } |
+            Should -Throw 'Native fixture operation timed out; retry the fixture.'
+    }
+}
+
 Describe 'Offline catalog package smoke' {
     BeforeAll {
         $python = (Get-Command python3 -CommandType Application -TotalCount 1 -ErrorAction Stop).Source

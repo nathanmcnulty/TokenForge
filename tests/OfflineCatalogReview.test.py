@@ -194,6 +194,65 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         sealed.write_bytes(sealed.read_bytes() + b'\n')
         self.replay_chain_cli(*args, digest(manifest), status=1, error=b'Evidence digest does not match')
 
+    def test_chain_reuses_only_predecessor_evidence_and_checks_each_decision_round(self):
+        first = self.prepare('first', self.plan())
+        reviewed = self.review(first, 'reviewed', self.decision(
+            first[1]['bundleSha256'], self.case(first[0], 'SignInAudience')))
+        final, summary = self.review(reviewed, 'final', self.decision(
+            reviewed[1]['bundleSha256'], self.case(reviewed[0], 'SignInAudience'), 'needsFollowup'))
+        rounds = [(root, receipt['bundleSha256']) for root, receipt in (first, reviewed)]
+        receipt_path = final / 'BUNDLE.json'
+        original = receipt_path.read_bytes()
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        compare_tool = module['compare_tool']
+        replay = module['replay_chain']
+        with patch.object(compare_tool, 'summarize_indexed', wraps=compare_tool.summarize_indexed) as compare:
+            result = replay(self.repo, [*rounds, (final, summary['bundleSha256'])])
+            self.assertEqual(result['rounds'][-1]['caseCounts']['needsFollowup'], 1)
+            self.assertEqual(compare.call_count, 1)
+            module['verify_bundle'](final, summary['bundleSha256'])
+            self.assertEqual(compare.call_count, 2)
+
+        for name, change, reseal, error, comparisons in (
+            ('snapshot/applications.json', lambda raw: raw + b'\n', False, 'pinned manifest', 1),
+            ('comparison.json', lambda raw: raw + b'\n', True, 'preserve the preceding', 2),
+            ('BUNDLE.json', lambda row: row.update(previousBundleSha256='0' * 64), True, 'directly follow', 2),
+            ('BUNDLE.json', lambda row: row.update(decisionSha256='0' * 64), True, 'decision pin', 1),
+            ('BUNDLE.json', lambda row: row.update(catalogCommit='0' * 40), True, 'audit bindings', 1),
+            ('BUNDLE.json', lambda row: row['caseCounts'].update(open=0), True, 'case counts', 1),
+            ('BUNDLE.json', lambda raw: raw + b'\n', False, 'independent pin', 1),
+            ('cases.json', lambda rows: rows[0].update(evidenceSha256='0' * 64), True, 'active cases', 1),
+            ('cases.json', lambda rows: rows[0].update(history=[]), True, 'cases and history', 1),
+            ('review-decisions.json', lambda row: row.update(bundleSha256='0' * 64),
+             True, 'exact input bundle', 1),
+        ):
+            with self.subTest(name=name, error=error):
+                path = final / name
+                raw = path.read_bytes()
+                receipt = json.loads(original)
+                try:
+                    if name in ('snapshot/applications.json', 'comparison.json') or not reseal:
+                        path.write_bytes(change(raw))
+                    else:
+                        document = json.loads(raw)
+                        change(document)
+                        path.write_text(json.dumps(document))
+                    if reseal and name != 'BUNDLE.json':
+                        receipt['files'][name] = digest(path)
+                        if name == 'review-decisions.json':
+                            receipt['decisionSha256'] = receipt['files'][name]
+                        receipt_path.write_text(json.dumps(receipt))
+                    pin = digest(receipt_path) if reseal else summary['bundleSha256']
+                    with patch.object(compare_tool, 'summarize_indexed',
+                                      wraps=compare_tool.summarize_indexed) as compare:
+                        with self.assertRaisesRegex(module['ReviewInputError'], error):
+                            replay(self.repo, [*rounds, (final, pin)])
+                        self.assertEqual(compare.call_count, comparisons)
+                finally:
+                    path.write_bytes(raw)
+                    receipt_path.write_bytes(original)
+
     def test_chain_manifest_rejects_absolute_parent_and_symlink_paths(self):
         bundle, summary = self.prepare('outside', self.plan())
         pin = summary['bundleSha256']

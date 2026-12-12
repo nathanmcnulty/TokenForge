@@ -30,6 +30,25 @@ A nonzero exit raises `subprocess.CalledProcessError`. Invalid result JSON,
 an invalid result envelope, or an unsupported version raises
 `tokenforge_catalog.CatalogResultError`.
 
+The binding stops the CLI if stdout exceeds 128 MiB while reading. This
+raises `CatalogResultError`. Try a smaller page or the compact projection.
+The 30-second deadline starts before launch and includes reading both
+streams and waiting for exit. Python cannot interrupt OS process creation,
+so a slow launch can delay `subprocess.TimeoutExpired` until launch returns.
+On failure the binding closes its pipes, requests termination of the direct
+child if still running, and waits up to 250 ms more for cleanup. It does
+not terminate descendants or wait for them to close inherited pipes.
+For process errors and timeouts, the binding retains up to the first 64 KiB
+of stderr as bytes and drains any excess.
+
+Calls remain synchronous and block the calling thread. The binding reads
+pipes with selectors on POSIX. On Windows it checks available bytes with
+`PeekNamedPipe` through the standard library. Neither path uses the
+application's asyncio child watcher. An interrupt during collection runs
+the same bounded cleanup before propagating `KeyboardInterrupt`. To keep
+an asyncio loop responsive, use
+`await asyncio.to_thread(catalog.search, page_size=25)`.
+
 ## Browse compact pages
 
 With a native executable that supports `catalog search --page-size`, request a

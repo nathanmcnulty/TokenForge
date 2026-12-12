@@ -1,13 +1,122 @@
 """Read-only Python bindings for the TokenForge published catalog CLI."""
 
+from contextlib import suppress
+import io
 import json
 import os
 import re
+import selectors
 import subprocess
+import time
+
+
+_MAX_STDOUT_BYTES = 128 * 1024 * 1024
+_MAX_STDERR_BYTES = 64 * 1024
+_TIMEOUT_SECONDS = 30
+_CLEANUP_SECONDS = 0.25
 
 
 class CatalogResultError(ValueError):
     """The native executable returned an invalid or unsupported result."""
+
+
+if os.name == "nt":
+    # Windows selectors only accept sockets. Peek before reading a synchronous
+    # anonymous pipe so an inherited writer cannot strand a blocking read.
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    _peek_pipe = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+    _peek_pipe.argtypes = (
+        wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD,
+    )
+    _peek_pipe.restype = wintypes.BOOL
+
+    def _drain_pipes(pipes, remaining, consume):
+        active = {pipe: msvcrt.get_osfhandle(pipe.fileno()) for pipe in pipes}
+        available = wintypes.DWORD()
+        while active:
+            remaining()
+            progress = False
+            for pipe, handle in list(active.items()):
+                if not _peek_pipe(handle, None, 0, None, ctypes.byref(available), None):
+                    error = ctypes.get_last_error()
+                    if error != 109:  # ERROR_BROKEN_PIPE means all writers closed.
+                        raise ctypes.WinError(error)
+                    del active[pipe]
+                elif available.value:
+                    consume(pipe, pipe.read(min(32768, available.value)))
+                    progress = True
+            if active and not progress:
+                time.sleep(min(0.01, remaining()))
+
+else:
+    def _drain_pipes(pipes, remaining, consume):
+        # Watch the two pipes directly. Reaping via Popen does not rely on
+        # asyncio child watchers or a running event loop in the caller.
+        with selectors.DefaultSelector() as selector:
+            for pipe in pipes:
+                selector.register(pipe, selectors.EVENT_READ)
+            while selector.get_map():
+                for key, _ in selector.select(remaining()):
+                    pipe = key.fileobj
+                    data = pipe.read(32768)
+                    if data:
+                        consume(pipe, data)
+                    else:
+                        selector.unregister(pipe)
+
+
+def _run_catalog(command):
+    stdout = io.BytesIO()
+    stderr = io.BytesIO()
+    timeout = _TIMEOUT_SECONDS
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return budget
+
+    def consume(pipe, data):
+        if pipe is process.stderr:
+            stderr.write(data[:_MAX_STDERR_BYTES - stderr.tell()])
+        elif stdout.tell() + len(data) > _MAX_STDOUT_BYTES:
+            raise CatalogResultError(
+                f"Catalog result exceeds {_MAX_STDOUT_BYTES} bytes. Try a smaller search page."
+            )
+        else:
+            stdout.write(data)
+
+    # OS launch cannot be interrupted by the deadline. Use unbuffered reads
+    # so each readiness notification requires at most one system read.
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    try:
+        _drain_pipes((process.stdout, process.stderr), remaining, consume)
+        status = process.wait(timeout=remaining())
+        remaining()
+    except subprocess.TimeoutExpired:
+        raise subprocess.TimeoutExpired(
+            command, timeout, output=stdout.getvalue() or None, stderr=stderr.getvalue() or None
+        ) from None
+    finally:
+        # Also runs on KeyboardInterrupt. Never wait for descendants to close
+        # their writers or let a cleanup failure replace the original error.
+        for pipe in (process.stdout, process.stderr):
+            with suppress(OSError):
+                pipe.close()
+        if process.returncode is None:
+            with suppress(OSError):
+                process.kill()
+            with suppress(OSError, subprocess.TimeoutExpired):
+                process.wait(timeout=_CLEANUP_SECONDS)
+
+    if status:
+        raise subprocess.CalledProcessError(status, command, stdout.getvalue(), stderr.getvalue())
+    return stdout.getvalue()
 
 
 def _unique_object(pairs):
@@ -81,7 +190,7 @@ class PublishedCatalog:
             command.extend(("--trusted-manifest", self._trusted_manifest))
         if include_non_verified:
             command.append("--include-non-verified")
-        output = subprocess.run(command, capture_output=True, check=True, timeout=30).stdout
+        output = _run_catalog(command)
         try:
             result = json.loads(
                 output.decode("utf-8"),

@@ -278,19 +278,32 @@ def read_consent(path, expected_sha256=None):
     }
 
 
+def minimized_grant(row):
+    return {key: row[key] for key in ('ObservedAt', 'Activity', 'ScopesBefore', 'ScopesAfter',
+                                     'AddedScopes', 'RemovedScopes')}
+
+
 def grant_evidence(captures):
     """Join exact minimized observations while retaining each supporting capture."""
     joined = {}
     for rows, source in captures:
         for row in rows:
             pair = row['ClientAppId'], row['ResourceAppId']
-            minimal = {key: row[key] for key in ('ObservedAt', 'Activity', 'ScopesBefore', 'ScopesAfter',
-                                                 'AddedScopes', 'RemovedScopes')}
+            minimal = minimized_grant(row)
             key = pair, canonical(minimal)
             record, sources = joined.setdefault(key, (minimal, {}))
             sources[source['sha256']] = source
     for (pair, _), (record, sources) in sorted(joined.items()):
         yield pair, record, [sources[pin] for pin in sorted(sources)]
+
+
+def grant_audit_rows(consent=(), consent_source=None, *, consent_captures=()):
+    if consent_captures:
+        for pair, minimal, sources in grant_evidence(consent_captures):
+            yield pair, {**minimal, 'sources': sources}
+    else:
+        for row in consent:
+            yield (row['ClientAppId'], row['ResourceAppId']), {**minimized_grant(row), 'source': consent_source}
 
 
 def build_token_inventory(catalog):
@@ -316,22 +329,11 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
     token_pair_count = len(pairs)
     consent_by_pair = {}
 
-    def admit(pair):
+    for pair, row in grant_audit_rows(consent, consent_source, consent_captures=consent_captures):
         if include_grant_only_pairs and all(app in verified for app in pair):
             pairs.setdefault(pair, [])
-        return pair in pairs
-
-    if consent_captures:
-        for pair, minimal, sources in grant_evidence(consent_captures):
-            if admit(pair):
-                consent_by_pair.setdefault(pair, []).append({**minimal, 'sources': sources})
-    else:
-        for row in consent:
-            pair = row['ClientAppId'], row['ResourceAppId']
-            if admit(pair):
-                minimal = {key: row[key] for key in ('ObservedAt', 'Activity', 'ScopesBefore', 'ScopesAfter',
-                                                     'AddedScopes', 'RemovedScopes')}
-                consent_by_pair.setdefault(pair, []).append({**minimal, 'source': consent_source})
+        if pair in pairs:
+            consent_by_pair.setdefault(pair, []).append(row)
 
     clients = []
     declared = {}

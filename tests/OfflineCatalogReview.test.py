@@ -21,6 +21,25 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def reseal_audit(bundle, audit):
+    (bundle / 'audit.json').write_text(json.dumps(audit))
+    audit_sha = digest(bundle / 'audit.json')
+    trusted_path = bundle / 'trusted-v3.json'
+    trusted = json.loads(trusted_path.read_bytes())
+    trusted['PrivateAuditSha256'] = audit_sha
+    trusted_path.write_text(json.dumps(trusted))
+    comparison_path = bundle / 'comparison.json'
+    comparison = json.loads(comparison_path.read_bytes())
+    comparison['current']['auditSha256'] = audit_sha
+    comparison_path.write_text(json.dumps(comparison))
+    path = bundle / 'BUNDLE.json'
+    receipt = json.loads(path.read_bytes())
+    for name in ('audit.json', 'trusted-v3.json', 'comparison.json'):
+        receipt['files'][name] = digest(bundle / name)
+    path.write_text(json.dumps(receipt))
+    return digest(path)
+
+
 class OfflineCatalogReviewTests(unittest.TestCase):
     git = FIXTURE['ObservedClientAuditTests'].git
     write = FIXTURE['ObservedClientAuditTests'].write
@@ -366,7 +385,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             self.assertFalse(error.stdout)
 
         self.write(plan_path.name, dict(plan, includeGrantOnlyPairs=True))
-        v2_bundle, _ = self.prepare('grant-only-lookup', plan_path, first)
+        v2_bundle, v2_receipt = self.prepare('grant-only-lookup', plan_path, first)
         v2_audit = json.loads((v2_bundle / 'audit.json').read_bytes())
         self.assertEqual(v2_audit['schemaVersion'], 2)
         self.assertEqual(v2_audit['coverage']['grantOnlyPairs'], 1)
@@ -379,6 +398,21 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(grant_event['ScopesAfter'], [])
         self.assertEqual([source['sha256'] for source in grant_event['sources']], [captures[1]['sha256']])
         self.assertNotIn('GrantId', grant_event)
+        original_provenance = json.loads(subprocess.check_output([*args, '--grant-provenance'], timeout=20))
+        self.assertEqual(original_provenance['current']['matchedGrantObservations'], 2)
+        self.assertEqual(original_provenance['current']['excludedGrantObservations'], 1)
+        v2_args = [*args[:-4], '--review-bundle', v2_bundle, '--grant-provenance', '--review-bundle-sha256']
+        provenance_raw = subprocess.check_output([*v2_args, v2_receipt['bundleSha256']], timeout=20)
+        provenance = json.loads(provenance_raw)
+        self.assertEqual(provenance['format'], 'TokenForgeCatalogGrantProvenance')
+        self.assertEqual(provenance['baseline']['captureSha256'], [])
+        self.assertEqual(provenance['current']['captureSha256'], sorted(row['sha256'] for row in captures))
+        self.assertEqual(provenance['current']['matchedGrantObservations'], 3)
+        self.assertEqual(provenance['current']['grantOnlyPairs'], 1)
+        self.assertEqual(provenance['current']['excludedGrantObservations'], 0)
+        self.assertEqual(provenance['current']['observationsWithAddedScopes'], 1)
+        self.assertEqual(provenance['current']['observationsWithRemovedScopes'], 1)
+        self.assertNotIn(b'synthetic-private-grant-id', provenance_raw)
         if binary := os.environ.get('TOKENFORGE_REVIEW_TEST_BINARY'):
             lookup = self.installed_lookup(Path(binary), v2_bundle, self.pin, RESOURCE, RESOURCE, True)
             self.assertEqual(lookup['Audit']['TokenScopeObservations'], [])
@@ -404,6 +438,16 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                                             capture_output=True, timeout=10)
                     self.assertEqual(result.returncode, 1, result.stderr.decode())
                     self.assertFalse(result.stdout)
+
+        # A plausible but altered scope delta can be made internally consistent
+        # with the minimized audit and receipt, but it does not match the source.
+        grant_event.update(ScopesBefore=['Unobserved.Read'], AddedScopes=[], RemovedScopes=['Unobserved.Read'])
+        changed_pin = reseal_audit(v2_bundle, v2_audit)
+        self.run_command('verify', '--bundle', v2_bundle, '--bundle-sha256', changed_pin)
+        denied = subprocess.run([*v2_args, changed_pin], capture_output=True, timeout=20)
+        self.assertEqual(denied.returncode, 1)
+        self.assertIn(b'grant rows do not reproduce', denied.stderr)
+        self.assertFalse(denied.stdout)
 
         ended, ended_summary = self.prepare('outside-grant-window', self.plan(), (bundle, receipt))
         expired = json.loads(subprocess.check_output(
@@ -594,33 +638,20 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(clean['current']['matchedObservations'], 2)
         self.assertEqual(clean['current']['signatureValidatedObservations'], 1)
         self.assertEqual(clean['current']['excludedObservations'], 3)
-        original_files = {key: (current / key).read_bytes()
-                          for key in ('BUNDLE.json', 'audit.json', 'trusted-v3.json', 'comparison.json')}
+        original_audit = (current / 'audit.json').read_bytes()
         for changed, diagnostic in (
                 ('inventory', b'pinned scope export paths and digests'),
                 ('row', b'token rows do not reproduce'),
                 ('excluded', b'excluded observation count')):
             with self.subTest(changed=changed):
-                audit = json.loads(original_files['audit.json'])
+                audit = json.loads(original_audit)
                 if changed == 'inventory':
                     audit['scopeSources'][0]['sha256'] = '0' * 64
                 elif changed == 'row':
                     audit['pairs'][0]['tokenScopeObservations'][0]['SourcePath'] = FIXTURE['FIXTURE']['SECOND']
                 else:
                     audit['coverage']['excludedObservations'] += 1
-                (current / 'audit.json').write_text(json.dumps(audit))
-                audit_sha = digest(current / 'audit.json')
-                trusted = json.loads(original_files['trusted-v3.json'])
-                trusted['PrivateAuditSha256'] = audit_sha
-                (current / 'trusted-v3.json').write_text(json.dumps(trusted))
-                comparison = json.loads(original_files['comparison.json'])
-                comparison['current']['auditSha256'] = audit_sha
-                (current / 'comparison.json').write_text(json.dumps(comparison))
-                receipt = json.loads(original_files['BUNDLE.json'])
-                for name in ('audit.json', 'trusted-v3.json', 'comparison.json'):
-                    receipt['files'][name] = digest(current / name)
-                (current / 'BUNDLE.json').write_text(json.dumps(receipt))
-                pin = digest(current / 'BUNDLE.json')
+                pin = reseal_audit(current, audit)
                 # The locally resealed bundle remains internally consistent.
                 self.run_command('verify', '--bundle', current, '--bundle-sha256', pin)
                 result = subprocess.run([*args, pin], capture_output=True, timeout=20)
@@ -780,6 +811,11 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         attribution = execute('Report-TokenForgeCatalogRefresh.py', *source_args)
         self.assertEqual(attribution, execute('Report-TokenForgeCatalogRefresh.py', *source_args))
         by_source = json.loads(attribution)
+        provenance = json.loads(execute('Report-TokenForgeCatalogRefresh.py',
+                                        *source_args[:-1], '--grant-provenance'))
+        self.assertEqual(provenance['current']['captureSha256'], [digest(self.repo / 'consent.json')])
+        self.assertEqual(provenance['current']['matchedGrantObservations'], 0)
+        self.assertEqual(provenance['current']['excludedGrantObservations'], 2)
         self.assertEqual(by_source['categoryTotals']['tokenObservation']['namedPairScopes']['current'], 2)
         token_sources = [row for row in by_source['sources'] if row['category'] == 'tokenObservation']
         self.assertEqual(len(token_sources), 2)

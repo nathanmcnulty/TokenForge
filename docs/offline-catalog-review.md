@@ -455,3 +455,41 @@ the first prepared round and each review-only bundle. The command checks
 each predecessor link, rebuilds prepared audits and cases, and reapplies
 saved decisions to verify the case history. The receipt records the first
 round's seed audit hash and each round's audit, cases, and decision hashes.
+
+To replay a portable bundle tree, place a UTF-8 JSON manifest alongside
+the round directories and list each sealed round in replay order.
+
+```json
+{
+  "format": "TokenForgeCatalogReviewChainManifest",
+  "schemaVersion": 1,
+  "rounds": [
+    {"path": "rounds/prepared", "sha256": "<prepared BUNDLE.json SHA-256>"},
+    {"path": "rounds/reviewed", "sha256": "<reviewed BUNDLE.json SHA-256>"}
+  ]
+}
+```
+
+Replace the placeholders with exact lowercase SHA-256 digests. Round paths
+use forward slashes and are relative to the manifest directory. Every path
+component must be a real directory. Absolute paths, empty components,
+`.`, `..`, and symlinks are rejected. The manifest requires a nonempty
+rounds array and rejects unknown fields and duplicate JSON keys.
+
+Record the SHA-256 of the exact manifest bytes in a separate trusted
+record and supply that pin when replaying. Use the two manifest flags
+together as an alternative to `--round`.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
+    --catalog-repo "$catalog_repo" \
+    --chain-manifest "$bundle_tree/chain.json" \
+    --chain-manifest-sha256 "$chain_sha256"
+```
+
+You can move or copy the whole tree without editing the manifest or
+regenerating any sealed files. Keep access to a local catalog repository
+with the pinned commits. Both input forms produce identical receipt bytes
+for the same chain. Invalid evidence exits with status 1, and invalid
+flag combinations exit with status 2. Both emit a diagnostic on stderr
+and leave stdout empty.

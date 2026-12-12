@@ -115,6 +115,103 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                                    '--output', output, ok=ok)
         return output, summary
 
+    def replay_chain_cli(self, *arguments, status=0, error=b''):
+        process = subprocess.run([sys.executable, '-B', SCRIPT, 'replay-chain', '--catalog-repo', self.repo,
+                                  *arguments], cwd=self.repo, capture_output=True, timeout=25)
+        self.assertEqual(process.returncode, status, process.stderr.decode())
+        if status:
+            self.assertEqual(process.stdout, b'')
+            self.assertIn(error, process.stderr)
+        else:
+            self.assertEqual(process.stderr, b'')
+        return process.stdout
+
+    def write_chain_manifest(self, path, *rounds):
+        self.write(path, {'format': 'TokenForgeCatalogReviewChainManifest', 'schemaVersion': 1,
+                          'rounds': [{'path': locator, 'sha256': pin} for locator, pin in rounds]})
+        return self.repo / path
+
+    def test_chain_manifest_relocation_preserves_order_and_receipt_bytes(self):
+        first = self.prepare('first', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),
+                                               self.readback('2026-12-10', 'AzureADMultipleOrgs')))
+        case = self.case(first[0], 'SignInAudience')
+        reviewed = self.review(first, 'reviewed', self.decision(first[1]['bundleSha256'], case))
+        expected = self.replay_chain_cli('--round', first[0], first[1]['bundleSha256'],
+                                         '--round', reviewed[0], reviewed[1]['bundleSha256'])
+        rounds = [('rounds/z-first', first[1]['bundleSha256']), ('rounds/a-reviewed', reviewed[1]['bundleSha256'])]
+        manifest = self.write_chain_manifest('tree/chain.json', *rounds)
+        for (source, _), (locator, _) in zip((first, reviewed), rounds):
+            target = manifest.parent / locator
+            target.parent.mkdir(exist_ok=True)
+            source.rename(target)
+        pin = digest(manifest)
+        self.assertEqual(self.replay_chain_cli('--chain-manifest', manifest, '--chain-manifest-sha256', pin), expected)
+        relocated = self.repo / 'relocated tree'
+        manifest.parent.rename(relocated)
+        moved = relocated / manifest.name
+        self.assertEqual(self.replay_chain_cli('--chain-manifest', moved.relative_to(self.repo),
+                                              '--chain-manifest-sha256', pin), expected)
+        self.assertEqual([row['bundleSha256'] for row in json.loads(expected)['rounds']], [pin for _, pin in rounds])
+        self.write_chain_manifest(moved, *reversed(rounds))
+        self.replay_chain_cli('--chain-manifest', moved, '--chain-manifest-sha256', digest(moved),
+                              status=1, error=b'directly follow its supplied predecessor')
+
+    def test_chain_manifest_rejects_tampering_and_invalid_invocations(self):
+        bundle, summary = self.prepare('round', self.plan())
+        pin = summary['bundleSha256']
+        manifest = self.write_chain_manifest('chain.json', (bundle.name, pin))
+        args = ('--chain-manifest', manifest, '--chain-manifest-sha256')
+        original = manifest.read_bytes()
+        manifest.write_bytes(original + b'\n')
+        self.replay_chain_cli(*args, hashlib.sha256(original).hexdigest(), status=1,
+                              error=b'Chain manifest: Evidence digest does not match')
+        self.replay_chain_cli(*args, 'bad', status=1, error=b'Chain manifest: Evidence digest does not match')
+        self.replay_chain_cli('--chain-manifest', manifest, status=2, error=b'Supply --chain-manifest with')
+        self.replay_chain_cli('--round', bundle, pin, '--chain-manifest-sha256', digest(manifest),
+                              status=2, error=b'Supply --chain-manifest with')
+        self.replay_chain_cli('--round', bundle, pin, *args, digest(manifest),
+                              status=2, error=b'not allowed with argument')
+        document = json.loads(original)
+        for raw, error in (
+            (original.replace(b'"schemaVersion": 1', b'"schemaVersion": 1, "schemaVersion": 1'), b'strict UTF-8 JSON'),
+            (original.decode().encode('utf-16'), b'strict UTF-8 JSON'),
+            (json.dumps(dict(document, schemaVersion=True)).encode(), b'Invalid TokenForge'),
+            (json.dumps(dict(document, extra=1)).encode(), b'Invalid TokenForge'),
+            (json.dumps(dict(document, rounds=[])).encode(), b'nonempty ordered rounds array'),
+        ):
+            with self.subTest(raw=raw):
+                manifest.write_bytes(raw)
+                self.replay_chain_cli(*args, digest(manifest), status=1, error=error)
+        self.write_chain_manifest(manifest, (bundle.name, pin.upper()))
+        self.replay_chain_cli(*args, digest(manifest), status=1, error=b'exact SHA-256 pin')
+        self.write_chain_manifest(manifest, (bundle.name, pin))
+        sealed = bundle / 'BUNDLE.json'
+        sealed.write_bytes(sealed.read_bytes() + b'\n')
+        self.replay_chain_cli(*args, digest(manifest), status=1, error=b'Evidence digest does not match')
+
+    def test_chain_manifest_rejects_absolute_parent_and_symlink_paths(self):
+        bundle, summary = self.prepare('outside', self.plan())
+        pin = summary['bundleSha256']
+        directory = self.repo / 'tree'
+        directory.mkdir()
+        (directory / 'leaf-link').symlink_to(bundle, target_is_directory=True)
+        (directory / 'parent-link').symlink_to(self.repo, target_is_directory=True)
+        for locator, error in (
+            (str(bundle), b'relative directory path'),
+            ('../outside', b'relative directory path'),
+            ('child/../round', b'relative directory path'),
+            ('C:/outside', b'relative directory path'),
+            (r'..\outside', b'relative directory path'),
+            ('', b'relative directory path'),
+            ('leaf-link', b'without symlinks'),
+            ('parent-link/outside', b'without symlinks'),
+            ('missing', b'directory could not be read'),
+        ):
+            with self.subTest(locator=locator):
+                manifest = self.write_chain_manifest(directory / 'chain.json', (locator, pin))
+                self.replay_chain_cli('--chain-manifest', manifest, '--chain-manifest-sha256', digest(manifest),
+                                      status=1, error=error)
+
     def test_prepare_and_review_preserve_history_and_reopen_on_new_evidence(self):
         old = self.readback('2025-12-01', 'AzureADMyOrg')
         current = self.readback('2026-12-10', 'AzureADMultipleOrgs')

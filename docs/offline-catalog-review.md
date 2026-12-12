@@ -448,3 +448,10 @@ python3 -B scripts/Run-TokenForgeCatalogReview.py replay \
 The receipt binds the plan, baseline, and audit digests. It applies to
 the supplied bundle and uses its baseline as input. Review decisions
 remain in the sealed bundle.
+
+Use `replay-chain` to verify the audit and the history of review decisions
+across an entire chain. Repeat `--round PATH SHA256` in order, including
+the first prepared round and each review-only bundle. The command checks
+each predecessor link, rebuilds prepared audits and cases, and reapplies
+saved decisions to verify the case history. The receipt records the first
+round's seed audit hash and each round's audit, cases, and decision hashes.

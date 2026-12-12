@@ -330,8 +330,11 @@ def verify_bundle(root, expected, *, audit_verifier=None):
 
 
 def replay_bundle(args):
-    root, pin = args.bundle, args.bundle_sha256
-    receipt, _, _ = verify_bundle(root, pin)
+    receipt, _, _ = verify_bundle(args.bundle, args.bundle_sha256)
+    return replay_audit(args.catalog_repo, args.bundle, args.bundle_sha256, receipt)
+
+
+def replay_audit(repo, root, pin, receipt):
     files = receipt['files']
     plan = decode(file_bytes(root / 'plan.json', MAX_RECEIPT, files['plan.json']))
     validate_plan(plan)
@@ -349,7 +352,7 @@ def replay_bundle(args):
         raise ReviewInputError('The bundle contains inputs that are not referenced by the plan')
     baseline_pin = files['baseline.json']
     baseline = decode(file_bytes(root / 'baseline.json', MAX_FILE, baseline_pin))
-    catalog = OfflineCatalog(args.catalog_repo, receipt['catalogCommit'])
+    catalog = OfflineCatalog(repo, receipt['catalogCommit'])
     current = build_current(catalog, paths, baseline, baseline_pin,
                             include_grant_only_pairs=plan.get('includeGrantOnlyPairs', False))
     audit_pin = digest(encoded(current))
@@ -360,6 +363,48 @@ def replay_bundle(args):
         'bundleSha256': pin, 'baselineAuditSha256': baseline_pin, 'planSha256': files['plan.json'],
         'auditSha256': audit_pin, 'retainedInputCount': len(inputs),
     }
+
+
+def replay_chain(args):
+    verifier = AuditVerifier()
+    previous_pin, previous, previous_date, cases = None, None, None, []
+    seed_audit_pin = None
+    results = []
+    excluded = {'cases.json', 'review-decisions.json'}
+    for locator, pin in args.round:
+        root = Path(locator)
+        receipt, audit, _ = verify_bundle(root, pin, audit_verifier=verifier)
+        files = receipt['files']
+        if receipt['previousBundleSha256'] != previous_pin:
+            raise ReviewInputError('Each replay round must directly follow its supplied predecessor')
+        if previous is None:
+            seed_audit_pin = files['baseline.json']
+        plan = decode(file_bytes(root / 'plan.json', MAX_RECEIPT, files['plan.json']))
+        as_of = plain_date(plan['asOf'])
+        if previous_date is not None and as_of < previous_date:
+            raise ReviewInputError('A follow-up round cannot predate the previous round')
+        decision_pin = receipt['decisionSha256']
+        if decision_pin is not None:
+            if previous is None or ({name: value for name, value in files.items() if name not in excluded}
+                                    != {name: value for name, value in previous['files'].items() if name not in excluded}):
+                raise ReviewInputError('A decision round must preserve the preceding round evidence files')
+            decisions = decode(file_bytes(root / 'review-decisions.json', MAX_RECEIPT, decision_pin))
+            cases = apply_review_decisions(cases, decisions, previous_pin, as_of)
+        else:
+            if previous is not None and files['baseline.json'] != previous['files']['audit.json']:
+                raise ReviewInputError('A prepared round must use the preceding audit as its baseline')
+            replay_audit(args.catalog_repo, root, pin, receipt)
+            comparison = decode(file_bytes(root / 'comparison.json', MAX_FILE, files['comparison.json']))
+            cases = case_manifest(comparison, audit, cases)
+        case_pin = digest(encoded(cases))
+        if case_pin != files['cases.json']:
+            raise ReviewInputError('Review cases and history do not reproduce from the supplied chain')
+        results.append({'bundleSha256': pin, 'catalogCommit': receipt['catalogCommit'],
+                        'auditSha256': files['audit.json'], 'casesSha256': case_pin, 'decisionSha256': decision_pin,
+                        'caseCounts': receipt['caseCounts']})
+        previous_pin, previous, previous_date = pin, receipt, as_of
+    return {'format': 'TokenForgeCatalogReviewChainReplay', 'schemaVersion': 1,
+            'seedAuditSha256': seed_audit_pin, 'rounds': results}
 
 
 def state_counts(rows):
@@ -437,18 +482,13 @@ def prepare(args, stage):
     return seal(stage, catalog.commit, previous, None, new_cases)
 
 
-def review(args, stage):
-    receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)
-    raw = file_bytes(args.decisions, MAX_RECEIPT, args.decisions_sha256)
-    decisions = decode(raw)
+def apply_review_decisions(cases, decisions, bundle_pin, as_of):
     validate_header(decisions, 'TokenForgeCatalogReviewDecisions', {'bundleSha256', 'decidedOn', 'decisions'})
-    plain_date(decisions['decidedOn'])
-    plan = decode(file_bytes(args.bundle / 'plan.json', MAX_RECEIPT, receipt['files']['plan.json']))
     decided_on = plain_date(decisions['decidedOn'])
-    if (decisions['bundleSha256'] != args.bundle_sha256 or not isinstance(decisions['decisions'], list)
-            or decided_on < plain_date(plan['asOf'])):
+    if (decisions['bundleSha256'] != bundle_pin or not isinstance(decisions['decisions'], list)
+            or decided_on < as_of):
         raise ReviewInputError('Decisions must target the exact input bundle')
-    by_id = {row['caseId']: row for row in cases}
+    by_id = {row['caseId']: dict(row) for row in cases}
     seen = set()
     for decision in decisions['decisions']:
         if not isinstance(decision, dict) or decision.keys() != {'caseId', 'evidenceSha256', 'state', 'reason'}:
@@ -465,7 +505,15 @@ def review(args, stage):
         seen.add(identity)
         case['state'] = decision['state']
         case['history'] = [*case['history'], {**decision, 'decidedOn': decisions['decidedOn'],
-                           'bundleSha256': args.bundle_sha256}]
+                           'bundleSha256': bundle_pin}]
+    return list(by_id.values())
+
+
+def review(args, stage):
+    receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)
+    raw = file_bytes(args.decisions, MAX_RECEIPT, args.decisions_sha256)
+    plan = decode(file_bytes(args.bundle / 'plan.json', MAX_RECEIPT, receipt['files']['plan.json']))
+    cases = apply_review_decisions(cases, decode(raw), args.bundle_sha256, plain_date(plan['asOf']))
     for name, pin in receipt['files'].items():
         if name in ('cases.json', 'review-decisions.json'):
             continue
@@ -522,6 +570,10 @@ def main():
     baseline.add_argument('--previous', type=Path)
     for name in ('baseline', 'previous'):
         start.add_argument(f'--{name}-sha256')
+    chain = commands.add_parser('replay-chain', help='Replay audits and review decisions across a complete pinned history')
+    chain.add_argument('--catalog-repo', type=Path, default=Path('.'))
+    chain.add_argument('--round', action='append', nargs=2, metavar=('PATH', 'SHA256'), required=True,
+                       help='Supply each pinned round in order, including review-only rounds')
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
                                ('replay', 'Reproduce the audit from a pinned bundle and local catalog'),
                                ('cases', 'Browse paged cases or read one exact case with its evidence'),
@@ -559,7 +611,9 @@ def main():
                                                    or args.offset or args.limit != 25):
         parser.error('Use --case-id alone for exact case details')
     try:
-        if args.command == 'replay':
+        if args.command == 'replay-chain':
+            summary = replay_chain(args)
+        elif args.command == 'replay':
             summary = replay_bundle(args)
         elif args.command in ('verify', 'cases'):
             receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)

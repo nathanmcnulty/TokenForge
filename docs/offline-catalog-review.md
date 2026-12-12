@@ -194,3 +194,21 @@ union for its source. `null` means unknown, while `[]` means explicit
 evidence with no named scopes. The report flags whether a grant audit was
 supplied. A pair leaving that evidence window is a coverage change and
 does not establish revocation. Archive the packet with its pinned inputs.
+
+### Read a smaller report
+
+Add `--summary` to get only coverage totals, counts of changes and cases
+ready for review. Use `--app-id` for an exact client lookup. Add
+`--resource-id` to include only that pair's scope evidence and changes.
+An absent app has a null `application`. A verified app can have an empty
+pair list for a resource. Neither result establishes lack of access.
+
+Use the same options on an independently pinned saved full packet to
+skip rebuilding the rounds. A summary or lookup is suitable for inspection.
+Keep the full packet in the archive for reproducible secondary lookups.
+
+```sh
+python3 -B scripts/Report-TokenForgeCatalogRefresh.py \
+  --saved-report "$private_root/refresh-002.json" --saved-report-sha256 "$refresh_sha256" \
+  --app-id "$app_id" --resource-id "$resource_id"
+```

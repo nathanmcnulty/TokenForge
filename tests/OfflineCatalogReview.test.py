@@ -304,6 +304,39 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             {'before': [], 'current': ['directoryGrantEvent'], 'count': 2},
             {'before': ['tokenObservation'], 'current': ['tokenObservation', 'directoryGrantEvent'], 'count': 1},
         ])
+        queue_path = self.repo / 'scope-gaps.json'
+        queue_path.write_bytes(raw_gaps)
+        queue_args = [*args, '--scope-evidence', '--pair-queue', queue_path, digest(queue_path), '--queue-limit', '1']
+        first_page = json.loads(subprocess.check_output(queue_args, timeout=20))
+        self.assertEqual(first_page['results'], [compared])
+        self.assertEqual(first_page['queue'], {
+            'sha256': digest(queue_path), 'baselineBundleSha256': first[1]['bundleSha256'],
+            'currentBundleSha256': receipt['bundleSha256'], 'source': None,
+            'matchingPairs': 2, 'materializedPairs': 2, 'offset': 0, 'limit': 1, 'nextOffset': 1,
+        })
+        second_page = json.loads(subprocess.check_output([*queue_args, '--queue-offset', '1'], timeout=20))
+        self.assertEqual([(row['appId'], row['resourceId']) for row in second_page['results']], [(RESOURCE, APP)])
+        self.assertIsNone(second_page['queue']['nextOffset'])
+        end_page = json.loads(subprocess.check_output([*queue_args, '--queue-offset', '2'], timeout=20))
+        self.assertEqual(end_page['results'], [])
+        self.assertIsNone(end_page['queue']['nextOffset'])
+        filtered_path = self.repo / 'filtered-gaps.json'
+        self.write(filtered_path.name, selected)
+        filtered_page = json.loads(subprocess.check_output(
+            [*args, '--scope-evidence', '--pair-queue', filtered_path, digest(filtered_path)], timeout=20))
+        self.assertEqual(filtered_page['results'], [compared])
+        self.assertEqual(filtered_page['queue']['source'], 'tokenObservation')
+        for wrong in (dict(gaps, current={'bundleSha256': '0' * 64}),
+                      dict(gaps, queueSelection=dict(gaps['queueSelection'], matchingPairs=0)),
+                      dict(gaps, reviewQueue=[dict(first_gap, appId='invalid'), second_gap])):
+            self.write(queue_path.name, wrong)
+            result = subprocess.run([*args, '--scope-evidence', '--pair-queue', queue_path, digest(queue_path)],
+                                    capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(result.stdout)
+        result = subprocess.run(queue_args, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(result.stdout)
         grant_only = json.loads(subprocess.check_output(
             [*args, '--timeline', '--app-id', RESOURCE, '--resource-id', RESOURCE], timeout=20))
         event, = grant_only['events']

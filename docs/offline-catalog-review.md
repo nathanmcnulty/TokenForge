@@ -370,3 +370,19 @@ resource IDs with `--scope-evidence` to inspect the dated records and
 their sources. The support transitions describe changes between the two
 supplied inventories, including observations that left the window.
 They do not establish grants, revocations, or independent corroboration.
+
+To follow up on a saved queue, use its recorded SHA-256 and the same two
+pinned review rounds. For example, to inspect the first ten pairs:
+
+```bash
+python3 -B scripts/Report-TokenForgeCatalogRefresh.py \
+    --baseline "$baseline" --baseline-sha256 "$baseline_sha256" \
+    --review-bundle "$current" --review-bundle-sha256 "$current_sha256" \
+    --scope-evidence --pair-queue "$queue" "$queue_sha256" --queue-limit 10
+```
+
+The report includes the queue digest and page information. Use
+`queue.nextOffset` as the next `--queue-offset` while it has a value.
+Paging covers only rows present in the saved file. Compare
+`materializedPairs` with `matchingPairs` to see whether the original
+report applied a limit.

@@ -583,6 +583,51 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(partial['queue']['materializedPairs'], 1)
         self.assertEqual(partial['queue']['matchingScopeRows'], 3)
 
+    def test_token_provenance_checks_export_digests_rows_and_exclusions(self):
+        baseline, first = self.prepare('provenance-baseline', self.plan())
+        current, second = self.prepare('provenance-current', self.plan(), (baseline, first))
+        args = [sys.executable, '-B', FILES / 'scripts/Report-TokenForgeCatalogRefresh.py',
+                '--catalog-repo', self.repo, '--baseline', baseline, '--baseline-sha256', first['bundleSha256'],
+                '--review-bundle', current, '--token-provenance', '--review-bundle-sha256']
+        original = subprocess.check_output([*args, second['bundleSha256']], timeout=20)
+        clean = json.loads(original)
+        self.assertEqual(clean['current']['matchedObservations'], 2)
+        self.assertEqual(clean['current']['signatureValidatedObservations'], 1)
+        self.assertEqual(clean['current']['excludedObservations'], 3)
+        original_files = {key: (current / key).read_bytes()
+                          for key in ('BUNDLE.json', 'audit.json', 'trusted-v3.json', 'comparison.json')}
+        for changed, diagnostic in (
+                ('inventory', b'pinned scope export paths and digests'),
+                ('row', b'token rows do not reproduce'),
+                ('excluded', b'excluded observation count')):
+            with self.subTest(changed=changed):
+                audit = json.loads(original_files['audit.json'])
+                if changed == 'inventory':
+                    audit['scopeSources'][0]['sha256'] = '0' * 64
+                elif changed == 'row':
+                    audit['pairs'][0]['tokenScopeObservations'][0]['SourcePath'] = FIXTURE['FIXTURE']['SECOND']
+                else:
+                    audit['coverage']['excludedObservations'] += 1
+                (current / 'audit.json').write_text(json.dumps(audit))
+                audit_sha = digest(current / 'audit.json')
+                trusted = json.loads(original_files['trusted-v3.json'])
+                trusted['PrivateAuditSha256'] = audit_sha
+                (current / 'trusted-v3.json').write_text(json.dumps(trusted))
+                comparison = json.loads(original_files['comparison.json'])
+                comparison['current']['auditSha256'] = audit_sha
+                (current / 'comparison.json').write_text(json.dumps(comparison))
+                receipt = json.loads(original_files['BUNDLE.json'])
+                for name in ('audit.json', 'trusted-v3.json', 'comparison.json'):
+                    receipt['files'][name] = digest(current / name)
+                (current / 'BUNDLE.json').write_text(json.dumps(receipt))
+                pin = digest(current / 'BUNDLE.json')
+                # The locally resealed bundle remains internally consistent.
+                self.run_command('verify', '--bundle', current, '--bundle-sha256', pin)
+                result = subprocess.run([*args, pin], capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertFalse(result.stdout)
+
     def test_rebase_preflight_lists_all_blockers_without_writing_candidate(self):
         fixture = FIXTURE['FIXTURE']
         path = fixture['FIRST']

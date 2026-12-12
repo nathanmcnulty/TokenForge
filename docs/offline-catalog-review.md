@@ -410,3 +410,14 @@ appearance in the freshness queue. It reports the original scope-row
 counts alongside the distinct pairs. When the saved report contains only
 some of the matching scope rows, the total count of distinct pairs is
 unknown. Use `--token-freshness-limit 0` when saving a complete queue.
+
+### Verify token observation provenance
+
+Use `--token-provenance` with the two pinned rounds to reproduce their
+token rows from the original public scope exports in local Git. The
+report verifies the complete weekly and supplemental inventory, the
+catalog's verified partition, each observation and source path, and
+counts of excluded observations. Grant-only pairs have no token rows to
+reproduce. The result includes both audit digests and each export's path
+and SHA-256. The signature-validation count reflects flags in the
+published exports.

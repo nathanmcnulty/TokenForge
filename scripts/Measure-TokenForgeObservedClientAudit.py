@@ -293,15 +293,20 @@ def grant_evidence(captures):
         yield pair, record, [sources[pin] for pin in sorted(sources)]
 
 
-def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
-                configuration=None, configuration_sources=(), retained_configuration=None, *, consent_captures=(),
-                include_grant_only_pairs=False):
+def build_token_inventory(catalog):
     paths = sorted(path for path in regular_files(catalog)
                    if WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path))
     ledger = build_coverage(catalog, paths, ())
-    scope = ledger['scopeExports']
-    if scope['selection'] != 'complete':
+    if ledger['scopeExports']['selection'] != 'complete':
         raise ValueError('A complete pinned scope inventory is required')
+    return ledger
+
+
+def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
+                configuration=None, configuration_sources=(), retained_configuration=None, *, consent_captures=(),
+                include_grant_only_pairs=False):
+    ledger = build_token_inventory(catalog)
+    scope = ledger['scopeExports']
     verified = catalog.partition(True)['Applications']
     evidence = catalog.verified_evidence()
     pairs = {}

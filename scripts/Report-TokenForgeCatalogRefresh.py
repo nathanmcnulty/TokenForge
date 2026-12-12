@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report what each evidence source adds to two pinned offline review rounds."""
+"""Report coverage from pinned offline catalog review evidence."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -18,6 +18,8 @@ staging = import_module('Stage-TokenForgeCatalogAudienceReview')
 KINDS = ('tokenObservation', 'publishedPermissionClaim', 'directoryGrantEvent')
 TOKEN_ONLY_FILTER = 'tokenOnly'
 MAX_TIMELINE_PAIRS = 50
+METADATA_STATUSES = ('unknown', 'observed', 'conflicting')
+METADATA_BASES = ('reviewAudit', 'publishedCatalog')
 
 
 @dataclass
@@ -90,6 +92,66 @@ def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=Non
                                selection=selection)
 
 
+def verified_clients(catalog, audit):
+    clients = catalog.partition(True)['Applications']
+    if clients.keys() != set(audit['catalog']['verifiedIds']):
+        raise rounds.ReviewInputError('Verified AppIds differ from the audit denominator')
+    return clients
+
+
+def discovery_attributes(clients, app_ids):
+    return {app: clients[app].get('Records', {}).get('Discovery///', {}).get('Attributes', {})
+            for app in sorted(app_ids)}
+
+
+def app_metadata(catalog, attributes, audited_fields):
+    verification = catalog.verified_evidence()
+    for app, attrs in attributes.items():
+        fields = audited_fields.get(app)
+        if fields is None:
+            fields = rounds.audit_tool.describe(rounds.audit_tool.catalog_configuration(verification[app], attrs))
+        yield {
+            'appId': app,
+            'metadataBasis': 'reviewAudit' if app in audited_fields else 'publishedCatalog',
+            'metadataFields': {field: value['status'] for field, value in fields.items()},
+        }, fields
+
+
+def metadata_coverage(args):
+    catalog, receipt, audit, _, plan = pinned_round(
+        args.catalog_repo, args.review_bundle, args.review_bundle_sha256)
+    clients = verified_clients(catalog, audit)
+    audited_fields = {client['AppId']: client['after'] for client in audit['clients']}
+    fields = (args.metadata_field,) if args.metadata_field else rounds.audit_tool.FIELDS
+    counts = {field: {group: dict.fromkeys(METADATA_STATUSES, 0)
+                      for group in ('verified', *METADATA_BASES)} for field in fields}
+    denominators = dict.fromkeys(('verified', *METADATA_BASES), 0)
+    matches = []
+    for row, _ in app_metadata(catalog, discovery_attributes(clients, clients), audited_fields):
+        basis = row['metadataBasis']
+        denominators[basis] += 1
+        denominators['verified'] += 1
+        statuses = {field: row['metadataFields'][field] for field in fields}
+        for field, status in statuses.items():
+            counts[field][basis][status] += 1
+            counts[field]['verified'][status] += 1
+        if ((args.metadata_basis is None or basis == args.metadata_basis)
+                and (args.metadata_status is None or statuses[args.metadata_field] == args.metadata_status)):
+            matches.append(row | {'metadataFields': statuses})
+    offset = args.metadata_offset if args.metadata_offset is not None else 0
+    limit = args.metadata_limit if args.metadata_limit is not None else 50
+    page = matches[offset:offset + limit] if limit else matches[offset:]
+    return {
+        'format': 'TokenForgeCatalogMetadataCoverage', 'schemaVersion': 1, 'asOf': plan['asOf'],
+        'current': {'bundleSha256': args.review_bundle_sha256, 'catalogCommit': receipt['catalogCommit']},
+        'denominators': denominators, 'statusCounts': counts,
+        'filters': {'field': args.metadata_field, 'status': args.metadata_status, 'basis': args.metadata_basis},
+        'page': {'offset': offset, 'limit': limit, 'matchedApps': len(matches),
+                 'nextOffset': offset + len(page) if offset + len(page) < len(matches) else None},
+        'apps': page,
+    }
+
+
 def coverage_from_round(path, snapshot, *, attribute_sources=False, previous=None, selection=None):
     catalog, receipt, audit, cases, plan = snapshot
     files = receipt['files']
@@ -106,11 +168,9 @@ def coverage_from_round(path, snapshot, *, attribute_sources=False, previous=Non
         return replace(previous, receipt=receipt, plan=plan, cases=cases, comparison=comparison)
 
     pairs = defaultdict(lambda: {kind: scope_state() | {'rows': []} for kind in KINDS})
-    clients = catalog.partition(True)['Applications']
+    clients = verified_clients(catalog, audit)
     attribution = SourceCoverage() if attribute_sources else None
     scope_artifacts = {entry['path']: entry['sha256'] for entry in audit['scopeSources']} if attribution else {}
-    if clients.keys() != set(audit['catalog']['verifiedIds']):
-        raise rounds.ReviewInputError('Verified AppIds differ from the audit denominator')
 
     def add(pair, kind, record, *scope_lists, location=None, artifact=None):
         if selection is not None and pair[0] != selection[0]:
@@ -138,8 +198,7 @@ def coverage_from_round(path, snapshot, *, attribute_sources=False, previous=Non
     # Retain the requested resource as well so the exact view can report
     # verified membership even when there is no evidence for the pair.
     app_ids = clients.keys() if selection is None else clients.keys() & set(selection)
-    attributes = {app: clients[app].get('Records', {}).get('Discovery///', {}).get('Attributes', {})
-                  for app in sorted(app_ids)}
+    attributes = discovery_attributes(clients, app_ids)
     for app, attrs in attributes.items():
         for grant, location, label in published_grants(attrs):
             add((app, grant['ResourceId']), 'publishedPermissionClaim',
@@ -165,7 +224,6 @@ def coverage_from_round(path, snapshot, *, attribute_sources=False, previous=Non
                 location=f'reviewed directory grant audit {pin}', artifact=pin)
 
     audited_fields = {client['AppId']: client['after'] for client in audit['clients']}
-    verification = catalog.verified_evidence()
     by_pair = {pair: {kind: {'records': len(item['rows']), 'scopes': summarize(item),
                             'evidenceSha256': rounds.digest(canonical(sorted(item['rows']))) if item['rows'] else None}
                       for kind, item in sources.items()}
@@ -175,13 +233,9 @@ def coverage_from_round(path, snapshot, *, attribute_sources=False, previous=Non
         by_app[app].append(resource)
     apps = {}
     catalog_files = {name: files[f'snapshot/{name}'] for name in CATALOG_PATHS} if attribution else {}
-    for app in attributes:
-        fields = audited_fields.get(app)
-        if fields is None:
-            fields = rounds.audit_tool.describe(rounds.audit_tool.catalog_configuration(verification[app], attributes[app]))
-        apps[app] = {'appId': app, 'metadataBasis': 'reviewAudit' if app in audited_fields else 'publishedCatalog',
-                     'metadataFields': {field: value['status'] for field, value in fields.items()},
-                     'resources': by_app[app]}
+    for row, fields in app_metadata(catalog, attributes, audited_fields):
+        app = row['appId']
+        apps[app] = row | {'resources': by_app[app]}
         if attribution is not None:
             for field, metadata in fields.items():
                 for claim in metadata['claims']:
@@ -857,6 +911,13 @@ def main():
                        help='Verify audit token rows against the complete pinned public scope exports')
     views.add_argument('--grant-provenance', action='store_true',
                        help='Verify audit grant rows against the retained captures and pinned token cohort')
+    views.add_argument('--metadata-coverage', action='store_true',
+                       help='Show metadata coverage across verified apps from one pinned review bundle')
+    parser.add_argument('--metadata-field', choices=rounds.audit_tool.FIELDS, help='Select one metadata field')
+    parser.add_argument('--metadata-status', choices=METADATA_STATUSES, help='Filter the selected field by status')
+    parser.add_argument('--metadata-basis', choices=METADATA_BASES, help='Filter by per-app metadata basis')
+    parser.add_argument('--metadata-offset', type=int, help='Skip this many matching AppIds (default 0)')
+    parser.add_argument('--metadata-limit', type=int, help='Return up to this many AppIds (default 50, 0 for all)')
     parser.add_argument('--token-freshness-days', type=int, help='Use this stale threshold in days instead of the current plan')
     parser.add_argument('--token-freshness-limit', type=int, help='Return up to this many review items (default 50, 0 for all)')
     parser.add_argument('--token-freshness-token-only', action='store_true',
@@ -917,11 +978,22 @@ def main():
     if pair_view and (not (args.pair or args.pair_queue or args.resource_id and args.app_id)
                       or args.saved_report or args.candidate or args.previous_candidate or args.summary
                       or args.sources or args.scope_gaps or args.token_freshness
-                      or args.token_provenance or args.grant_provenance):
+                      or args.token_provenance or args.grant_provenance or args.metadata_coverage):
         parser.error('Use --timeline or --scope-evidence with pinned rounds and exact pair selectors')
     if args.via_round and not pair_view:
         parser.error('Use --via-round with --timeline or --scope-evidence')
-    if not args.saved_report and not (args.baseline and args.review_bundle):
+    if args.metadata_coverage:
+        if not args.review_bundle or (
+                args.baseline or args.saved_report or args.candidate or args.previous_candidate):
+            parser.error('Use --metadata-coverage with one pinned --review-bundle')
+        if args.metadata_status and not args.metadata_field:
+            parser.error('Supply --metadata-field with --metadata-status')
+        if any(value is not None and value < 0 for value in (args.metadata_offset, args.metadata_limit)):
+            parser.error('Metadata offset and limit must be zero or positive')
+    elif any(getattr(args, 'metadata_' + name) is not None
+             for name in ('field', 'status', 'basis', 'offset', 'limit')):
+        parser.error('Use metadata filters and paging options with --metadata-coverage')
+    if not (args.metadata_coverage or args.saved_report or args.baseline and args.review_bundle):
         parser.error('Supply both pinned review rounds or a pinned saved report')
     if args.saved_report and not (args.summary or args.app_id):
         parser.error('Choose --summary or --app-id for a saved report')
@@ -931,7 +1003,9 @@ def main():
         if pair_view:
             print(rounds.encoded(pair_timeline(args)).decode('utf-8'), end='')
             return
-        if args.saved_report:
+        if args.metadata_coverage:
+            packet = metadata_coverage(args)
+        elif args.saved_report:
             raw = rounds.file_bytes(args.saved_report, rounds.MAX_FILE, args.saved_report_sha256)
             packet = decode(raw)
             rounds.validate_header(packet, 'TokenForgeCatalogRefreshReport',

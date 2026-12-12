@@ -1,93 +1,119 @@
 """Read-only Python bindings for the TokenForge published catalog CLI."""
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import io
 import json
 import os
-import queue
 import re
 import subprocess
-import threading
+import sys
 import time
 
 
 _MAX_STDOUT_BYTES = 128 * 1024 * 1024
 _MAX_STDERR_BYTES = 64 * 1024
 _TIMEOUT_SECONDS = 30
+_CLEANUP_SECONDS = 0.25
 
 
 class CatalogResultError(ValueError):
     """The native executable returned an invalid or unsupported result."""
 
 
-def _run_catalog(command):
-    # Anonymous pipes cannot be selected on Windows. Each reader owns its pipe
-    # and reports only completion or failure, never a backlog of output chunks.
-    stdout = io.BytesIO()
-    stderr = io.BytesIO()
-    completed = queue.Queue()
-    stopped = threading.Event()
+class _CatalogProtocol(asyncio.SubprocessProtocol):
+    def __init__(self):
+        self.stdout = io.BytesIO()
+        self.stderr = io.BytesIO()
+        self.error = None
+        self.ready = asyncio.Event()
+        self.closed = asyncio.Event()
 
-    def drain(pipe, buffer, limit, truncate):
-        try:
-            with pipe:
-                while not stopped.is_set():
-                    remaining = limit - buffer.tell()
-                    size = 32768 if truncate else min(32768, remaining + 1)
-                    chunk = pipe.read(size)
-                    if not chunk:
-                        break
-                    if not truncate and len(chunk) > remaining:
-                        raise CatalogResultError(
-                            f"Catalog result exceeds {limit} bytes. Try a smaller search page."
-                        )
-                    buffer.write(chunk[:remaining])
-        except Exception as exc:
-            completed.put(exc)
+    def pipe_data_received(self, fd, data):
+        if self.ready.is_set():
+            return
+        if fd == 2:
+            self.stderr.write(data[:_MAX_STDERR_BYTES - self.stderr.tell()])
+        elif self.stdout.tell() + len(data) > _MAX_STDOUT_BYTES:
+            self.error = CatalogResultError(
+                f"Catalog result exceeds {_MAX_STDOUT_BYTES} bytes. Try a smaller search page."
+            )
+            self.ready.set()
         else:
-            completed.put(None)
+            self.stdout.write(data)
 
+    def pipe_connection_lost(self, fd, exc):
+        if exc is not None and self.error is None:
+            self.error = exc
+            self.ready.set()
+
+    def connection_lost(self, exc):
+        # The subprocess transport finishes only after exit and both pipe closures.
+        if self.error is None:
+            self.error = exc
+        self.closed.set()
+        self.ready.set()
+
+
+async def _collect_catalog(command, timeout, deadline):
+    loop = asyncio.get_running_loop()
+    # OS process creation cannot be interrupted. Charge it to the same deadline
+    # and take ownership of the transport before checking the remaining budget.
+    transport, result = await loop.subprocess_exec(
+        _CatalogProtocol, *command, stdin=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(result.ready.wait(), remaining)
+        if not result.ready.is_set() or time.monotonic() > deadline:
+            raise subprocess.TimeoutExpired(
+                command, timeout, output=result.stdout.getvalue() or None,
+                stderr=result.stderr.getvalue() or None,
+            )
+        if result.error is not None:
+            raise result.error
+        status = transport.get_returncode()
+        if status:
+            raise subprocess.CalledProcessError(
+                status, command, result.stdout.getvalue(), result.stderr.getvalue()
+            )
+        return result.stdout.getvalue()
+    finally:
+        # Close our pipe ends even if descendants still have the writers.
+        # close() also kills a running direct child. Bound the wait for its
+        # exit notification and preserve the original failure on cleanup errors.
+        with suppress(OSError):
+            transport.close()
+        if not result.closed.is_set():
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(result.closed.wait(), _CLEANUP_SECONDS)
+
+
+def _run_catalog(command):
     timeout = _TIMEOUT_SECONDS
     deadline = time.monotonic() + timeout
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-    readers = []
+
+    def drive():
+        # Keep the caller's configured loop intact. Windows needs a proactor
+        # for cancellable pipe reads, even with a custom selector policy.
+        loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_collect_catalog(command, timeout, deadline))
+        finally:
+            loop.close()
+
     try:
-        for args in (
-            (process.stdout, stdout, _MAX_STDOUT_BYTES, False),
-            (process.stderr, stderr, _MAX_STDERR_BYTES, True),
-        ):
-            reader = threading.Thread(target=drain, args=args, daemon=True)
-            reader.start()
-            readers.append(reader)
-
-        for _ in readers:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise queue.Empty
-            error = completed.get(timeout=remaining)
-            if error is not None:
-                raise error
-        status = process.wait(timeout=max(0, deadline - time.monotonic()))
-        if time.monotonic() > deadline:
-            raise subprocess.TimeoutExpired(command, timeout)
-    except (queue.Empty, subprocess.TimeoutExpired):
-        raise subprocess.TimeoutExpired(
-            command, timeout, output=stdout.getvalue() or None, stderr=stderr.getvalue() or None
-        ) from None
-    finally:
-        stopped.set()
-        if process.poll() is None:
-            process.kill()
-        process.wait()
-        # An inherited pipe may outlive the direct child. Never wait for its EOF
-        # beyond the query deadline.
-        for reader in readers:
-            reader.join(timeout=min(0.1, max(0, deadline - time.monotonic())))
-        for pipe in (process.stdout, process.stderr)[len(readers):]:
-            pipe.close()
-
-    if status:
-        raise subprocess.CalledProcessError(status, command, stdout.getvalue(), stderr.getvalue())
-    return stdout.getvalue()
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        # A synchronous call cannot nest event loops in the same thread.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            return worker.submit(drive).result()
+    return drive()
 
 
 def _unique_object(pairs):

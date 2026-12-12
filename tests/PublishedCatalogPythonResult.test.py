@@ -1,11 +1,14 @@
-"""Check the Python catalog result parser without a native executable."""
+"""Check catalog parsing and subprocess handling with synthetic local data."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -113,6 +116,72 @@ sys.stdout.buffer.write({data!r})
                 patch("tokenforge_catalog._TIMEOUT_SECONDS", 2):
             with self.assertRaisesRegex(CatalogResultError, "exceeds 100 bytes"):
                 self.catalog.get_application("synthetic")
+
+    def test_synchronous_search_in_running_loop(self):
+        result = {"SchemaVersion": 1, "CatalogRevision": REVISION, "Count": 0, "Applications": []}
+        self.executable_script(f"print({json.dumps(result)!r})")
+
+        async def query():
+            loop = asyncio.get_running_loop()
+            threads = threading.active_count()
+            self.assertEqual(self.catalog.search(), result)
+            self.assertIs(asyncio.get_running_loop(), loop)
+            self.assertEqual(threading.active_count(), threads)
+
+        asyncio.run(query())
+
+    @unittest.skipUnless(sys.platform == "linux", "Uses Linux /proc descriptor counts")
+    def test_inherited_pipes_do_not_retain_readers_after_timeout(self):
+        # The direct child exits immediately. Keep both writers open in each
+        # descendant until the temporary executable is removed at teardown.
+        self.executable_script("""
+pid = os.fork()
+if pid:
+    os.write(1, str(os.getpid()).encode())
+    os.write(2, str(pid).encode())
+    os._exit(0)
+end = time.monotonic() + 8
+while os.path.exists(__file__) and time.monotonic() < end:
+    time.sleep(0.02)
+os._exit(0)
+""")
+
+        def resources():
+            return threading.active_count(), len(os.listdir("/proc/self/fd"))
+
+        async def repeat():
+            baseline = resources()
+            with patch("tokenforge_catalog._TIMEOUT_SECONDS", 0.25):
+                for attempt in range(4):
+                    with self.subTest(attempt=attempt):
+                        start = time.monotonic()
+                        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                            self.catalog.search()
+                        self.assertLess(time.monotonic() - start, 1.5)
+                        with self.assertRaises(ChildProcessError):
+                            os.waitpid(int(caught.exception.stdout), os.WNOHANG)
+                        os.kill(int(caught.exception.stderr), 0)
+                        self.assertEqual(resources(), baseline)
+
+        asyncio.run(repeat())
+
+    def test_startup_uses_query_budget(self):
+        self.executable_script("time.sleep(10)")
+        # Simulate a launch returning after the deadline without a slow test.
+        with patch("tokenforge_catalog.time") as clock:
+            clock.monotonic.side_effect = [0, 31]
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                self.catalog.search()
+        self.assertEqual(caught.exception.timeout, 30)
+
+    def test_missing_cleanup_notification_preserves_overflow(self):
+        self.executable_script("os.write(1, b'xx')\ntime.sleep(10)")
+        start = time.monotonic()
+        with patch("tokenforge_catalog._MAX_STDOUT_BYTES", 1), \
+                patch("tokenforge_catalog._CatalogProtocol.connection_lost"):
+            with self.assertRaisesRegex(CatalogResultError, "exceeds 1 byte"):
+                self.catalog.search()
+        self.assertLess(time.monotonic() - start, 1.5)
 
     def test_invalid_utf8_is_a_result_error(self):
         self.executable_script("os.write(1, bytes([255]))")

@@ -32,10 +32,18 @@ an invalid result envelope, or an unsupported version raises
 
 The binding stops the CLI if stdout exceeds 128 MiB while reading. This
 raises `CatalogResultError`. Try a smaller page or the compact projection.
-The 30-second deadline covers process startup, reading both streams and
-waiting for exit. Expiry raises `subprocess.TimeoutExpired`. For process
-errors and timeouts, the binding retains up to the first 64 KiB of stderr
-as bytes and drains any excess.
+The 30-second deadline starts before launch and includes reading both
+streams and waiting for exit. Python cannot interrupt OS process creation,
+so a slow launch can delay `subprocess.TimeoutExpired` until launch returns.
+On failure the binding closes its pipes, requests termination of the direct
+child if still running, and waits up to 250 ms more for cleanup. It does
+not terminate descendants or wait for them to close inherited pipes.
+For process errors and timeouts, the binding retains up to the first 64 KiB
+of stderr as bytes and drains any excess.
+
+Calls remain synchronous and block the calling thread, including inside an
+asyncio event loop. Use `await asyncio.to_thread(catalog.search, page_size=25)` to
+keep the caller's loop responsive.
 
 ## Browse compact pages
 

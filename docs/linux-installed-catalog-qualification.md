@@ -1,5 +1,45 @@
 # Linux x64 installed catalog qualification
 
+## 2026-12-12 qualification at `0da2a80ca4c93ff834f840150d579622f981bd6d`
+
+Linux x64 qualification after #355 used .NET SDK 10.0.401 and runtime
+10.0.12, TokenForge 0.48.0, PowerShell 7.6.6 and Python 3.13.5. Build and
+verification ran in isolated network namespaces using the retained SDK,
+locked NuGet feed, and Python wheel toolchain. The Git source export and
+checkout were verified against the pinned commit and tree
+`d185b62c26e0fd0021cce301989d10db5fc85881`. The native compile completed
+once. Packaging resumed from that binary after adding the Git index
+required by the packaging helper.
+
+| Retained file | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0.zip` | `5a8cbff6faef11a661eef794fc92dcd7b62e54a5939347944dde3fb5799a6f7e` |
+| `TokenForge-0.48.0.zip.sha256` | `512decb9c6cd826c39a77ee6f2941dcd7dc62b3d817f1a59bff103fa9dbc2058` |
+| `TokenForge-linux-x64.tar.gz` | `77e01b493769aadd95d37ad639388f87b7b9ed1610e26d3695ad9b641099713f` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `99e912a72a9073a6aefd9094dad3aead524afa5a773150d6a71902eca6fb8232` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `86fdb79cd4db0683c74a445684ebeeb4c5aeaecd47c75cdc71dbdd2ba2d9aba7` |
+
+- `installed.log` records caller-labelled and manifest-verified catalog
+  searches and exact application lookups, plus tampered snapshot refusal,
+  through the native CLI, stdio MCP, PowerShell ZIP, installed Python wheel
+  and local-feed NuGet consumer.
+- `pagination.log` and `scope.log` record CLI/MCP pagination, compact and
+  legacy payloads, projection bounds, and synthetic public and private
+  exact-pair evidence. Scope batch checks cover order, repeated pairs,
+  protocol modes, trust and tamper refusal.
+- `nuget-scope.log` records a separate local-feed consumer calling
+  `LoadVerifiedPrivateScopeAudit` and `LookupScopeEvidenceBatch` with a
+  synthetic v3 manifest. Singles and batch summaries matched the installed
+  CLI for a hit, a miss and a duplicate pair. Both methods refused a
+  tampered audit. The consumer's Catalog DLL matched the NuGet payload.
+  Grant-only scope coverage for PowerShell and Python is tracked separately.
+
+The private bundle is `2026-12-12-0da2a80-installed-linux-x64`. Its
+`SHA256SUMS` has SHA-256
+`640bb8cb2a21b4a627248a58d4deab15f51900b9f648d676e633dddbebb83de8`.
+All 50 entries verified after retention. The four package digests agree
+with the harness header and the PowerShell ZIP matches its checksum sidecar.
+
 ## 2026-12-12 offline release candidate at `639bf42280627ef9a48a01d8dc40f6a790d2edd1`
 
 Local Linux x64 qualification used the pinned .NET SDK 10.0.401 and runtime

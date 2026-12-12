@@ -524,3 +524,50 @@ with the pinned commits. Both input forms produce identical receipt bytes
 for the same chain. Invalid evidence exits with status 1, and invalid
 flag combinations exit with status 2. Both emit a diagnostic on stderr
 and leave stdout empty.
+
+Add `--case-progress` to either input form for a private
+`TokenForgeCatalogReviewChainCaseProgress` v1 JSON report. Replay verifies the
+entire supplied chain before emitting the report and leaves input files
+untouched. It uses the same ordered rounds and receipt pins and adds each
+round's plan pin, plan `asOf`, and
+`kind` (`prepared` or `decision`). A decision round also reports the sealed
+`decidedOn`, which may be later than its source plan date. The bundle and
+decision pins identify the exact inputs for inspecting individual decisions.
+Both locator forms produce identical report bytes. Running without the flag
+still emits the original v1 receipt bytes.
+
+Prepared rounds report these evidence transitions against the preceding
+verified round. The active queue includes `open`, `acknowledged`, and
+`needsFollowup` cases.
+
+| Counter | When it increments |
+| --- | --- |
+| `new` | A case ID enters the active queue for the first time in the supplied chain. |
+| `unchanged` | A case stays active with the same evidence binding. |
+| `changed` | A case stays active but its evidence binding changes. |
+| `reentered` | A previously cleared or out-of-cohort case becomes active again. |
+| `reopened` | A case reenters, or changed evidence resets an acknowledged or follow-up case to open. This overlaps the corresponding counters above. |
+| `resolved` | A previously active case becomes `cleared` by the reproduced review queue. The app is in the cohort and the evidence for that field no longer meets the queue criteria. |
+| `leftCohort` | A historical case enters `outsideCurrentCohort` from another state. |
+| `returnedClear` | An out-of-cohort case returns to the cohort with no current queue item. |
+
+The first prepared round establishes the starting queue from the pinned seed
+and retained inputs. Case records carried as `cleared` or
+`outsideCurrentCohort` do not add fresh observations. A missing app is
+accounted for by the explicit outside-cohort state. Resolution describes the
+reproduced queue at that round's plan date. Review activity comes only from
+verified decisions. Decision rounds report sparse `reviewerStateTransitions`
+grouped by prior state and destination, and `reaffirmed` counts saved
+decisions that kept the same state.
+
+The final `unresolved` section gives the total active queue size and up to
+25 cases ranked by earliest `observedSince`, then most `preparedRounds`,
+then ascending case ID. `observedSince` is the plan date at the start of the
+current run of consecutive prepared rounds with the same case ID and
+evidence binding in the active queue. A binding change, clearance, or cohort
+exit ends that run. Same-date prepared rounds each count as an observation.
+Decision rounds can change the displayed state and leave the evidence run
+intact. `observedDays` is the calendar difference between `observedSince`
+and the latest prepared plan date. These dates and counts describe retained
+chain observations and leave gaps between prepared rounds unobserved.
+Keep the ranked case IDs and evidence hashes in the private evidence archive.

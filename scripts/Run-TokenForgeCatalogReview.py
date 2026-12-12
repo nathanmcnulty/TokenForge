@@ -467,8 +467,79 @@ def read_chain_manifest(path, pin):
     return rounds
 
 
-def replay_chain(catalog_repo, rounds):
+class CaseProgress:
+    """Track the current evidence streak from reproduced cases only."""
+
+    limit = 25
+
+    def __init__(self):
+        self.cases = {}
+        self.streaks = {}
+
+    def prepared(self, cases, as_of):
+        counts = dict.fromkeys(('new', 'unchanged', 'changed', 'reentered', 'reopened',
+                                'resolved', 'leftCohort', 'returnedClear'), 0)
+        streaks = {}
+        for row in cases:
+            identity = row['caseId']
+            state, binding = row['state'], row['evidenceSha256']
+            prior_state, prior_binding = self.cases.get(identity, (None, None))
+            if state == 'outsideCurrentCohort':
+                counts['leftCohort'] += prior_state != state
+            elif state == 'cleared':
+                counts['resolved'] += identity in self.streaks
+                counts['returnedClear'] += prior_state == 'outsideCurrentCohort'
+            else:
+                first, observations = as_of, 1
+                if prior_state is None:
+                    counts['new'] += 1
+                elif identity not in self.streaks:
+                    counts['reentered'] += 1
+                    counts['reopened'] += 1
+                elif prior_binding != binding:
+                    counts['changed'] += 1
+                    counts['reopened'] += prior_state != 'open'
+                else:
+                    counts['unchanged'] += 1
+                    first, observations = self.streaks[identity]
+                    observations += 1
+                streaks[identity] = first, observations
+            self.cases[identity] = state, binding
+        self.streaks = streaks
+        return {'kind': 'prepared', 'evidenceTransitions': counts}
+
+    def reviewed(self, decisions):
+        movements = {}
+        reaffirmed = 0
+        for row in decisions['decisions']:
+            identity = row['caseId']
+            prior_state, binding = self.cases[identity]
+            state = row['state']
+            if prior_state == state:
+                reaffirmed += 1
+            else:
+                destinations = movements.setdefault(prior_state, {})
+                destinations[state] = destinations.get(state, 0) + 1
+            self.cases[identity] = state, binding
+        return {'kind': 'decision', 'decidedOn': decisions['decidedOn'],
+                'reviewerStateTransitions': movements, 'reaffirmed': reaffirmed}
+
+    def unresolved(self, as_of):
+        ranked = sorted(self.streaks, key=lambda identity: (
+            self.streaks[identity][0], -self.streaks[identity][1], identity))
+        rows = []
+        for identity in ranked[:self.limit]:
+            first, observations = self.streaks[identity]
+            state, binding = self.cases[identity]
+            rows.append({'caseId': identity, 'evidenceSha256': binding, 'state': state,
+                         'observedSince': first.isoformat(), 'observedDays': (as_of - first).days,
+                         'preparedRounds': observations})
+        return {'total': len(ranked), 'limit': self.limit, 'cases': rows}
+
+
+def replay_chain(catalog_repo, rounds, *, case_progress=False):
     verifier = AuditVerifier(reuse_evidence=True)
+    progress = CaseProgress() if case_progress else None
     previous_pin, previous, previous_date, cases = None, None, None, []
     seed_audit_pin = None
     results = []
@@ -502,7 +573,14 @@ def replay_chain(catalog_repo, rounds):
         results.append({'bundleSha256': pin, 'catalogCommit': receipt['catalogCommit'],
                         'auditSha256': files['audit.json'], 'casesSha256': case_pin, 'decisionSha256': decision_pin,
                         'caseCounts': receipt['caseCounts']})
+        if progress is not None:
+            transitions = progress.prepared(cases, as_of) if decision_pin is None else progress.reviewed(decisions)
+            results[-1].update(transitions, asOf=as_of.isoformat(), planSha256=files['plan.json'])
         previous_pin, previous, previous_date = pin, receipt, as_of
+    if progress is not None:
+        return {'format': 'TokenForgeCatalogReviewChainCaseProgress', 'schemaVersion': 1,
+                'seedAuditSha256': seed_audit_pin, 'rounds': results,
+                'unresolved': progress.unresolved(previous_date)}
     return {'format': 'TokenForgeCatalogReviewChainReplay', 'schemaVersion': 1,
             'seedAuditSha256': seed_audit_pin, 'rounds': results}
 
@@ -683,6 +761,8 @@ def main():
     chain_input.add_argument('--chain-manifest', type=Path, metavar='PATH',
                              help='Read the ordered round paths and pins from a local manifest')
     chain.add_argument('--chain-manifest-sha256', metavar='SHA256', help='Independent pin for the manifest bytes')
+    chain.add_argument('--case-progress', action='store_true',
+                       help='Report case movement and ranked unresolved evidence after full replay')
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
                                ('replay', 'Reproduce the audit from a pinned bundle and local catalog'),
                                ('cases', 'Browse paged cases or read exact cases with their evidence'),
@@ -737,7 +817,7 @@ def main():
     try:
         if args.command == 'replay-chain':
             rounds = args.round if args.round else read_chain_manifest(args.chain_manifest, args.chain_manifest_sha256)
-            summary = replay_chain(args.catalog_repo, rounds)
+            summary = replay_chain(args.catalog_repo, rounds, case_progress=args.case_progress)
         elif args.command == 'replay':
             summary = replay_bundle(args)
         elif args.command in ('verify', 'cases'):

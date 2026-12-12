@@ -28,6 +28,7 @@ internal static class NativeCliHelp
           tokenforge catalog search --help   Search and filter application evidence
           tokenforge catalog get --help      Look up an exact application ID
           tokenforge catalog get-many --help Look up several exact application IDs
+          tokenforge catalog get-scope-many --help Look up scope evidence for several exact pairs
           tokenforge catalog check --help    Check local inputs before starting MCP
           tokenforge catalog mcp --help      Serve the local snapshot over MCP stdio
 
@@ -74,6 +75,19 @@ internal static class NativeCliHelp
         AppId and the regular catalog get result, including empty results for misses.
         """;
 
+    private static readonly string GetScopeMany = $$"""
+        tokenforge catalog get-scope-many --snapshot DIRECTORY --revision REVISION
+          --pair APP_GUID/RESOURCE_GUID [--pair APP_GUID/RESOURCE_GUID]...
+          --trusted-manifest PATH (--public-scope-export PATH | --private-scope-audit PATH)
+          [--include-non-verified] [--evidence-summary] [--json]
+
+        Looks up 1–{{NativePublishedCatalogCommand.MaxBatchPairs}} exact application/resource pairs
+        using one verified catalog and scope evidence load. Use a version 2 manifest
+        for a public export or a version 3 manifest for a private audit.
+        JSON Results preserve input order and duplicates. Each item includes AppId,
+        ResourceId, and the same Result as the corresponding catalog get.
+        """;
+
     private const string Mcp = """
         tokenforge catalog mcp --snapshot DIRECTORY --revision REVISION
           [--trusted-manifest PATH] [--authorized-client-id GUID] [--structured-catalog-results]
@@ -114,6 +128,7 @@ internal static class NativeCliHelp
             ["catalog", "search", "--help"] or ["help", "catalog", "search"] => Search,
             ["catalog", "get", "--help"] or ["help", "catalog", "get"] => Get,
             ["catalog", "get-many", "--help"] or ["help", "catalog", "get-many"] => GetMany,
+            ["catalog", "get-scope-many", "--help"] or ["help", "catalog", "get-scope-many"] => GetScopeMany,
             ["catalog", "check", "--help"] or ["help", "catalog", "check"] => Check,
             ["catalog", "mcp", "--help"] or ["help", "catalog", "mcp"] => Mcp,
             ["storage", "--help"] or ["help", "storage"] or

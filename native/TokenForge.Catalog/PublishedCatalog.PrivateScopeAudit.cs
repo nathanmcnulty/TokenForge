@@ -34,7 +34,7 @@ public sealed partial class PublishedCatalog
         bool evidenceSummary)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(privateAuditPath);
-        var result = LoadVerified(snapshotDirectory, revision, trustedManifestPath, null, [appId], (appId, resourceId),
+        var result = LoadVerified(snapshotDirectory, revision, trustedManifestPath, null, [appId], [(appId, resourceId)],
             privateAuditPath).GetScopeEvidence(appId, resourceId, includeNonVerified);
         return evidenceSummary ? SummarizePinnedScopeEvidence(result) : result;
     }
@@ -54,7 +54,8 @@ public sealed partial class PublishedCatalog
     }
 
     private static PrivateScopeAudit ReadPrivateScopeAudit(string path, JsonElement digest, string revision,
-        Dictionary<string, byte[]> snapshotHashes, (Guid ClientId, Guid ResourceId)? selectedPair)
+        Dictionary<string, byte[]> snapshotHashes, HashSet<Guid>? selectedClients,
+        HashSet<(Guid ClientId, Guid ResourceId)>? selectedPairs)
     {
         if (digest.ValueKind != JsonValueKind.String ||
             digest.GetString() is not { Length: 64 } hex || !hex.All(Uri.IsHexDigit))
@@ -107,7 +108,7 @@ public sealed partial class PublishedCatalog
             var verification = row.GetProperty("catalogVerification");
             RequireObject(metadata, "private audit metadata");
             RequireObject(verification, "private audit verification");
-            if (selectedPair == null || selectedPair.Value.ClientId == client)
+            if (selectedClients == null || selectedClients.Contains(client))
                 clients.Add(client, new AuditedClient(metadata.Clone(), verification.Clone()));
         }
         var pairs = new Dictionary<(Guid, Guid), AuditedPair>();
@@ -129,20 +130,21 @@ public sealed partial class PublishedCatalog
                 throw new InvalidDataException("Invalid private scope audit evidence.");
             observedClientIds.Add(client);
             observationCount += observations.GetArrayLength();
-            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
-            var decoded = new List<PublishedScopeObservation>();
+            bool retain = selectedPairs == null || selectedPairs.Contains((client, resource));
+            var hashes = retain ? new Dictionary<string, string>(StringComparer.Ordinal) : null;
+            var decoded = retain ? new List<PublishedScopeObservation>() : null;
             foreach (var observation in observations.EnumerateArray())
             {
                 var parsed = ReadScopeObservation(observation, true);
                 if (parsed.ClientId != client || parsed.ResourceId != resource ||
                     Text(observation, "SourcePath") is not string sourcePath || !sources.TryGetValue(sourcePath, out var hash))
                     throw new InvalidDataException("Invalid private scope audit observation binding.");
-                hashes.TryAdd(sourcePath, hash);
-                decoded.Add(parsed);
+                hashes?.TryAdd(sourcePath, hash);
+                decoded?.Add(parsed);
             }
-            if (selectedPair == null || selectedPair.Value == (client, resource))
+            if (retain)
                 pairs.Add((client, resource), new AuditedPair(claims.Clone(), consent.Clone(), observations.Clone(),
-                    decoded.ToArray(), hashes));
+                    decoded!.ToArray(), hashes!));
         }
         var coverage = root.GetProperty("coverage");
         if (!clientIds.SetEquals(observedClientIds) || coverage.GetProperty("clients").GetInt32() != clientIds.Count ||

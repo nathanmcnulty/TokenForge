@@ -4,6 +4,7 @@ using TokenForge.Core;
 internal static class NativePublishedCatalogCommand
 {
     internal const int MaxBatchIds = 100;
+    internal const int MaxBatchPairs = 25;
     internal const int DefaultPageSize = 25;
     internal const int MaxPageSize = 100;
     // The batch object, Results array and item object add three levels to catalog get.
@@ -14,6 +15,7 @@ internal static class NativePublishedCatalogCommand
         bool search = args[1] == "search";
         bool detail = args[1] == "get";
         bool batch = args[1] == "get-many";
+        bool scopeBatch = args[1] == "get-scope-many";
         bool check = args[1] == "check";
         bool mcp = args[1] == "mcp";
         string? snapshot = null, revision = null, trustedManifest = null, name = null;
@@ -25,6 +27,7 @@ internal static class NativePublishedCatalogCommand
         string projection = "full";
         int? pageSize = null, offset = null;
         var ids = new List<Guid>();
+        var pairs = new List<(Guid AppId, Guid ResourceId)>();
         var scopes = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         string ReadValue(ref int index)
@@ -38,12 +41,14 @@ internal static class NativePublishedCatalogCommand
         for (int i = 2; i < args.Length; i++)
         {
             string option = args[i];
+            if (scopeBatch && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--public-scope-export" or "--private-scope-audit" or "--include-non-verified" or "--evidence-summary" or "--pair" or "--json"))
+                throw new NativeCatalogArgumentException("Unrecognized option for catalog get-scope-many.");
             if (check && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--public-scope-export" or "--private-scope-audit" or "--json"))
                 throw new NativeCatalogArgumentException("Catalog check accepts --snapshot, --revision, and optional --trusted-manifest, --public-scope-export, --private-scope-audit, and --json.");
             if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--private-scope-audit" or "--structured-catalog-results" or "--batch-catalog-lookups" or "--evidence-summary"))
                 throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, --private-scope-audit, --structured-catalog-results, --batch-catalog-lookups, and --evidence-summary.");
-            if (!seen.Add(option) && option != "--scope" && !(batch && option == "--id"))
-                throw new NativeCatalogArgumentException(batch
+            if (!seen.Add(option) && option != "--scope" && !(batch && option == "--id") && !(scopeBatch && option == "--pair"))
+                throw new NativeCatalogArgumentException(scopeBatch ? "An option may only be specified once, except --pair." : batch
                     ? "An option may only be specified once, except --id."
                     : "An option may only be specified once, except --scope.");
             if (option == "--include-non-verified")
@@ -58,10 +63,15 @@ internal static class NativePublishedCatalogCommand
                 case "--snapshot": snapshot = ReadValue(ref i); break;
                 case "--revision": revision = ReadValue(ref i); break;
                 case "--trusted-manifest": trustedManifest = ReadValue(ref i); break;
-                case "--public-scope-export" when detail || check || mcp: publicScopeExport = ReadValue(ref i); break;
-                case "--private-scope-audit" when detail || check || mcp: privateScopeAudit = ReadValue(ref i); break;
+                case "--public-scope-export" when detail || scopeBatch || check || mcp: publicScopeExport = ReadValue(ref i); break;
+                case "--private-scope-audit" when detail || scopeBatch || check || mcp: privateScopeAudit = ReadValue(ref i); break;
                 case "--structured-catalog-results" when mcp: structuredCatalogResults = true; break;
-                case "--evidence-summary" when detail || mcp: evidenceSummary = true; break;
+                case "--evidence-summary" when detail || scopeBatch || mcp: evidenceSummary = true; break;
+                case "--pair" when scopeBatch:
+                    if (pairs.Count == MaxBatchPairs)
+                        throw new NativeCatalogArgumentException($"catalog get-scope-many accepts at most {MaxBatchPairs} --pair values.");
+                    pairs.Add(ParseScopePair(ReadValue(ref i)));
+                    break;
                 case "--batch-catalog-lookups" when mcp: batchCatalogLookups = true; break;
                 case "--authorized-client-id" when mcp:
                     if (!Guid.TryParseExact(ReadValue(ref i), "D", out var client) || client == Guid.Empty)
@@ -110,6 +120,8 @@ internal static class NativePublishedCatalogCommand
         if (privateScopeAudit != null && (trustedManifest == null || publicScopeExport != null))
             throw new NativeCatalogArgumentException("--private-scope-audit requires a trusted version 3 manifest and cannot be combined with --public-scope-export.");
         bool withScopeEvidence = publicScopeExport != null || privateScopeAudit != null;
+        if (scopeBatch && (pairs.Count == 0 || !withScopeEvidence))
+            throw new NativeCatalogArgumentException("catalog get-scope-many requires at least one --pair and one trusted scope evidence input.");
         if (detail && (resource.HasValue || withScopeEvidence) &&
             (!withScopeEvidence || resource == null || resource == Guid.Empty || id == Guid.Empty))
             throw new NativeCatalogArgumentException("Scope evidence lookup requires --public-scope-export or --private-scope-audit and non-empty --id and --resource GUIDs.");
@@ -122,11 +134,18 @@ internal static class NativePublishedCatalogCommand
             pageSize ??= DefaultPageSize;
         PublishedCatalog? catalog = null;
         IReadOnlyDictionary<Guid, PublishedCatalogResult>? lookups = null;
+        IReadOnlyDictionary<(Guid AppId, Guid ResourceId), PublishedScopeEvidenceResult>? pairLookups = null;
         PublishedScopeEvidenceResult? scopeEvidence = null;
         PublishedCatalogResult? exactEvidence = null;
         try
         {
-            if (privateScopeAudit != null)
+            if (scopeBatch)
+            {
+                CheckRevision(revision);
+                pairLookups = PublishedCatalog.LookupScopeEvidenceBatch(snapshot, revision, trustedManifest!,
+                    publicScopeExport, privateScopeAudit, pairs, includeNonVerified, evidenceSummary);
+            }
+            else if (privateScopeAudit != null)
             {
                 CheckRevision(revision);
                 scopeEvidence = PublishedCatalog.LookupPrivateScopeAudit(snapshot, revision, trustedManifest!,
@@ -178,6 +197,13 @@ internal static class NativePublishedCatalogCommand
             return CatalogInputError("Use readable, valid published catalog files in --snapshot. If using --trusted-manifest, use the trusted manifest for those files and pass its catalog revision to --revision.");
         }
 
+        if (pairLookups != null)
+        {
+            foreach (var lookup in pairLookups.Values)
+                JsonSerializer.Serialize(Stream.Null, lookup);
+            var results = pairs.Select(pair => new { pair.AppId, pair.ResourceId, Result = pairLookups[pair] }).ToArray();
+            return WriteBatch(new { SchemaVersion = 1, CatalogRevision = results[0].Result.CatalogRevision, Results = results });
+        }
         if (batch)
         {
             // Check each distinct result with the single-lookup serializer before emitting stdout.
@@ -189,11 +215,7 @@ internal static class NativePublishedCatalogCommand
                 AppId = appId,
                 Result = lookups[appId]
             }).ToArray();
-            using var stdout = Console.OpenStandardOutput();
-            JsonSerializer.Serialize(stdout, new { SchemaVersion = 1, CatalogRevision = results[0].Result.CatalogRevision, Results = results },
-                BatchJsonOptions);
-            stdout.WriteByte((byte)'\n');
-            return 0;
+            return WriteBatch(new { SchemaVersion = 1, CatalogRevision = results[0].Result.CatalogRevision, Results = results });
         }
 
         object result = scopeEvidence != null
@@ -305,6 +327,23 @@ internal static class NativePublishedCatalogCommand
             Message = message
         }));
         return 1;
+    }
+
+    private static int WriteBatch<T>(T result)
+    {
+        using var stdout = Console.OpenStandardOutput();
+        JsonSerializer.Serialize(stdout, result, BatchJsonOptions);
+        stdout.WriteByte((byte)'\n');
+        return 0;
+    }
+
+    private static (Guid AppId, Guid ResourceId) ParseScopePair(string value)
+    {
+        if (value.Length != 73 || value[36] != '/' ||
+            !Guid.TryParseExact(value.AsSpan(0, 36), "D", out var appId) || appId == Guid.Empty ||
+            !Guid.TryParseExact(value.AsSpan(37, 36), "D", out var resourceId) || resourceId == Guid.Empty)
+            throw new NativeCatalogArgumentException("--pair requires non-empty GUIDs in APP_GUID/RESOURCE_GUID form.");
+        return (appId, resourceId);
     }
 
     private static Guid ParseGuid(string value) =>

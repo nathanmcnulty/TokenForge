@@ -17,7 +17,7 @@ internal static class NativePublishedCatalogCommand
         bool check = args[1] == "check";
         bool mcp = args[1] == "mcp";
         string? snapshot = null, revision = null, trustedManifest = null, name = null;
-        string? publicScopeExport = null;
+        string? publicScopeExport = null, privateScopeAudit = null;
         Guid? id = null, resource = null, authorizedClient = null;
         CatalogTenancyEvidence? tenancy = null;
         bool includeNonVerified = false;
@@ -38,10 +38,10 @@ internal static class NativePublishedCatalogCommand
         for (int i = 2; i < args.Length; i++)
         {
             string option = args[i];
-            if (check && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--public-scope-export" or "--json"))
-                throw new NativeCatalogArgumentException("Catalog check accepts --snapshot, --revision, and optional --trusted-manifest, --public-scope-export, and --json.");
-            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--structured-catalog-results" or "--batch-catalog-lookups"))
-                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, --structured-catalog-results, and --batch-catalog-lookups.");
+            if (check && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--public-scope-export" or "--private-scope-audit" or "--json"))
+                throw new NativeCatalogArgumentException("Catalog check accepts --snapshot, --revision, and optional --trusted-manifest, --public-scope-export, --private-scope-audit, and --json.");
+            if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--private-scope-audit" or "--structured-catalog-results" or "--batch-catalog-lookups"))
+                throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, --private-scope-audit, --structured-catalog-results, and --batch-catalog-lookups.");
             if (!seen.Add(option) && option != "--scope" && !(batch && option == "--id"))
                 throw new NativeCatalogArgumentException(batch
                     ? "An option may only be specified once, except --id."
@@ -59,6 +59,7 @@ internal static class NativePublishedCatalogCommand
                 case "--revision": revision = ReadValue(ref i); break;
                 case "--trusted-manifest": trustedManifest = ReadValue(ref i); break;
                 case "--public-scope-export" when detail || check || mcp: publicScopeExport = ReadValue(ref i); break;
+                case "--private-scope-audit" when detail || check || mcp: privateScopeAudit = ReadValue(ref i); break;
                 case "--structured-catalog-results" when mcp: structuredCatalogResults = true; break;
                 case "--batch-catalog-lookups" when mcp: batchCatalogLookups = true; break;
                 case "--authorized-client-id" when mcp:
@@ -105,12 +106,15 @@ internal static class NativePublishedCatalogCommand
 
         if (publicScopeExport != null && trustedManifest == null)
             throw new NativeCatalogArgumentException("--public-scope-export requires a trusted version 2 manifest.");
-        if (detail && (resource.HasValue || publicScopeExport != null) &&
-            (publicScopeExport == null || resource == null || resource == Guid.Empty || id == Guid.Empty))
-            throw new NativeCatalogArgumentException("Scope evidence lookup requires --public-scope-export and non-empty --id and --resource GUIDs.");
+        if (privateScopeAudit != null && (trustedManifest == null || publicScopeExport != null))
+            throw new NativeCatalogArgumentException("--private-scope-audit requires a trusted version 3 manifest and cannot be combined with --public-scope-export.");
+        bool withScopeEvidence = publicScopeExport != null || privateScopeAudit != null;
+        if (detail && (resource.HasValue || withScopeEvidence) &&
+            (!withScopeEvidence || resource == null || resource == Guid.Empty || id == Guid.Empty))
+            throw new NativeCatalogArgumentException("Scope evidence lookup requires --public-scope-export or --private-scope-audit and non-empty --id and --resource GUIDs.");
 
         if (check || mcp)
-            return RunStartup(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport,
+            return RunStartup(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport, privateScopeAudit,
                 structuredCatalogResults, batchCatalogLookups, check);
 
         if (offset.HasValue)
@@ -120,7 +124,13 @@ internal static class NativePublishedCatalogCommand
         PublishedScopeEvidenceResult? scopeEvidence = null;
         try
         {
-            if (publicScopeExport != null)
+            if (privateScopeAudit != null)
+            {
+                CheckRevision(revision);
+                scopeEvidence = PublishedCatalog.LookupPrivateScopeAudit(snapshot, revision, trustedManifest!,
+                    privateScopeAudit, id!.Value, resource!.Value, includeNonVerified);
+            }
+            else if (publicScopeExport != null)
             {
                 CheckRevision(revision);
                 scopeEvidence = PublishedCatalog.LookupScopeEvidence(snapshot, revision, trustedManifest!,
@@ -142,6 +152,10 @@ internal static class NativePublishedCatalogCommand
             {
                 catalog = Load(snapshot, revision, trustedManifest, null);
             }
+        }
+        catch (Exception error) when (privateScopeAudit != null && IsInvalidCatalogInput(error))
+        {
+            return CatalogInputError("Check the published catalog, private scope audit and trusted version 3 manifest.");
         }
         catch (Exception error) when (publicScopeExport != null && IsInvalidCatalogInput(error))
         {
@@ -210,26 +224,24 @@ internal static class NativePublishedCatalogCommand
     }
 
     private static int RunStartup(string snapshot, string revision, string? trustedManifest, Guid? authorizedClient,
-        string? publicScopeExport, bool structuredCatalogResults, bool batchCatalogLookups, bool check)
+        string? publicScopeExport, string? privateScopeAudit, bool structuredCatalogResults, bool batchCatalogLookups, bool check)
     {
         PublishedCatalog catalog;
         try
         {
-            catalog = Load(snapshot, revision, trustedManifest, publicScopeExport);
+            catalog = Load(snapshot, revision, trustedManifest, publicScopeExport, privateScopeAudit);
         }
         catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return StartupError("MissingCatalogInput", publicScopeExport != null
-                ? "Provide the published catalog files, public scope export and trusted manifest."
-                : "Provide all three published catalog files in --snapshot and any explicitly supplied manifest.");
+            return StartupError("MissingCatalogInput", ScopeInputHint(publicScopeExport, privateScopeAudit,
+                "Provide all three published catalog files in --snapshot and any explicitly supplied manifest."));
         }
         catch (Exception error) when (IsInvalidCatalogInput(error))
         {
             string? hint = error is InvalidDataException invalid
                 ? PublishedCatalog.GetPinMismatchHint(invalid) : null;
-            return StartupError("InvalidCatalogInput", hint ?? (publicScopeExport != null
-                ? "Check the published catalog, public scope export and trusted version 2 manifest."
-                : "Check the published catalog files, revision and any explicitly supplied manifest."));
+            return StartupError("InvalidCatalogInput", hint ?? ScopeInputHint(publicScopeExport, privateScopeAudit,
+                "Check the published catalog files, revision and any explicitly supplied manifest."));
         }
 
         if (!check)
@@ -246,6 +258,15 @@ internal static class NativePublishedCatalogCommand
             ScopeEvidenceLoaded = catalog.HasScopeEvidence
         }));
         return 0;
+    }
+
+    private static string ScopeInputHint(string? publicScopeExport, string? privateScopeAudit, string snapshotHint)
+    {
+        if (privateScopeAudit != null)
+            return "Check the published catalog, private scope audit and trusted version 3 manifest.";
+        if (publicScopeExport != null)
+            return "Check the published catalog, public scope export and trusted version 2 manifest.";
+        return snapshotHint;
     }
 
     private static bool IsInvalidCatalogInput(Exception error) =>
@@ -293,10 +314,12 @@ internal static class NativePublishedCatalogCommand
     };
 
     private static PublishedCatalog Load(string snapshot, string revision, string? trustedManifest,
-        string? publicScopeExport)
+        string? publicScopeExport, string? privateScopeAudit = null)
     {
         CheckRevision(revision);
 
+        if (privateScopeAudit != null)
+            return PublishedCatalog.LoadVerifiedPrivateScopeAudit(snapshot, revision, trustedManifest!, privateScopeAudit);
         if (publicScopeExport != null)
             return PublishedCatalog.LoadVerifiedScopeEvidence(snapshot, revision, trustedManifest!, publicScopeExport);
 

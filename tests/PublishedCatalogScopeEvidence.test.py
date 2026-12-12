@@ -157,9 +157,180 @@ def check(directory, command):
     rejected(run("mcp", data=handshake))
 
 
+def check_private_audit(directory, command):
+    CATALOG["fixture"](directory, [(RESOURCE, ["Claim.Read"])])
+    audit, manifest = directory / "local-audit.json", directory / "trusted.json"
+    source = {"path": "scopes/chunk-0000.json", "sha256": "7" * 64}
+    token_observation = dict(ClientId=APP, ResourceId=RESOURCE, ObservedAt="2026-10-05T08:00:00Z",
+                             Scopes=["Observed.Read"], Evidence="AnonymousTenantTokenObservation",
+                             SignatureValidated=False, SourcePath=source["path"])
+    consent = {"status": "observed", "observations": [{
+        "ObservedAt": "2026-10-04T08:00:00Z", "Activity": "Add delegated permission grant",
+        "ScopesBefore": [], "ScopesAfter": ["Consent.Read"], "AddedScopes": ["Consent.Read"], "RemovedScopes": [],
+        "source": {"kind": "operatorReviewedTenantGrantAudit", "sha256": "8" * 64},
+    }]}
+    metadata = {"Name": {"status": "observed", "claims": [{"value": "Fixture", "source": {}}]}}
+    audit_report = {"format": "TokenForgeObservedClientAudit", "schemaVersion": 1,
+                    "catalog": {"commit": REVISION, "verifiedIds": sorted([APP, RESOURCE]),
+                                "sources": [{"path": name, "sha256": digest(directory / name)}
+                                            for name in CATALOG["FILES"]]},
+                    "coverage": {"clients": 1, "pairs": 1, "observations": 1},
+                    "disclaimer": json.loads(PUBLIC_FIXTURE.read_bytes())["Disclaimer"],
+                    "scopeSources": [source],
+                    "clients": [{"AppId": APP, "after": metadata, "catalogVerification": {}}],
+                    "pairs": [{"AppId": APP, "ResourceId": RESOURCE,
+                               "publishedPermissionClaims": [{"scopes": ["Claim.Read"], "source": {}}],
+                               "tenantConsentEvidence": consent, "tokenScopeObservations": [token_observation]}]}
+
+    def pin(report):
+        write(audit, report)
+        write(manifest, {"SchemaVersion": 3, "CatalogRevision": REVISION, "PrivateAuditSha256": digest(audit),
+                         "Files": {name: digest(directory / name) for name in CATALOG["FILES"]}})
+
+    def run(operation, *arguments, data="", with_manifest=True):
+        options = ["--trusted-manifest", manifest] if with_manifest else []
+        return subprocess.run([*command, "catalog", operation, "--snapshot", directory, "--revision", REVISION,
+                               "--private-scope-audit", audit, *options, *arguments],
+                              input=data, text=True, capture_output=True, timeout=15)
+
+    pin(audit_report)
+    query = ("--id", APP, "--resource", RESOURCE)
+    result = json.loads(run("get", *query).stdout)
+    assert result["SchemaVersion"] == 2
+    evidence = result["Audit"]
+    assert evidence["Metadata"] == metadata and evidence["TenantConsentEvidence"] == consent
+    assert evidence["PublishedPermissionClaims"][0]["scopes"] == ["Claim.Read"]
+    assert evidence["TokenScopeObservations"] == [token_observation]
+    assert evidence["ScopeSourceSha256"] == {source["path"]: source["sha256"]}
+    handshake = (request("initialize", {"protocolVersion": "2025-11-25"}, id=1)
+                 + request("notifications/initialized"))
+    calls = request("tools/call", {"name": "get_scope_evidence", "arguments": {
+        "appId": APP, "resourceId": RESOURCE,
+    }}, id=2)
+    reply = run("mcp", data=handshake + calls)
+    assert reply.returncode == 0 and not reply.stderr, reply
+    payload = json.loads(reply.stdout.splitlines()[1])["result"]
+    assert payload["structuredContent"] == result == json.loads(payload["content"][0]["text"])
+    miss = json.loads(run("get", "--id", APP, "--resource", OTHER).stdout)["Audit"]
+    assert miss["Metadata"] == metadata and miss["TenantConsentEvidence"] is None
+    assert run("get", *query, with_manifest=False).returncode == 1
+    audit.write_bytes(audit.read_bytes() + b" ")
+    assert run("check").returncode == 1
+    assert run("mcp", data=handshake + calls).stdout == ""
+    bad_catalog = {**audit_report["catalog"], "sources": []}
+    pin({**audit_report, "catalog": bad_catalog})
+    assert run("check").returncode == 1
+    token_observation["ResourceId"] = OTHER
+    pin(audit_report)
+    assert run("get", *query).returncode == 1
+    assert run("mcp", data=handshake + calls).stdout == ""
+
+
+def check_freshness_pilot(directory, command):
+    """Rehearse approved intake with fictional rows through the real commands."""
+    CATALOG["fixture"](directory, [(RESOURCE, ["Declared.Read"])])
+    app_file, evidence_file = (directory / file for file in ("applications.json", "applications.verified-evidence.json"))
+    snapshot, verification = (json.loads(file.read_bytes()) for file in (app_file, evidence_file))
+    application = snapshot["Applications"][APP]
+    application["Records"]["Discovery///"]["Attributes"]["SourceClaims"][0].update(
+        Location="https://example.invalid/source", Evidence="SyntheticDeclaration")
+    snapshot["Applications"][RESOURCE] = {**application, "AppId": RESOURCE}
+    verification["Applications"][RESOURCE] = verification["Applications"][APP]
+    write(app_file, snapshot)
+    write(evidence_file, verification)
+    scope_path = directory / "scopes/chunk-0000.json"
+    scope_path.parent.mkdir()
+    public = json.loads(PUBLIC_FIXTURE.read_bytes())
+    public["Observations"] = [dict(ClientId=APP, ResourceId=RESOURCE, ObservedAt="2026-10-05T08:00:00Z",
+                                  Scopes=["Observed.Read"], Evidence="AnonymousTenantTokenObservation",
+                                  SignatureValidated=False)]
+    write(scope_path, public)
+
+    def git(*arguments):
+        return subprocess.check_output(["git", "-C", directory, *arguments], timeout=15).decode().strip()
+
+    git("init", "-q")
+    git("add", "--", *CATALOG["FILES"], "scopes")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Synthetic pilot")
+    revision = git("rev-parse", "HEAD")
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+
+    value = "AzureADMultipleOrgs"
+    capture = directory / "historical-capture.json"
+    review = directory / "historical-review.json"
+    write(capture, {"appId": APP, "signInAudience": value})
+    source = {"kind": "publicDirectoryReadback", "file": capture.name, "sha256": digest(capture),
+              "evidenceDate": "2020-02-24", "url": "https://example.invalid/historical-capture"}
+    write(review, {"format": "TokenForgeReviewedConfigurationEvidence", "schemaVersion": 1,
+                   "catalogCommit": revision, "sources": [source], "claims": [
+                       {"appId": APP, "field": "SignInAudience", "value": value,
+                        "locator": "signInAudience", "sourceSha256": source["sha256"]},
+                   ]})
+
+    def audit(name, *arguments):
+        path = directory / (name + ".json")
+        path.write_bytes(subprocess.check_output([
+            sys.executable, "-B", scripts / "Measure-TokenForgeObservedClientAudit.py", "--catalog-repo", directory,
+            "--catalog-commit", revision, "--reviewed-configuration", review,
+            "--reviewed-configuration-sha256", digest(review), *arguments,
+        ], timeout=15))
+        return path
+
+    before = audit("baseline")
+    readback = directory / "readback.json"
+    write(readback, {"format": "TokenForgeApprovedConfigurationReadback", "schemaVersion": 1,
+                     "catalogCommit": revision, "records": [{"appId": APP, "observedOn": "2026-12-03",
+                         "recordKind": "applicationRegistration", "signInAudience": value,
+                         "identifierUris": [f"api://{APP}"]}]})
+    grant = directory / "consent.json"
+    write(grant, {"Format": "TokenForgeGrantConsentAuditInput", "SchemaVersion": 2, "Events": [{
+        "Activity": "Add delegated permission grant", "ObservedAt": "2026-12-03T00:00:00Z", "Result": "success",
+        "ClientAppId": APP, "ResourceAppId": RESOURCE, "GrantId": None,
+        "ScopesBefore": [], "ScopesAfter": ["Consent.Read"],
+    }]})
+    current = audit("current", "--approved-configuration-readback", readback,
+                    "--approved-configuration-readback-sha256", digest(readback),
+                    "--approved-grant-audit", grant)
+    comparison = json.loads(subprocess.check_output([
+        sys.executable, "-B", scripts / "Compare-TokenForgeObservedClientAudits.py", "--baseline", before,
+        "--baseline-sha256", digest(before), "--current", current, "--current-sha256", digest(current),
+    ], timeout=15))
+    assert comparison["configurationCoverage"]["SignInAudience"]["newerDatedEvidence"] == 1
+    assert comparison["pairEvidenceChanges"]["tenantConsentEvidence"] == [
+        {"appId": APP, "resourceId": RESOURCE, "addedRows": 1, "removedRows": 0}]
+    assert comparison["pairEvidenceChanges"]["tokenScopeObservations"] == []
+
+    manifest = directory / "trusted.json"
+    write(manifest, {"SchemaVersion": 3, "CatalogRevision": revision, "PrivateAuditSha256": digest(current),
+                     "Files": {name: digest(directory / name) for name in CATALOG["FILES"]}})
+    options = ["--snapshot", directory, "--revision", revision, "--trusted-manifest", manifest,
+               "--private-scope-audit", current]
+    cli = json.loads(subprocess.check_output([*command, "catalog", "get", *options,
+                                              "--id", APP, "--resource", RESOURCE], timeout=15))
+    metadata = cli["Audit"]["Metadata"]
+    assert sorted(claim["source"]["evidenceDate"] for claim in metadata["SignInAudience"]["claims"]) == [
+        "2020-02-24", "2026-12-03"]
+    assert metadata["IdentifierUris"]["claims"][0]["value"] == [f"api://{APP}"]
+    assert cli["Audit"]["TenantConsentEvidence"]["observations"][0]["ScopesAfter"] == ["Consent.Read"]
+    assert cli["Audit"]["PublishedPermissionClaims"][0]["scopes"] == ["Declared.Read"]
+    assert cli["Audit"]["TokenScopeObservations"][0]["Scopes"] == ["Observed.Read"]
+    messages = (request("initialize", {"protocolVersion": "2025-11-25"}, id=1)
+                + request("notifications/initialized")
+                + request("tools/call", {"name": "get_scope_evidence", "arguments": {
+                    "appId": APP, "resourceId": RESOURCE,
+                }}, id=2))
+    response = subprocess.check_output([*command, "catalog", "mcp", *options], input=messages, text=True, timeout=15)
+    payload = json.loads(response.splitlines()[1])["result"]
+    assert cli == payload["structuredContent"] == json.loads(payload["content"][0]["text"])
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit("Usage: python3 tests/PublishedCatalogScopeEvidence.test.py <tokenforge command...>")
     with tempfile.TemporaryDirectory() as directory:
         check(Path(directory), sys.argv[1:])
+    with tempfile.TemporaryDirectory() as directory:
+        check_private_audit(Path(directory), sys.argv[1:])
+    with tempfile.TemporaryDirectory() as directory:
+        check_freshness_pilot(Path(directory), sys.argv[1:])
     print("Pinned public scope evidence CLI and MCP checks passed")

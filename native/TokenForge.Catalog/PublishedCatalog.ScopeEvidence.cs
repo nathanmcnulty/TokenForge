@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace TokenForge.Core;
@@ -9,8 +10,12 @@ public sealed record PublishedScopeObservation(Guid ClientId, Guid ResourceId, D
 
 public sealed record PublishedScopeEvidenceResult(int SchemaVersion, string CatalogRevision,
     Guid AppId, Guid ResourceId, PublishedCatalogResult PublishedClaims,
-    string PublicScopeExportSha256, IReadOnlyList<PublishedScopeObservation> AnonymousObservations,
-    string Disclaimer);
+    string? PublicScopeExportSha256, IReadOnlyList<PublishedScopeObservation> AnonymousObservations,
+    string Disclaimer)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PublishedScopeAuditResult? Audit { get; init; }
+}
 
 public sealed partial class PublishedCatalog
 {
@@ -25,7 +30,7 @@ public sealed partial class PublishedCatalog
     private sealed record ScopeEvidence(string Sha256, ILookup<(Guid, Guid), PublishedScopeObservation> Observations);
     private ScopeEvidence? scopeEvidence;
 
-    public bool HasScopeEvidence => scopeEvidence != null;
+    public bool HasScopeEvidence => scopeEvidence != null || privateScopeAudit != null;
 
     /// <summary>Loads the catalog and anonymous public scope export using a trusted v2 manifest
     /// that pins the catalog revision and all four input digests.</summary>
@@ -50,6 +55,8 @@ public sealed partial class PublishedCatalog
     {
         if (appId == Guid.Empty || resourceId == Guid.Empty)
             throw new InvalidOperationException("Scope evidence lookup requires non-empty application and resource IDs.");
+        if (privateScopeAudit != null)
+            return GetAuditedScopeEvidence(appId, resourceId, includeNonVerified);
         var evidence = scopeEvidence ?? throw new InvalidOperationException("Public scope evidence is unavailable.");
         return new PublishedScopeEvidenceResult(1, Revision, appId, resourceId,
             Search(new PublishedCatalogQuery(AppId: appId, ResourceId: resourceId, IncludeNonVerified: includeNonVerified)),
@@ -80,13 +87,17 @@ public sealed partial class PublishedCatalog
         return new ScopeEvidence(hex.ToLowerInvariant(), observations.ToLookup(row => (row.ClientId, row.ResourceId)));
     }
 
-    private static PublishedScopeObservation ReadScopeObservation(JsonElement row)
+    private static PublishedScopeObservation ReadScopeObservation(JsonElement row) => ReadScopeObservation(row, false);
+
+    private static PublishedScopeObservation ReadScopeObservation(JsonElement row, bool audit)
     {
-        if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 6 ||
+        if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != (audit ? 7 : 6) ||
             !TryReadId(row, "ClientId", out var client) || !TryReadId(row, "ResourceId", out var resource) ||
-            Text(row, "Evidence") != AnonymousEvidence ||
-            row.GetProperty("SignatureValidated").ValueKind != JsonValueKind.False)
+            Text(row, "Evidence") != AnonymousEvidence)
             throw new InvalidDataException("Invalid public scope observation.");
+        var signature = row.GetProperty("SignatureValidated").ValueKind;
+        if (signature != JsonValueKind.False && (!audit || signature != JsonValueKind.True))
+            throw new InvalidDataException("Invalid public scope observation signature status.");
 
         var date = row.GetProperty("ObservedAt");
         // Require an explicit zone so a publication denotes the same instant on every host.
@@ -99,7 +110,7 @@ public sealed partial class PublishedCatalog
             scope.GetString() is string name && ScopeName.IsMatch(name)
                 ? name : throw new InvalidDataException("Invalid public scope name.")).ToArray();
         return new PublishedScopeObservation(client, resource, observedAt.ToUniversalTime(),
-            Array.AsReadOnly(scopes), AnonymousEvidence, false);
+            Array.AsReadOnly(scopes), AnonymousEvidence, signature == JsonValueKind.True);
     }
 
     private static bool TryReadId(JsonElement row, string field, out Guid id)

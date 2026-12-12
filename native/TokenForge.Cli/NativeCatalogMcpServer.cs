@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -9,12 +10,15 @@ internal static class NativeCatalogMcpServer
     private const int MaxPageSize = NativePublishedCatalogCommand.MaxPageSize;
     private const int MaxBatchIds = 25;
     private const int MaxBatchRowBytes = 4 * 1024 * 1024;
+    private const int MaxResponseBytes = 8 * 1024 * 1024;
+    private const string ResponseLimitMessage = "Catalog response exceeds 8 MiB. Use a smaller search page or batch, compact or structured-only results, or a CLI lookup.";
+    private const string BatchLimitMessage = "Batch result exceeds 4 MiB. Use fewer appIds or individual get_application calls.";
     private const string ProtocolVersion = "2025-11-25";
     // Allow the same depth as a standalone catalog result inside the two MCP envelope objects.
     // A batch adds two payload levels around each independently validated row.
-    private static readonly JsonSerializerOptions ResponseOptions = new() { MaxDepth = 64 + 2 };
-    private static readonly JsonSerializerOptions BatchPayloadOptions = new() { MaxDepth = 64 + 2 };
-    private static readonly JsonSerializerOptions BatchResponseOptions = new() { MaxDepth = 64 + 4 };
+    private static readonly JsonSerializerOptions PayloadOptions = BoundedOutputOptions(64);
+    private static readonly JsonSerializerOptions ResponseOptions = BoundedOutputOptions(64 + 2);
+    private static readonly JsonSerializerOptions BatchResponseOptions = BoundedOutputOptions(64 + 4);
 
     private static readonly JsonSerializerOptions ToolArguments = new()
     {
@@ -120,6 +124,86 @@ internal static class NativeCatalogMcpServer
     private sealed record GetManyArguments(string[] AppIds, bool IncludeNonVerified = false);
     private sealed record ToolResult(object Payload, bool Structured, bool IncludeText, bool Batch);
 
+    private sealed class ResponseBudgetExceeded(string message) : InvalidOperationException(message) { }
+
+    private sealed class ResponseBuffer(int limit, string errorMessage) : IBufferWriter<byte>
+    {
+        private const int MaxReusableCapacity = 512 * 1024;
+        // Utf8JsonWriter requests a working span when it grows, even near the final byte.
+        private const int WriterSlack = 4096;
+        private byte[] buffer = [];
+        private int written;
+
+        public ReadOnlyMemory<byte> WrittenMemory => buffer.AsMemory(0, written);
+
+        public void Advance(int count)
+        {
+            if (count > limit - written)
+                throw new ResponseBudgetExceeded(errorMessage);
+            written += count;
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            int capacityLimit = limit + WriterSlack;
+            int requested = Math.Max(sizeHint, 1);
+            if (requested > capacityLimit - written)
+                throw new ResponseBudgetExceeded(errorMessage);
+            if (requested > buffer.Length - written)
+            {
+                int nextSize = Math.Max(written + requested, Math.Max(256, buffer.Length * 2));
+                Array.Resize(ref buffer, Math.Min(nextSize, capacityLimit));
+            }
+            return buffer.AsMemory(written);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
+
+        public void Reset()
+        {
+            if (buffer.Length > MaxReusableCapacity)
+                buffer = [];
+            written = 0;
+        }
+    }
+
+    private sealed class BoundedStringConverter : JsonConverter<string>
+    {
+        // Keep the writer's pessimistic UTF-16 escaping and transcoding hint under its working slack.
+        private const int SegmentLength = 224;
+
+        public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.GetString();
+
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options)
+        {
+            if (value.Length <= SegmentLength)
+            {
+                writer.WriteStringValue(value);
+                return;
+            }
+            var remaining = value.AsSpan();
+            while (remaining.Length > SegmentLength)
+            {
+                int length = char.IsHighSurrogate(remaining[SegmentLength - 1]) ? SegmentLength - 1 : SegmentLength;
+                writer.WriteStringValueSegment(remaining[..length], isFinalSegment: false);
+                remaining = remaining[length..];
+            }
+            writer.WriteStringValueSegment(remaining, isFinalSegment: true);
+        }
+
+        public override void WriteAsPropertyName(Utf8JsonWriter writer, string value, JsonSerializerOptions options)
+        {
+            if (value.Length <= SegmentLength)
+                writer.WritePropertyName(value);
+            else
+                writer.WritePropertyName(JsonEncodedText.Encode(value, options.Encoder));
+        }
+    }
+
+    private static JsonSerializerOptions BoundedOutputOptions(int maxDepth) =>
+        new() { MaxDepth = maxDepth, Converters = { new BoundedStringConverter() } };
+
     public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults, bool batchLookups)
     {
         var tools = CatalogToolList.GetProperty("tools").EnumerateArray().ToList();
@@ -134,6 +218,9 @@ internal static class NativeCatalogMcpServer
             : CatalogToolList;
         string? version = null;
         bool ready = false;
+        using var stdout = Console.OpenStandardOutput();
+        var frame = new ResponseBuffer(MaxResponseBytes, ResponseLimitMessage);
+        var payload = new ResponseBuffer(MaxResponseBytes - 1, ResponseLimitMessage);
         string? line;
         while ((line = Console.ReadLine()) != null)
         {
@@ -211,19 +298,37 @@ internal static class NativeCatalogMcpServer
                 string message = error is JsonException
                     ? (errorCode == -32700 ? "Invalid JSON." : "Invalid tool argument types or properties.")
                     : error.Message;
-                Write(SerializeError(id, errorCode, message));
+                WriteLine(stdout, SerializeError(id, errorCode, message));
                 continue;
             }
-            string response;
+            if (result is not ToolResult tool)
+            {
+                WriteLine(stdout, JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id, result }));
+                continue;
+            }
+            ReadOnlyMemory<byte> response;
             try
             {
-                response = SerializeResponse(id, result);
+                response = SerializeToolFrame(id, tool, frame, payload);
+            }
+            catch (ResponseBudgetExceeded)
+            {
+                WriteLine(stdout, SerializeError(id, -32603, ResponseLimitMessage));
+                frame.Reset();
+                payload.Reset();
+                continue;
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
             {
-                response = SerializeError(id, -32603, "Catalog response could not be serialized.");
+                WriteLine(stdout, SerializeError(id, -32603, "Catalog response could not be serialized."));
+                frame.Reset();
+                payload.Reset();
+                continue;
             }
-            Write(response);
+            stdout.Write(response.Span);
+            stdout.Flush();
+            frame.Reset();
+            payload.Reset();
         }
         return 0;
     }
@@ -321,9 +426,9 @@ internal static class NativeCatalogMcpServer
             if (!rows.TryGetValue(id, out var row))
             {
                 var match = catalog.GetApplication(id, args.IncludeNonVerified).Applications.SingleOrDefault();
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(new { AppId = id, Application = match });
-                CheckBatchSize(bytes.Length, remaining);
-                row = (JsonElement.Parse(bytes), bytes.Length);
+                var rowBuffer = new ResponseBuffer(remaining, BatchLimitMessage);
+                var bytes = SerializePayload(rowBuffer, new { AppId = id, Application = match }, PayloadOptions);
+                row = (JsonElement.Parse(bytes.Span), bytes.Length);
                 rows.Add(id, row);
             }
             CheckBatchSize(row.Bytes, remaining);
@@ -336,7 +441,7 @@ internal static class NativeCatalogMcpServer
     private static void CheckBatchSize(int bytes, int remaining)
     {
         if (bytes > remaining)
-            throw new InvalidOperationException("Batch result exceeds 4 MiB. Use fewer appIds or individual get_application calls.");
+            throw new ResponseBudgetExceeded(BatchLimitMessage);
     }
 
     private static Guid ParseId(string? value, string field) =>
@@ -370,27 +475,80 @@ internal static class NativeCatalogMcpServer
         return true;
     }
 
-    private static string SerializeResponse(JsonElement? id, object result)
+    private static ReadOnlyMemory<byte> SerializePayload(ResponseBuffer buffer, object value, JsonSerializerOptions options)
     {
-        var options = ResponseOptions;
-        if (result is ToolResult tool)
-        {
-            if (tool.Batch)
-                options = BatchResponseOptions;
-            object[] content = tool.IncludeText
-                ? [new { type = "text", text = JsonSerializer.Serialize(tool.Payload, tool.Batch ? BatchPayloadOptions : null) }]
-                : [];
-            result = tool.Structured ? new { content, structuredContent = tool.Payload } : new { content };
-        }
-        return JsonSerializer.Serialize(new { jsonrpc = "2.0", id, result }, options);
+        using var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { MaxDepth = options.MaxDepth });
+        JsonSerializer.Serialize(writer, value, options);
+        writer.Flush();
+        return buffer.WrittenMemory;
     }
 
-    private static string SerializeError(JsonElement? id, int code, string message) =>
-        JsonSerializer.Serialize(new { jsonrpc = "2.0", id, error = new { code, message } });
-
-    private static void Write(string message)
+    private static ReadOnlyMemory<byte> SerializeToolFrame(JsonElement? id, ToolResult tool,
+        ResponseBuffer frame, ResponseBuffer payload)
     {
-        Console.WriteLine(message);
-        Console.Out.Flush();
+        var result = tool.IncludeText
+            ? SerializePayload(payload, tool.Payload, tool.Batch ? ResponseOptions : PayloadOptions)
+            : default;
+        var options = tool.Batch ? BatchResponseOptions : ResponseOptions;
+        using var writer = new Utf8JsonWriter(frame, new JsonWriterOptions { MaxDepth = options.MaxDepth });
+        writer.WriteStartObject();
+        writer.WriteString("jsonrpc", "2.0");
+        writer.WritePropertyName("id");
+        if (id.HasValue)
+            id.Value.WriteTo(writer);
+        else
+            writer.WriteNullValue();
+        writer.WriteStartObject("result");
+        writer.WriteStartArray("content");
+        if (tool.IncludeText)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "text");
+            writer.WritePropertyName("text");
+            WriteText(writer, result.Span);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+        if (tool.Structured)
+        {
+            writer.WritePropertyName("structuredContent");
+            if (tool.IncludeText)
+                writer.WriteRawValue(result.Span, skipInputValidation: true);
+            else
+                JsonSerializer.Serialize(writer, tool.Payload, options);
+        }
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        writer.Flush();
+        frame.GetSpan(1)[0] = (byte)'\n';
+        frame.Advance(1);
+        return frame.WrittenMemory;
+    }
+
+    private static void WriteText(Utf8JsonWriter writer, ReadOnlySpan<byte> text)
+    {
+        // Encode text in segments to avoid a full-size temporary copy for JSON escaping.
+        const int segmentBytes = 4096;
+        if (text.Length <= segmentBytes)
+        {
+            writer.WriteStringValue(text);
+            return;
+        }
+        while (text.Length > segmentBytes)
+        {
+            writer.WriteStringValueSegment(text[..segmentBytes], isFinalSegment: false);
+            text = text[segmentBytes..];
+        }
+        writer.WriteStringValueSegment(text, isFinalSegment: true);
+    }
+
+    private static byte[] SerializeError(JsonElement? id, int code, string message) =>
+        JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id, error = new { code, message } });
+
+    private static void WriteLine(Stream stdout, ReadOnlySpan<byte> message)
+    {
+        stdout.Write(message);
+        stdout.WriteByte((byte)'\n');
+        stdout.Flush();
     }
 }

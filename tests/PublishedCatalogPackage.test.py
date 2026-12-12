@@ -19,7 +19,15 @@ using TokenForge.Core;
 PublishedCatalog catalog;
 try
 {
-    catalog = args.Length == 3
+    if (args.Length == 3 && args[2] == "--elements")
+    {
+        using var verified = ReadDocument("applications.json");
+        using var nonVerified = ReadDocument("applications.non-verified.json");
+        using var evidence = ReadDocument("applications.verified-evidence.json");
+        catalog = new PublishedCatalog(args[1], verified.RootElement, nonVerified.RootElement, evidence.RootElement);
+    }
+    else
+        catalog = args.Length == 3
         ? PublishedCatalog.LoadVerified(args[0], args[1], args[2])
         : PublishedCatalog.Load(args[0], args[1]);
 }
@@ -46,6 +54,9 @@ foreach (var item in input.RootElement.GetProperty("details").EnumerateArray())
 }
 
 Console.WriteLine(JsonSerializer.Serialize(results));
+
+JsonDocument ReadDocument(string file) => JsonDocument.Parse(File.ReadAllBytes(Path.Combine(args[0], file)),
+    new JsonDocumentOptions { MaxDepth = 80 });
 """
 
 
@@ -104,13 +115,32 @@ def main():
             "dotnet", str(consumer / "bin/Debug/net10.0/Consumer.dll"), str(snapshot), fixture["revision"],
         ]
 
-        def query():
-            return json.loads(subprocess.check_output(command, input=json.dumps(fixture), text=True))
+        def query(*options):
+            return json.loads(subprocess.check_output([*command, *options], input=json.dumps(fixture), text=True))
 
-        for actual, case in zip(query(), fixture["searches"] + fixture["details"], strict=True):
+        results = query()
+        assert query("--elements") == results
+        for actual, case in zip(results, fixture["searches"] + fixture["details"], strict=True):
             CATALOG["check_contract_result"](actual, case, fixture["revision"])
 
+        verified = snapshot / "applications.json"
+        original = verified.read_text(encoding="utf-8")
+        duplicate = original.replace('"Name": "Synthetic App"', '"Name": "One", "Name": "Two"', 1)
+        assert duplicate != original
+        verified.write_text(duplicate, encoding="utf-8")
+        assert query("--elements")["Type"] == "InvalidDataException"
+        assert query()["Type"] == "JsonException"
+        verified.write_text(original, encoding="utf-8")
+
         evidence = snapshot / "applications.verified-evidence.json"
+        over_depth = json.loads(evidence.read_bytes())
+        values = "synthetic"
+        for _ in range(65):
+            values = [values]
+        next(iter(over_depth["Applications"].values()))["Extra"] = values
+        evidence.write_text(json.dumps(over_depth), encoding="utf-8")
+        assert query("--elements")["Type"] == "InvalidDataException"
+        assert query()["Type"] == "JsonException"
         evidence.unlink()
         assert query()["Type"] == "FileNotFoundException"
         evidence.write_text("{", encoding="utf-8")
@@ -118,7 +148,7 @@ def main():
         with evidence.open("r+b") as stream:
             stream.truncate(128 * 1024 * 1024 + 1)
         assert query() == {
-            "Type": "InvalidDataException", "Message": "Published catalog file exceeds the size limit.",
+            "Type": "InvalidDataException", "Message": "Published catalog input exceeds the size limit.",
         }
 
     print("Local-only net10.0 NuGet consumer passed the shared synthetic catalog contract")

@@ -1,4 +1,9 @@
-"""Exercise the private, portable catalog review lifecycle through the CLI."""
+"""Exercise private catalog review, optionally with installed CLI and bindings.
+
+For binding conformance, run with the installed wheel's isolated Python and
+set TOKENFORGE_REVIEW_TEST_BINARY and TOKENFORGE_REVIEW_TEST_MODULE to the
+native executable and installed PowerShell module manifest.
+"""
 
 import hashlib
 import io
@@ -708,6 +713,122 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         ], timeout=20))
 
         return snapshot, evidence
+
+    @unittest.skipUnless(os.environ.get('TOKENFORGE_REVIEW_TEST_MODULE'),
+                         'Supply the installed module manifest and run with the installed Python wheel')
+    def test_installed_grant_only_scope_batch(self):
+        import tokenforge_catalog
+
+        self.assertTrue(Path(tokenforge_catalog.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()))
+        binary = Path(os.environ['TOKENFORGE_REVIEW_TEST_BINARY']).resolve(strict=True)
+        module = Path(os.environ['TOKENFORGE_REVIEW_TEST_MODULE']).resolve(strict=True)
+        self.make_native_snapshot()
+        first = self.prepare('before-grants', self.plan())
+        event = {'Result': 'success', 'ClientAppId': RESOURCE, 'ResourceAppId': RESOURCE, 'GrantId': None}
+        capture = self.repo / 'grants.json'
+        self.write(capture.name, {'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 2, 'Events': [
+            dict(event, Activity='Remove delegated permission grant', ObservedAt='2026-12-10T03:00:00Z',
+                 ScopesBefore=None, ScopesAfter=[]),
+            dict(event, Activity='Add delegated permission grant', ObservedAt='2026-12-11T03:00:00Z',
+                 ScopesBefore=[], ScopesAfter=['Example.Read']),
+            dict(event, Activity='Remove delegated permission grant', ObservedAt='2026-12-12T03:00:00Z',
+                 ScopesBefore=['Example.Read'], ScopesAfter=[]),
+        ]})
+        plan_path = self.plan()
+        plan = json.loads(plan_path.read_bytes())
+        plan['includeGrantOnlyPairs'] = True
+        plan['inputs']['approvedGrantAudits'] = {'sameTenant': True, 'captures': [
+            {'file': capture.name, 'sha256': digest(capture)},
+        ]}
+        self.write(plan_path.name, plan)
+        bundle, _ = self.prepare('binding-review', plan_path, first)
+        snapshot, audit, manifest = (bundle / name for name in ('snapshot', 'audit.json', 'trusted-v3.json'))
+        self.assertEqual(json.loads(audit.read_bytes())['schemaVersion'], 2)
+        miss = FIXTURE['EXCLUDED']
+        pairs = [(RESOURCE, RESOURCE), (miss, RESOURCE), (APP, RESOURCE), (RESOURCE, RESOURCE)]
+        cli = [binary, 'catalog']
+        options = ['--snapshot', snapshot, '--revision', self.pin, '--private-scope-audit', audit,
+                   '--evidence-summary']
+        pair_args = [arg for app, resource in pairs for arg in ('--pair', f'{app}/{resource}')]
+        work = self.repo / 'consumer'
+        work.mkdir()
+
+        def native(operation, pin, args):
+            return subprocess.run([*cli, operation, *options, '--trusted-manifest', pin, *args],
+                                  cwd=work, capture_output=True, timeout=15)
+
+        def python_batch(pin):
+            binding = tokenforge_catalog.PublishedCatalog(snapshot, self.pin, executable=binary,
+                                                          trusted_manifest=pin)
+            return binding.get_scope_evidence_batch(pairs, private_scope_audit=audit, evidence_summary=True)
+
+        script = self.repo / 'binding.ps1'
+        script.write_text(r"""
+param($Module, $InputFile)
+$ErrorActionPreference = 'Stop'
+Import-Module -Name $Module
+$options = Get-Content -LiteralPath $InputFile -Raw | ConvertFrom-Json -AsHashtable
+Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
+""", encoding='utf-8')
+
+        def powershell(pin):
+            settings = self.repo / 'binding.json'
+            self.write(settings.name, {'NativeExecutablePath': str(binary), 'SnapshotPath': str(snapshot),
+                                       'CatalogRevision': self.pin, 'TrustedManifestPath': str(pin),
+                                       'PrivateScopeAuditPath': str(audit), 'EvidenceSummary': True,
+                                       'ScopePairs': [f'{app}/{resource}' for app, resource in pairs]})
+            return subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-File', script, module, settings],
+                                  cwd=work, capture_output=True, timeout=30)
+
+        batch = native('get-scope-many', manifest, pair_args)
+        self.assertEqual(batch.returncode, 0, batch.stderr.decode())
+        expected = json.loads(batch.stdout)
+        rows = []
+        for app, resource in pairs:
+            single = native('get', manifest, ['--id', app, '--resource', resource])
+            self.assertEqual(single.returncode, 0, single.stderr.decode())
+            rows.append({'AppId': app, 'ResourceId': resource, 'Result': json.loads(single.stdout)})
+        self.assertEqual(expected['Results'], rows)
+
+        grant, absent = (row['Result'] for row in rows[:2])
+        self.assertEqual(grant['AnonymousObservations'], [])
+        self.assertEqual(grant['Audit']['TokenScopeObservations'], [])
+        self.assertEqual(grant['EvidenceSummary'], {
+            'SnapshotTrust': 'manifestVerified', 'LookupStatus': 'matched',
+            'TokenScopeStatus': 'noMatchInSuppliedAudit', 'TenantConsentStatus': 'observed',
+        })
+        events = grant['Audit']['TenantConsentEvidence']['observations']
+        self.assertEqual([
+            (row['ObservedAt'], row['ScopesBefore'], row['ScopesAfter'], row['AddedScopes'], row['RemovedScopes'])
+            for row in sorted(events, key=lambda row: row['ObservedAt'])
+        ], [
+            ('2026-12-10T03:00:00.0000000Z', None, [], None, None),
+            ('2026-12-11T03:00:00.0000000Z', [], ['Example.Read'], ['Example.Read'], []),
+            ('2026-12-12T03:00:00.0000000Z', ['Example.Read'], [], [], ['Example.Read']),
+        ])
+        self.assertEqual(absent['EvidenceSummary']['LookupStatus'], 'noMatchInSuppliedEvidence')
+        self.assertIsNone(absent['Audit']['TokenScopeObservations'])
+        self.assertIsNone(absent['Audit']['TenantConsentEvidence'])
+        self.assertEqual(python_batch(manifest), expected)
+        ps = powershell(manifest)
+        self.assertEqual(ps.returncode, 0, ps.stderr.decode())
+        self.assertEqual(json.loads(ps.stdout), expected)
+
+        wrong_pin = self.repo / 'wrong-audit-pin.json'
+        self.write(wrong_pin.name, dict(json.loads(manifest.read_bytes()), PrivateAuditSha256='0' * 64))
+        blocked = native('get-scope-many', wrong_pin, pair_args)
+        self.assertEqual(blocked.returncode, 1, blocked.stderr.decode())
+        self.assertEqual(blocked.stdout, b'')
+        self.assertEqual(json.loads(blocked.stderr)['Code'], 'OperationFailed')
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            python_batch(wrong_pin)
+        self.assertEqual(error.exception.returncode, blocked.returncode)
+        self.assertEqual(error.exception.stdout, b'')
+        self.assertEqual(error.exception.stderr, blocked.stderr)
+        ps = powershell(wrong_pin)
+        self.assertEqual(ps.returncode, 1, ps.stderr.decode())
+        self.assertEqual(ps.stdout, b'')
+        self.assertIn(b'Native published catalog query failed.', ps.stderr)
 
     def test_scope_comparison_keeps_declarations_bound_to_each_catalog(self):
         first, first_receipt = self.prepare('before-declaration-change', self.plan())

@@ -403,3 +403,10 @@ observation. Future dates cannot make evidence look recent. The report
 defaults to 50 items. Use `--token-freshness-limit 0` to see the entire
 queue. A missing observation does not establish a revocation, and the
 signature flag records what the supplied evidence says.
+
+Save the freshness report and its SHA-256 to use it with `--pair-queue`.
+The drill-down opens each app/resource pair once, in order of its first
+appearance in the freshness queue. It reports the original scope-row
+counts alongside the distinct pairs. When the saved report contains only
+some of the matching scope rows, the total count of distinct pairs is
+unknown. Use `--token-freshness-limit 0` when saving a complete queue.

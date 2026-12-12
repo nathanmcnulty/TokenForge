@@ -562,6 +562,26 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(limited['staleAfterDays'], 365)
         self.assertEqual(limited['matchingReviewItems'], 3)
         self.assertEqual([row['scope'] for row in limited['reviewQueue']], ['Example.Read'])
+        queue_path = self.repo / 'token-freshness.json'
+        queue_path.write_bytes(raw)
+        page_args = [*args[:-1], '--scope-evidence']
+        page = json.loads(subprocess.check_output(
+            [*page_args, '--pair-queue', queue_path, digest(queue_path)], timeout=20))
+        exact = json.loads(subprocess.check_output([*page_args, '--pair', APP, RESOURCE], timeout=20))
+        self.assertEqual(page['results'], exact['results'])
+        self.assertEqual(page['queue']['matchingPairs'], 1)
+        self.assertEqual(page['queue']['materializedPairs'], 1)
+        self.assertEqual(page['queue']['matchingScopeRows'], 3)
+        self.assertEqual(page['queue']['materializedScopeRows'], 3)
+        self.assertEqual(page['queue']['staleAfterDays'], 30)
+        self.assertIsNone(page['queue']['nextOffset'])
+        self.write(queue_path.name, limited)
+        partial = json.loads(subprocess.check_output(
+            [*page_args, '--pair-queue', queue_path, digest(queue_path)], timeout=20))
+        self.assertEqual(partial['results'], exact['results'])
+        self.assertIsNone(partial['queue']['matchingPairs'])
+        self.assertEqual(partial['queue']['materializedPairs'], 1)
+        self.assertEqual(partial['queue']['matchingScopeRows'], 3)
 
     def test_rebase_preflight_lists_all_blockers_without_writing_candidate(self):
         fixture = FIXTURE['FIXTURE']

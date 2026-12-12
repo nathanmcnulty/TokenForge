@@ -392,7 +392,46 @@ def token_freshness(args):
     }
 
 
-def token_provenance(args):
+def grant_provenance(label, path, receipt, audit, plan):
+    captures = grant_captures(path, plan, receipt['files'])
+    listed = [source for source in audit['additionalSources'] if source.get('kind') == 'operatorReviewedTenantGrantAudit']
+    if sorted(map(canonical, listed)) != sorted(canonical(source) for _, source in captures):
+        raise rounds.ReviewInputError(f'The {label} audit does not match the pinned grant capture digests')
+    if 'approvedGrantAudits' in plan['inputs']:
+        replayed = rounds.audit_tool.grant_audit_rows(consent_captures=captures)
+    elif captures:
+        replayed = rounds.audit_tool.grant_audit_rows(*captures[0])
+    else:
+        replayed = ()
+
+    verified = set(audit['catalog']['verifiedIds'])
+    token_pairs = {(row['AppId'], row['ResourceId']) for row in audit['pairs'] if row['tokenScopeObservations']}
+    expected = defaultdict(list)
+    out_of_cohort = 0
+    for pair, row in replayed:
+        if pair in token_pairs or audit['schemaVersion'] == 2 and all(app in verified for app in pair):
+            expected[pair].append(row)
+        else:
+            out_of_cohort += 1
+    actual = {(row['AppId'], row['ResourceId']): row['tenantConsentEvidence']['observations'] for row in audit['pairs']
+              if row['tenantConsentEvidence']['observations']}
+    if expected.keys() != actual.keys() or any(
+            sorted(map(canonical, rows)) != sorted(map(canonical, actual[pair])) for pair, rows in expected.items()):
+        raise rounds.ReviewInputError(f'The {label} audit grant rows do not reproduce from the pinned captures')
+    size = len(expected)
+    if canonical(audit['coverage']['pairsWithTenantConsentEvidence']) != canonical(
+            {'before': 0, 'after': size, 'gained': size}):
+        raise rounds.ReviewInputError(f'The {label} audit grant coverage differs from the replay')
+    return {
+        'captureSha256': sorted(source['sha256'] for _, source in captures),
+        'grantPairs': size, 'grantOnlyPairs': len(expected.keys() - token_pairs),
+        'matchedGrantObservations': sum(map(len, expected.values())), 'excludedGrantObservations': out_of_cohort,
+        'observationsWithAddedScopes': sum(bool(row['AddedScopes']) for rows in expected.values() for row in rows),
+        'observationsWithRemovedScopes': sum(bool(row['RemovedScopes']) for rows in expected.values() for row in rows),
+    }
+
+
+def evidence_provenance(args):
     catalog_pins = {}
     verifier = rounds.AuditVerifier()
     old = pinned_round(args.catalog_repo, args.baseline, args.baseline_sha256, catalog_pins, verifier)
@@ -400,8 +439,8 @@ def token_provenance(args):
     require_adjacent(old[1], new[1], args.baseline_sha256)
     inventories = {}
 
-    def reconcile(label, snapshot, pin):
-        catalog, receipt, audit, _, _ = snapshot
+    def reconcile(label, snapshot, path, pin):
+        catalog, receipt, audit, _, plan = snapshot
         if catalog.commit not in inventories:
             inventories[catalog.commit] = rounds.audit_tool.build_token_inventory(catalog)
         inventory = inventories[catalog.commit]
@@ -417,25 +456,32 @@ def token_provenance(args):
         if (type(audit['coverage']['excludedObservations']) is not int
                 or audit['coverage']['excludedObservations'] != scope['excludedObservationCount']):
             raise rounds.ReviewInputError(f'The {label} audit excluded observation count differs from the source inventory')
-        return {
+        result = {
             'bundleSha256': pin, 'auditSha256': receipt['files']['audit.json'], 'catalogCommit': catalog.commit,
             'scopeExports': scope['sources'], 'matchedObservations': scope['matchedObservationCount'],
             'excludedObservations': scope['excludedObservationCount'],
             'signatureValidatedObservations': sum(row['SignatureValidated'] for row in scope['observations']),
         }
+        if args.grant_provenance:
+            result.update(grant_provenance(label, path, receipt, audit, plan))
+        return result
 
     return {
-        'format': 'TokenForgeCatalogTokenProvenance', 'schemaVersion': 1,
-        'baseline': reconcile('baseline', old, args.baseline_sha256),
-        'current': reconcile('current', new, args.review_bundle_sha256),
-        'meaning': 'Audit token observations reproduce from the complete pinned public scope exports. '
-                   'Signature flags are carried from those exports.',
+        'format': 'TokenForgeCatalogGrantProvenance' if args.grant_provenance else 'TokenForgeCatalogTokenProvenance',
+        'schemaVersion': 1,
+        'baseline': reconcile('baseline', old, args.baseline, args.baseline_sha256),
+        'current': reconcile('current', new, args.review_bundle, args.review_bundle_sha256),
+        'meaning': ('Grant observations reproduce from the pinned captures within each verified audit cohort. '
+                    'Reported additions and removals describe historical events.'
+                    if args.grant_provenance else
+                    'Audit token observations reproduce from the complete pinned public scope exports. '
+                    'Signature flags are carried from those exports.'),
     }
 
 
 def report(args):
-    if args.token_provenance:
-        return token_provenance(args)
+    if args.token_provenance or args.grant_provenance:
+        return evidence_provenance(args)
     if args.token_freshness:
         return token_freshness(args)
     catalog_pins = {}
@@ -788,6 +834,8 @@ def main():
                        help='Review stale, future-dated, or missing token observations by exact pair and scope')
     views.add_argument('--token-provenance', action='store_true',
                        help='Verify audit token rows against the complete pinned public scope exports')
+    views.add_argument('--grant-provenance', action='store_true',
+                       help='Verify audit grant rows against the retained captures and pinned token cohort')
     parser.add_argument('--token-freshness-days', type=int, help='Use this stale threshold in days instead of the current plan')
     parser.add_argument('--token-freshness-limit', type=int, help='Return up to this many review items (default 50, 0 for all)')
     parser.add_argument('--scope-gap-limit', type=int, help='Return up to this many queued pairs (default 50, 0 for all)')
@@ -815,7 +863,7 @@ def main():
         parser.error('Use a saved report or the original round inputs')
     if args.rebase and not (args.candidate and args.previous_candidate):
         parser.error('Use --rebase with a pinned current and previous candidate')
-    if (args.sources or args.scope_gaps or args.token_freshness or args.token_provenance) and (
+    if (args.sources or args.scope_gaps or args.token_freshness or args.token_provenance or args.grant_provenance) and (
             args.saved_report or args.candidate or args.previous_candidate):
         parser.error('Use source, scope gap, freshness, and provenance views with the two pinned input rounds')
     if (args.token_freshness_days is not None or args.token_freshness_limit is not None) and not args.token_freshness:
@@ -844,7 +892,8 @@ def main():
     args.queue_limit = args.queue_limit if args.queue_limit is not None else MAX_TIMELINE_PAIRS
     if pair_view and (not (args.pair or args.pair_queue or args.resource_id and args.app_id)
                       or args.saved_report or args.candidate or args.previous_candidate or args.summary
-                      or args.sources or args.scope_gaps or args.token_freshness or args.token_provenance):
+                      or args.sources or args.scope_gaps or args.token_freshness
+                      or args.token_provenance or args.grant_provenance):
         parser.error('Use --timeline or --scope-evidence with pinned rounds and exact pair selectors')
     if args.via_round and not pair_view:
         parser.error('Use --via-round with --timeline or --scope-evidence')

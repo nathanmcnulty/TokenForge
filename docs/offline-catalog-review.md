@@ -421,3 +421,12 @@ counts of excluded observations. Grant-only pairs have no token rows to
 reproduce. The result includes both audit digests and each export's path
 and SHA-256. The signature-validation count reflects flags in the
 published exports.
+
+Use `--grant-provenance` to verify both the token cohort and the minimized
+grant rows against the captures retained in the pinned bundles. The
+receipt shows exact capture hashes and counts for matched and excluded
+observations, grant-only pairs, and events with scoped additions or
+removals. Schema v1 attaches grant events only to pairs with token
+observations. Schema v2 can also attach events to other verified pairs.
+The command reports an empty capture list for a round without retained
+grant inputs.

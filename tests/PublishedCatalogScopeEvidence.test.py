@@ -31,6 +31,19 @@ def request(method, params=None, id=None):
     return json.dumps(message) + "\n"
 
 
+def check_batch(run, pairs, *options):
+    arguments = [value for app, resource in pairs for value in ("--pair", f"{app}/{resource}")]
+    process = run("get-scope-many", *arguments, *options)
+    assert process.returncode == 0 and not process.stderr, process
+    data = json.loads(process.stdout)
+    assert data == {"SchemaVersion": 1, "CatalogRevision": REVISION, "Results": [
+        {"AppId": app.lower(), "ResourceId": resource.lower(),
+         "Result": json.loads(run("get", "--id", app, "--resource", resource, *options).stdout)}
+        for app, resource in pairs
+    ]}, data
+    return arguments
+
+
 def check(directory, command):
     CATALOG["fixture"](directory, [(RESOURCE, ["Claim.Read"])])
     nonverified_file = directory / "applications.non-verified.json"
@@ -59,6 +72,10 @@ def check(directory, command):
     cli = run("get", *exact)
     assert cli.returncode == 0 and not cli.stderr, cli
     result = json.loads(cli.stdout)
+    pairs = [(OTHER, RESOURCE), (APP, RESOURCE), (APP, OTHER), (APP.upper(), RESOURCE.upper()),
+             (RESOURCE, RESOURCE)]
+    batch_args = check_batch(run, pairs)
+    check_batch(run, pairs, "--include-non-verified", "--evidence-summary")
     preflight = run("check")
     assert preflight.returncode == 0 and not preflight.stderr, preflight
     assert json.loads(preflight.stdout) == {
@@ -127,6 +144,13 @@ def check(directory, command):
         assert str(directory) not in process.stderr and "synthetic-private" not in process.stderr
 
     rejected(run("get", *exact, with_export=False))
+    rejected(run("get-scope-many", *batch_args, with_export=False))
+    rejected(run("get-scope-many", *batch_args, "--private-scope-audit", export))
+    rejected(run("get-scope-many", *batch_args, revision="f" * 40))
+    rejected(run("get-scope-many"))
+    for value in (f"{APP}:{RESOURCE}", f"{APP}/{RESOURCE}/", f"{APP}/00000000-0000-0000-0000-000000000000"):
+        rejected(run("get-scope-many", "--pair", value))
+    rejected(run("get-scope-many", *(batch_args[:2] * 26)))
     rejected(run("get", "--id", APP))
     invalid_option = run("mcp", "--id", APP, data=handshake)
     rejected(invalid_option)
@@ -135,6 +159,7 @@ def check(directory, command):
     rejected(run("mcp", revision="f" * 40, data=handshake))
     export.write_bytes(export.read_bytes() + b" ")
     rejected(run("get", *exact))
+    rejected(run("get-scope-many", *batch_args))
     mcp_error = run("mcp", data=handshake)
     check_error = run("check")
     rejected(mcp_error)
@@ -152,6 +177,7 @@ def check(directory, command):
         write(export, dict(public, Observations=[row, invalid]))
         write(manifest, dict(receipt, PublicScopeExportSha256=digest(export)))
         rejected(run("get", *exact))
+        rejected(run("get-scope-many", *batch_args))
         rejected(run("mcp", data=handshake))
 
     # The retained public-format empty fixture still returns published claims.
@@ -225,8 +251,12 @@ def check_private_audit(directory, command):
     assert payload["structuredContent"] == result == json.loads(payload["content"][0]["text"])
     miss = json.loads(run("get", "--id", APP, "--resource", OTHER).stdout)["Audit"]
     assert miss["Metadata"] == metadata and miss["TenantConsentEvidence"] is None
+    batch_args = check_batch(run, [(APP, OTHER), (RESOURCE, RESOURCE), (APP, RESOURCE), (APP, RESOURCE)],
+                             "--evidence-summary")
     assert run("get", *query, with_manifest=False).returncode == 1
     audit.write_bytes(audit.read_bytes() + b" ")
+    batch = run("get-scope-many", *batch_args)
+    assert batch.returncode == 1 and not batch.stdout
     assert run("check").returncode == 1
     assert run("mcp", data=handshake + calls).stdout == ""
     bad_catalog = {**audit_report["catalog"], "sources": []}
@@ -234,6 +264,8 @@ def check_private_audit(directory, command):
     assert run("check").returncode == 1
     token_observation["ResourceId"] = OTHER
     pin(audit_report)
+    unrelated = run("get-scope-many", "--pair", f"{RESOURCE}/{OTHER}")
+    assert unrelated.returncode == 1 and not unrelated.stdout
     assert run("get", *query).returncode == 1
     assert run("mcp", data=handshake + calls).stdout == ""
 

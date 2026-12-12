@@ -56,8 +56,27 @@ public sealed partial class PublishedCatalog
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(publicScopeExportPath);
         var result = LoadVerified(snapshotDirectory, revision, trustedManifestPath, publicScopeExportPath,
-            [appId], (appId, resourceId)).GetScopeEvidence(appId, resourceId, includeNonVerified);
+            [appId], [(appId, resourceId)]).GetScopeEvidence(appId, resourceId, includeNonVerified);
         return evidenceSummary ? SummarizePinnedScopeEvidence(result) : result;
+    }
+
+    /// <summary>Validates a pinned snapshot and one scope evidence input, retaining only requested pairs.</summary>
+    public static IReadOnlyDictionary<(Guid AppId, Guid ResourceId), PublishedScopeEvidenceResult> LookupScopeEvidenceBatch(
+        string snapshotDirectory, string revision, string trustedManifestPath, string? publicScopeExportPath,
+        string? privateAuditPath, IEnumerable<(Guid AppId, Guid ResourceId)> pairs,
+        bool includeNonVerified = false, bool evidenceSummary = false)
+    {
+        if ((publicScopeExportPath is null) == (privateAuditPath is null))
+            throw new ArgumentException("Supply exactly one scope evidence input.");
+        ArgumentException.ThrowIfNullOrWhiteSpace(publicScopeExportPath ?? privateAuditPath);
+        var selected = pairs.ToHashSet();
+        if (selected.Count == 0 || selected.Any(pair => pair.AppId == Guid.Empty || pair.ResourceId == Guid.Empty))
+            throw new ArgumentException("Scope evidence requires at least one non-empty application/resource pair.", nameof(pairs));
+        var catalog = LoadVerified(snapshotDirectory, revision, trustedManifestPath, publicScopeExportPath,
+            selected.Select(pair => pair.AppId).ToHashSet(), selected, privateAuditPath);
+        return selected.ToDictionary(pair => pair, pair => evidenceSummary
+            ? catalog.GetScopeEvidenceWithSummary(pair.AppId, pair.ResourceId, includeNonVerified)
+            : catalog.GetScopeEvidence(pair.AppId, pair.ResourceId, includeNonVerified));
     }
 
     public PublishedScopeEvidenceResult GetScopeEvidence(Guid appId, Guid resourceId, bool includeNonVerified = false)
@@ -73,7 +92,7 @@ public sealed partial class PublishedCatalog
     }
 
     private static ScopeEvidence ReadScopeEvidence(string path, JsonElement digest,
-        (Guid ClientId, Guid ResourceId)? selectedPair)
+        HashSet<(Guid ClientId, Guid ResourceId)>? selectedPairs)
     {
         if (digest.ValueKind != JsonValueKind.String ||
             digest.GetString() is not { Length: 64 } hex || !hex.All(Uri.IsHexDigit))
@@ -91,8 +110,8 @@ public sealed partial class PublishedCatalog
 
         // Validate each row before restricting the retained observations to the requested pair.
         var observations = root.GetProperty("Observations").EnumerateArray().Select(ReadScopeObservation);
-        if (selectedPair.HasValue)
-            observations = observations.Where(row => (row.ClientId, row.ResourceId) == selectedPair.Value);
+        if (selectedPairs != null)
+            observations = observations.Where(row => selectedPairs.Contains((row.ClientId, row.ResourceId)));
         return new ScopeEvidence(hex.ToLowerInvariant(), observations.ToLookup(row => (row.ClientId, row.ResourceId)));
     }
 

@@ -158,6 +158,14 @@ Both interfaces return the same schema v2 lookup payload with an `Audit`
 object. Null audit fields indicate that the app or pair is outside the audit.
 An in-cohort pair with no supplied consent events has status `unknown`.
 
+Use `catalog get-scope-many` to inspect up to 25 exact pairs with one
+catalog and evidence load. Pass the same snapshot, revision, manifest and
+audit options, and repeat `--pair APP_GUID/RESOURCE_GUID`. A public scope
+export with a trusted version 2 manifest also works. The `Results` array
+preserves input order and duplicates. Each result is the same payload
+returned by `catalog get` for its pair, including empty evidence for a
+lookup with no match in the supplied export.
+
 ### Add reviewed application configuration
 
 Use `--reviewed-configuration` and `--reviewed-configuration-sha256` with

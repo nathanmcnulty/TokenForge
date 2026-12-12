@@ -117,7 +117,7 @@ public sealed partial class PublishedCatalog
 
     private static PublishedCatalog LoadVerified(string snapshotDirectory, string revision,
         string trustedManifestPath, string? publicScopeExportPath, HashSet<Guid>? selectedIds = null,
-        (Guid ClientId, Guid ResourceId)? selectedScopePair = null, string? privateAuditPath = null)
+        HashSet<(Guid ClientId, Guid ResourceId)>? selectedScopePairs = null, string? privateAuditPath = null)
     {
         if (!IsValidRevision(revision))
             throw new ArgumentException("Expected a full catalog revision.", nameof(revision));
@@ -152,10 +152,10 @@ public sealed partial class PublishedCatalog
         var catalog = LoadSnapshot(snapshotDirectory, revision, hashes, selectedIds);
         if (publicScopeExportPath != null)
             catalog.scopeEvidence = ReadScopeEvidence(publicScopeExportPath,
-                root.GetProperty("PublicScopeExportSha256"), selectedScopePair);
+                root.GetProperty("PublicScopeExportSha256"), selectedScopePairs);
         if (privateAuditPath != null)
             catalog.privateScopeAudit = ReadPrivateScopeAudit(privateAuditPath,
-                root.GetProperty("PrivateAuditSha256"), catalog.Revision, hashes, selectedScopePair);
+                root.GetProperty("PrivateAuditSha256"), catalog.Revision, hashes, selectedIds, selectedScopePairs);
         return catalog;
     }
 

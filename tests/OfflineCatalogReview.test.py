@@ -315,6 +315,25 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(scopes[RESOURCE, RESOURCE]['tokenObservation']['records'], 0)
         self.assertEqual(packet['delta']['newlyKnownPairScopesBySource']['directoryGrantEvent'], 1)
         self.assertTrue(any(row['stagedInCandidate'] for row in packet['review']['queue']))
+        source_args = ('--baseline', first[0], '--baseline-sha256', first[1]['bundleSha256'],
+                       '--review-bundle', second[0], '--review-bundle-sha256', second[1]['bundleSha256'], '--sources')
+        attribution = execute('Report-TokenForgeCatalogRefresh.py', *source_args)
+        self.assertEqual(attribution, execute('Report-TokenForgeCatalogRefresh.py', *source_args))
+        by_source = json.loads(attribution)
+        self.assertEqual(by_source['categoryTotals']['tokenObservation']['namedPairScopes']['current'], 2)
+        token_sources = [row for row in by_source['sources'] if row['category'] == 'tokenObservation']
+        self.assertEqual(len(token_sources), 2)
+        self.assertTrue(all(row['units']['namedPairScopes']['onlyCurrentSource'] == 0 for row in token_sources))
+        grant_source, = [row for row in by_source['sources'] if row['category'] == 'directoryGrantEvent']
+        self.assertEqual(grant_source['units']['pairsWithEvidence']['newToEvidenceCategory'], 2)
+        self.assertEqual(grant_source['units']['pairsWithKnownScopes']['newToEvidenceCategory'], 1)
+        self.assertEqual(grant_source['units']['namedPairScopes']['current'], 0)
+        readback_source = next(row for row in by_source['sources']
+                               if row['source'] == f"approvedDirectoryReadback {digest(self.repo / 'capture.json')}")
+        self.assertEqual(readback_source['units']['fieldValues']['addedToSource'], 1)
+        self.assertEqual(readback_source['units']['fieldValues']['newToEvidenceCategory'], 0)
+        self.assertNotIn(b'synthetic-grant-unknown', attribution)
+        self.assertNotIn(b'AzureADMultipleOrgs', attribution)
         saved = self.repo / 'refresh.json'
         saved.write_bytes(raw)
         report_tool = 'Report-TokenForgeCatalogRefresh.py'

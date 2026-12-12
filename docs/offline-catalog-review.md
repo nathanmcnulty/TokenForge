@@ -233,3 +233,25 @@ python3 -B scripts/Report-TokenForgeCatalogRefresh.py \
   --saved-report "$private_root/refresh-002.json" --saved-report-sha256 "$refresh_sha256" \
   --app-id "$app_id" --resource-id "$resource_id"
 ```
+
+### See what each source contributes
+
+Add `--sources` to the command that reads the original pinned rounds. This
+view counts evidence per upstream publication, retained capture or token
+export. It compares the union across sources within each evidence category.
+
+- `addedToSource` counts new units attributed to that source.
+- `newToEvidenceCategory` counts units absent from every source in the
+  same baseline category.
+- `onlyCurrentSource` counts units the current report would lose if it
+  dropped that source.
+
+Units are exact pairs, pairs with known scope sets, named scopes on exact
+pairs, configuration fields and distinct field values. Unknown scopes do
+not count as known, and explicit empty scope sets can count as known
+without contributing a named scope. Token observations use the export
+recorded by the audit, whose inventory rejects duplicate observations.
+More than one source can contribute a
+new unit. The category totals deduplicate it, and shared evidence does not
+establish independent corroboration. The private view identifies approved
+configuration captures by digest and omits raw grant IDs and field values.

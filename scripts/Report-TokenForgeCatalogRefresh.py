@@ -152,6 +152,78 @@ def metadata_coverage(args):
     }
 
 
+def metadata_changes(args):
+    catalog_pins = {}
+    verifier = rounds.AuditVerifier()
+    baseline = pinned_round(args.catalog_repo, args.baseline, args.baseline_sha256, catalog_pins, verifier)
+    current = pinned_round(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, catalog_pins, verifier)
+    require_adjacent(baseline[1], current[1], args.baseline_sha256)
+
+    def index(snapshot):
+        catalog, _, audit, _, _ = snapshot
+        clients = verified_clients(catalog, audit)
+        audited_fields = {row['AppId']: row['after'] for row in audit['clients']}
+        return {row['appId']: (row['metadataBasis'], fields)
+                for row, fields in app_metadata(catalog, discovery_attributes(clients, clients), audited_fields)}
+
+    old, new = index(baseline), index(current)
+    shared = old.keys() & new.keys()
+    entered = sorted(new.keys() - old.keys())
+    left = sorted(old.keys() - new.keys())
+    counts = {field: dict.fromkeys(('newlyDocumented', 'becameUnknown', 'valuesChanged', 'claimSetOnly',
+                                  'statusChanged', 'observedToObserved'), 0)
+              for field in rounds.audit_tool.FIELDS}
+    changed_apps = basis_changes = 0
+    matches = []
+    for app in sorted(shared):
+        old_basis, old_fields = old[app]
+        new_basis, new_fields = new[app]
+        basis_changed = old_basis != new_basis
+        basis_changes += basis_changed
+        field_changes = {}
+        app_changed = basis_changed
+        for field, totals in counts.items():
+            delta = rounds.compare_tool.compare_field(old_fields[field], new_fields[field])
+            if delta is None:
+                continue
+            app_changed = True
+            kind = 'claimSetOnly' if delta['valueChange'] == 'unchanged' else delta['valueChange']
+            totals[kind] += 1
+            before, after = delta['baselineStatus'], delta['currentStatus']
+            totals['statusChanged'] += before != after
+            totals['observedToObserved'] += kind == 'valuesChanged' and before == after == 'observed'
+            if args.metadata_field is None or field == args.metadata_field:
+                field_changes[field] = {
+                    'change': kind, 'baselineStatus': before, 'currentStatus': after,
+                    'addedClaims': len(delta['addedClaims']), 'removedClaims': len(delta['removedClaims']),
+                    'observationDateAdvanced': delta['observationDateAdvanced'],
+                }
+        changed_apps += app_changed
+        if field_changes or basis_changed:
+            matches.append({'appId': app, 'baselineBasis': old_basis, 'currentBasis': new_basis,
+                            'fieldChanges': field_changes})
+
+    offset = args.metadata_offset if args.metadata_offset is not None else 0
+    limit = args.metadata_limit if args.metadata_limit is not None else 50
+    page = matches[offset:offset + limit] if limit else matches[offset:]
+    return {
+        'format': 'TokenForgeCatalogMetadataChanges', 'schemaVersion': 1,
+        'baseline': {'bundleSha256': args.baseline_sha256, 'catalogCommit': baseline[1]['catalogCommit'],
+                     'asOf': baseline[4]['asOf']},
+        'current': {'bundleSha256': args.review_bundle_sha256, 'catalogCommit': current[1]['catalogCommit'],
+                    'asOf': current[4]['asOf']},
+        'denominators': {'baselineVerified': len(old), 'currentVerified': len(new), 'sharedVerified': len(shared)},
+        'cohortChanges': {'entered': entered, 'left': left},
+        'changeCounts': {'entered': len(entered), 'left': len(left), 'changedSharedApps': changed_apps,
+                         'unchangedSharedApps': len(shared) - changed_apps, 'basisChangedApps': basis_changes,
+                         'fields': counts},
+        'filters': {'field': args.metadata_field},
+        'page': {'offset': offset, 'limit': limit, 'matchedApps': len(matches),
+                 'nextOffset': offset + len(page) if offset + len(page) < len(matches) else None},
+        'apps': page,
+    }
+
+
 def coverage_from_round(path, snapshot, *, attribute_sources=False, previous=None, selection=None):
     catalog, receipt, audit, cases, plan = snapshot
     files = receipt['files']
@@ -913,6 +985,8 @@ def main():
                        help='Verify audit grant rows against the retained captures and pinned token cohort')
     views.add_argument('--metadata-coverage', action='store_true',
                        help='Show metadata coverage across verified apps from one pinned review bundle')
+    views.add_argument('--metadata-changes', action='store_true',
+                       help='Compare verified app metadata across two adjacent pinned review bundles')
     parser.add_argument('--metadata-field', choices=rounds.audit_tool.FIELDS, help='Select one metadata field')
     parser.add_argument('--metadata-status', choices=METADATA_STATUSES, help='Filter the selected field by status')
     parser.add_argument('--metadata-basis', choices=METADATA_BASES, help='Filter by per-app metadata basis')
@@ -978,7 +1052,8 @@ def main():
     if pair_view and (not (args.pair or args.pair_queue or args.resource_id and args.app_id)
                       or args.saved_report or args.candidate or args.previous_candidate or args.summary
                       or args.sources or args.scope_gaps or args.token_freshness
-                      or args.token_provenance or args.grant_provenance or args.metadata_coverage):
+                      or args.token_provenance or args.grant_provenance or args.metadata_coverage
+                      or args.metadata_changes):
         parser.error('Use --timeline or --scope-evidence with pinned rounds and exact pair selectors')
     if args.via_round and not pair_view:
         parser.error('Use --via-round with --timeline or --scope-evidence')
@@ -988,11 +1063,17 @@ def main():
             parser.error('Use --metadata-coverage with one pinned --review-bundle')
         if args.metadata_status and not args.metadata_field:
             parser.error('Supply --metadata-field with --metadata-status')
-        if any(value is not None and value < 0 for value in (args.metadata_offset, args.metadata_limit)):
-            parser.error('Metadata offset and limit must be zero or positive')
+    elif args.metadata_changes:
+        if not (args.baseline and args.review_bundle) or args.candidate or args.previous_candidate or args.saved_report:
+            parser.error('Use --metadata-changes with two adjacent pinned review bundles')
+        if args.metadata_status or args.metadata_basis:
+            parser.error('Use --metadata-status and --metadata-basis with --metadata-coverage')
     elif any(getattr(args, 'metadata_' + name) is not None
              for name in ('field', 'status', 'basis', 'offset', 'limit')):
-        parser.error('Use metadata filters and paging options with --metadata-coverage')
+        parser.error('Use metadata filters and paging options with --metadata-coverage or --metadata-changes')
+    if (args.metadata_coverage or args.metadata_changes) and any(
+            value is not None and value < 0 for value in (args.metadata_offset, args.metadata_limit)):
+        parser.error('Metadata offset and limit must be zero or positive')
     if not (args.metadata_coverage or args.saved_report or args.baseline and args.review_bundle):
         parser.error('Supply both pinned review rounds or a pinned saved report')
     if args.saved_report and not (args.summary or args.app_id):
@@ -1005,6 +1086,8 @@ def main():
             return
         if args.metadata_coverage:
             packet = metadata_coverage(args)
+        elif args.metadata_changes:
+            packet = metadata_changes(args)
         elif args.saved_report:
             raw = rounds.file_bytes(args.saved_report, rounds.MAX_FILE, args.saved_report_sha256)
             packet = decode(raw)

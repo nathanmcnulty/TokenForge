@@ -343,6 +343,43 @@ returns up to 50 matches. Repeat the same pinned query with
 offset marks the end. Use `--metadata-limit 0` for all remaining matches.
 Keep the output with its pins for offline replay.
 
+### Compare verified application metadata
+
+Use two independently pinned, adjacent review bundles to compare metadata
+across all verified AppIds, including apps outside the audit cohort. The
+local catalog repository must contain both bundles' catalog commits and
+defaults to the current directory.
+
+```sh
+python3 -B scripts/Report-TokenForgeCatalogRefresh.py \
+  --catalog-repo "$catalog_repo" --metadata-changes \
+  --baseline "$private_root/round-001" --baseline-sha256 "$first_round_sha256" \
+  --review-bundle "$private_root/round-002" --review-bundle-sha256 "$next_round_sha256" \
+  --metadata-field RedirectUris --metadata-limit 50
+```
+
+Each shared app uses its audit metadata when present and its published
+catalog metadata otherwise. A field change reports both statuses and
+distinguishes `newlyDocumented`, `becameUnknown`, `valuesChanged`, and
+`claimSetOnly`. For example, one documented URI set can replace another
+while the field stays `observed`. A claim-set-only change preserves the
+distinct documented values while adding or removing claims. Claim counts
+and the observation-date flag describe the supplied evidence. Changes in
+documented values or claims alone cannot establish a live configuration
+change or independent corroboration.
+
+The `denominators`, `cohortChanges`, and `changeCounts` describe the full
+comparison on every page. Entering and leaving AppIds appear in
+`cohortChanges`. Field counts cover shared apps, with `statusChanged` and
+`observedToObserved` counting subsets of the four change kinds.
+
+The optional field filter selects field changes in `apps`. Per-app basis
+changes still appear, including when the selected field is unchanged.
+The view pages matching shared apps in AppId order, with the same offset
+and limit controls as metadata coverage. The packet contains AppIds,
+statuses, bases, pins and aggregate change metadata. Raw values, source
+URLs and grant data are omitted.
+
 ### Read a smaller report
 
 Add `--summary` to get only coverage totals, counts of changes and cases

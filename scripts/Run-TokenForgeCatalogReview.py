@@ -284,11 +284,18 @@ def inventory(root):
     return result
 
 
-class AuditVerifier:
-    """Reuse the previous round's decoded audit after checking the new file's bytes."""
+def stable_evidence(files):
+    return {name: pin for name, pin in files.items() if name not in ('cases.json', 'review-decisions.json')}
 
-    def __init__(self):
+
+class AuditVerifier:
+    """Reuse the previous round's decoded audit, and its evidence during chain replay."""
+
+    def __init__(self, *, reuse_evidence=False):
         self.previous = None
+        self.reuse_evidence = reuse_evidence
+        self.evidence_key = None
+        self.expected_cases = None
 
     def read(self, path, pin):
         if self.previous is not None and self.previous[0] == pin:
@@ -341,20 +348,30 @@ def verify_bundle(root, expected, *, audit_verifier=None):
     for capture in grant_capture_entries(plan):
         if files.get(f'inputs/{capture["file"]}') != capture['sha256']:
             raise ReviewInputError('A retained grant capture differs from the review plan')
-    comparison = read('comparison.json')
-    baseline, baseline_index = verifier.read(root / 'baseline.json', files['baseline.json'])
-    expected_comparison = compare_tool.summarize_indexed(
-        baseline, current, baseline_index, current_index, files['baseline.json'], files['audit.json'],
-        plain_date(plan['asOf']), plan['staleAfterDays'])
-    if plan['catalogCommit'] != receipt['catalogCommit'] or expected_comparison != comparison:
-        raise ReviewInputError('The review plan and evidence comparison disagree')
-    expected_cases = case_manifest(comparison, current, [])
+    # Inventory has already hashed every file in this round. Reuse the
+    # comparison and its active case evidence only for the pinned predecessor.
+    evidence = stable_evidence(files) if verifier.reuse_evidence else None
+    if (receipt['decisionSha256'] is not None
+            and verifier.evidence_key == (receipt['previousBundleSha256'], receipt['catalogCommit'], evidence)):
+        expected_cases = verifier.expected_cases
+    else:
+        comparison = read('comparison.json')
+        baseline, baseline_index = verifier.read(root / 'baseline.json', files['baseline.json'])
+        expected_comparison = compare_tool.summarize_indexed(
+            baseline, current, baseline_index, current_index, files['baseline.json'], files['audit.json'],
+            plain_date(plan['asOf']), plan['staleAfterDays'])
+        if plan['catalogCommit'] != receipt['catalogCommit'] or expected_comparison != comparison:
+            raise ReviewInputError('The review plan and evidence comparison disagree')
+        expected_cases = case_manifest(comparison, current, [])
     active = [row for row in cases if row['state'] not in ('cleared', 'outsideCurrentCohort')]
     if [{**row, 'state': 'open', 'history': []} for row in active] != expected_cases:
         raise ReviewInputError('The active cases disagree with the current review queue')
     if receipt['decisionSha256'] != files.get('review-decisions.json'):
         raise ReviewInputError('The review decision pin does not match the saved decision file')
     verifier.previous = (files['audit.json'], current, current_index)
+    if verifier.reuse_evidence:
+        verifier.evidence_key = (expected, receipt['catalogCommit'], evidence)
+        verifier.expected_cases = expected_cases
     return receipt, current, cases
 
 
@@ -435,11 +452,10 @@ def read_chain_manifest(path, pin):
 
 
 def replay_chain(catalog_repo, rounds):
-    verifier = AuditVerifier()
+    verifier = AuditVerifier(reuse_evidence=True)
     previous_pin, previous, previous_date, cases = None, None, None, []
     seed_audit_pin = None
     results = []
-    excluded = {'cases.json', 'review-decisions.json'}
     for locator, pin in rounds:
         root = Path(locator)
         receipt, audit, _ = verify_bundle(root, pin, audit_verifier=verifier)
@@ -454,8 +470,7 @@ def replay_chain(catalog_repo, rounds):
             raise ReviewInputError('A follow-up round cannot predate the previous round')
         decision_pin = receipt['decisionSha256']
         if decision_pin is not None:
-            if previous is None or ({name: value for name, value in files.items() if name not in excluded}
-                                    != {name: value for name, value in previous['files'].items() if name not in excluded}):
+            if previous is None or stable_evidence(files) != stable_evidence(previous['files']):
                 raise ReviewInputError('A decision round must preserve the preceding round evidence files')
             decisions = decode(file_bytes(root / 'review-decisions.json', MAX_RECEIPT, decision_pin))
             cases = apply_review_decisions(cases, decisions, previous_pin, as_of)

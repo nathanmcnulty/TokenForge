@@ -386,3 +386,20 @@ The report includes the queue digest and page information. Use
 Paging covers only rows present in the saved file. Compare
 `materializedPairs` with `matchingPairs` to see whether the original
 report applied a limit.
+
+### Review the age of token scope evidence
+
+Use `--token-freshness` with the two pinned rounds to compare UTC token
+observation dates for each exact verified app, resource, and scope.
+Both rounds use the current plan's `asOf` date and stale threshold.
+`--token-freshness-days 60` overrides the threshold for the report. An
+observation exactly 60 days old counts as stale with that setting.
+
+The queue shows future-dated evidence first, then stale evidence from
+oldest to newest, then scopes whose observations left the supplied
+window. Each row links to the source digest and separates the latest
+observation, latest signature-validated observation, and latest future
+observation. Future dates cannot make evidence look recent. The report
+defaults to 50 items. Use `--token-freshness-limit 0` to see the entire
+queue. A missing observation does not establish a revocation, and the
+signature flag records what the supplied evidence says.

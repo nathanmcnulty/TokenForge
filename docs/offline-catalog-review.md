@@ -513,16 +513,44 @@ each predecessor link, rebuilds prepared audits and cases, and reapplies
 saved decisions to verify the case history. The receipt records the first
 round's seed audit hash and each round's audit, cases, and decision hashes.
 
-To replay a portable bundle tree, place a UTF-8 JSON manifest alongside
-the round directories and list each sealed round in replay order.
+Use `export-chain` to create a movable private directory from a sealed chain.
+Supply the local catalog repository, every round and its independent pin,
+and a new output directory whose parent already exists.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py export-chain \
+    --catalog-repo "$catalog_repo" \
+    --round "$prepared" "$prepared_sha256" \
+    --round "$reviewed" "$reviewed_sha256" \
+    --output "$bundle_tree"
+```
+
+You can also supply `--chain-manifest` and `--chain-manifest-sha256` in place
+of the ordered `--round` arguments. The exporter runs full chain replay,
+then streams and checks each exact sealed file against its pin. On Linux
+it promotes the private directory atomically to a new path. A failed
+verification or copy leaves the destination untouched. The destination
+must be outside every source round. Source and destination directory paths
+must use real directories, and directories and files in the export use
+modes `0700` and `0600` under a standard umask.
+
+The export contains `chain.json` and numbered round directories, each
+with its original `BUNDLE.json` and every file that receipt lists.
+The catalog repository is supplied separately for replay. The JSON
+summary on stdout lists the relative manifest name, its SHA-256, ordered
+round pins and catalog commits. Save the manifest SHA-256 separately as
+an independent pin and keep the exported evidence private.
+
+The manifest is canonical UTF-8 JSON with relative paths in replay order.
+Here is the same format shown with whitespace for readability.
 
 ```json
 {
   "format": "TokenForgeCatalogReviewChainManifest",
   "schemaVersion": 1,
   "rounds": [
-    {"path": "rounds/prepared", "sha256": "<prepared BUNDLE.json SHA-256>"},
-    {"path": "rounds/reviewed", "sha256": "<reviewed BUNDLE.json SHA-256>"}
+    {"path": "round-0001", "sha256": "<prepared BUNDLE.json SHA-256>"},
+    {"path": "round-0002", "sha256": "<reviewed BUNDLE.json SHA-256>"}
   ]
 }
 ```

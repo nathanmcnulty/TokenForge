@@ -136,6 +136,116 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                           'rounds': [{'path': locator, 'sha256': pin} for locator, pin in rounds]})
         return self.repo / path
 
+    def test_export_chain_relocates_exact_private_files_and_replays_both_locators(self):
+        first = self.prepare('z-first', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),
+                                                 self.readback('2026-12-10', 'AzureADMultipleOrgs')))
+        reviewed = self.review(first, 'a-reviewed', self.decision(
+            first[1]['bundleSha256'], self.case(first[0], 'SignInAudience')))
+        sources = [(path, receipt['bundleSha256']) for path, receipt in (first, reviewed)]
+        flags = [arg for path, pin in sources for arg in ('--round', path, pin)]
+        original = self.replay_chain_cli(*flags)
+        progress = self.replay_chain_cli('--case-progress', *flags)
+        manifest = self.write_chain_manifest('source.json', *((path.name, pin) for path, pin in sources))
+        manifest_flags = ('--chain-manifest', manifest, '--chain-manifest-sha256', digest(manifest))
+        export = ('export-chain', '--catalog-repo', self.repo, '--output')
+        output = self.repo / 'export'
+        duplicate = self.repo / 'another-export'
+        summary = self.run_command(*export, output, *flags)
+        self.assertEqual(summary, self.run_command(*export, duplicate, *manifest_flags))
+        relocated = output.rename(self.repo / 'relocated')
+        manifest = relocated / summary['manifest']
+        document = json.loads(manifest.read_bytes())
+        self.assertEqual(manifest.read_bytes(), (duplicate / manifest.name).read_bytes())
+        self.assertEqual(manifest.read_bytes(), json.dumps(document, sort_keys=True, separators=(',', ':')).encode())
+        self.assertEqual(digest(manifest), summary['manifestSha256'])
+        self.assertEqual(document['rounds'], summary['rounds'])
+        self.assertEqual(summary['catalogCommits'], [self.pin])
+        self.assertEqual({p.name for p in relocated.iterdir()}, {'chain.json', 'round-0001', 'round-0002'})
+
+        exported_flags = []
+        for entry, (source, pin) in zip(document['rounds'], sources, strict=True):
+            self.assertEqual(entry['sha256'], pin)
+            exported = relocated / entry['path']
+            inventory = json.loads((source / 'BUNDLE.json').read_bytes())['files']
+            names = {'BUNDLE.json', *inventory}
+            self.assertEqual({p.relative_to(exported).as_posix() for p in exported.rglob('*') if p.is_file()}, names)
+            for name in names:
+                self.assertEqual((exported / name).read_bytes(), (source / name).read_bytes())
+            exported_flags.extend(('--round', exported, pin))
+            source.rename(self.repo / f'moved-{source.name}')
+        for path in (relocated, *relocated.rglob('*')):
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700 if path.is_dir() else 0o600)
+        for locator in (exported_flags, ('--chain-manifest', manifest, '--chain-manifest-sha256', digest(manifest))):
+            self.assertEqual(self.replay_chain_cli(*locator), original)
+            self.assertEqual(self.replay_chain_cli('--case-progress', *locator), progress)
+
+    def test_export_chain_refuses_invalid_inputs_and_preserves_existing_output(self):
+        first, first_summary = self.prepare('first', self.plan())
+        second, second_summary = self.prepare('second', self.plan(), (first, first_summary))
+        initial = ('--round', first, first_summary['bundleSha256'])
+        later = ('--round', second, second_summary['bundleSha256'])
+        export = ('export-chain', '--catalog-repo', self.repo, '--output')
+        existing = self.repo / 'existing'
+        existing.mkdir()
+        marker = existing / 'keep'
+        marker.write_bytes(b'unchanged')
+        self.run_command(*export, existing, *initial, *later, ok=False)
+        self.assertEqual(list(existing.iterdir()), [marker])
+        self.assertEqual(marker.read_bytes(), b'unchanged')
+        self.run_command(*export, first / 'snapshot' / '..' / 'nested', *initial, *later, ok=False)
+        self.assertFalse((first / 'nested').exists())
+        self.assertTrue(self.replay_chain_cli(*initial, *later))
+
+        output = self.repo / 'blocked'
+        alias = self.repo / 'linked-round'
+        alias.symlink_to(first, target_is_directory=True)
+        self.run_command(*export, output, '--round', alias, initial[-1], *later, ok=False)
+        self.run_command(*export, alias, *initial, *later, ok=False)
+        self.assertEqual(alias.readlink(), first)
+        manifest = self.write_chain_manifest('source.json', (first.name, initial[-1]), (second.name, later[-1]))
+        self.run_command(*export, output, '--chain-manifest', manifest, '--chain-manifest-sha256',
+                         '0' * 64, ok=False)
+        missing = ('--round', self.repo / 'missing', later[-1])
+        for flags in (later, (*initial, *missing), (*initial, '--round', second, '0' * 64)):
+            self.run_command(*export, output, *flags, ok=False)
+            self.assertFalse(output.exists())
+        (second / 'cases.json').write_bytes(b'damaged later round')
+        self.run_command(*export, output, *initial, *later, ok=False)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
+
+    def test_export_chain_rolls_back_read_failure_and_never_replaces_racing_output(self):
+        first, first_summary = self.prepare('first', self.plan())
+        second, second_summary = self.prepare('second', self.plan(), (first, first_summary))
+        rounds = [(first, first_summary['bundleSha256']), (second, second_summary['bundleSha256'])]
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        export_chain = module['export_chain']
+        open_evidence = module['open_evidence']
+        output = self.repo / 'blocked'
+
+        def unreadable_during_copy(path, limit):
+            if path == second / 'cases.json' and list(self.repo.glob('.tokenforge-review-*/round/round-0001')):
+                raise OSError('injected copy read failure')
+            return open_evidence(path, limit)
+
+        with patch.dict(export_chain.__globals__, open_evidence=unreadable_during_copy):
+            with self.assertRaisesRegex(OSError, 'injected copy read failure'):
+                export_chain(self.repo, rounds, output)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
+
+        def competing_output(stage, destination):
+            destination.mkdir()
+            module['promote_output'](stage, destination)
+
+        with patch.dict(export_chain.__globals__, promote_output=competing_output):
+            with self.assertRaises(FileExistsError):
+                export_chain(self.repo, rounds, output)
+        self.assertEqual(list(output.iterdir()), [])
+        self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
+
     def test_chain_manifest_relocation_preserves_order_and_receipt_bytes(self):
         first = self.prepare('first', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),
                                                self.readback('2026-12-10', 'AzureADMultipleOrgs')))
@@ -391,6 +501,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(b'Review cases and history do not reproduce', result.stderr)
         self.assertFalse(result.stdout)
+        output = self.repo / 'forged-export'
+        self.run_command('export-chain', '--catalog-repo', self.repo, '--output', output,
+                         *round_args[0], '--round', reviewed[0], digest(outer), ok=False)
+        self.assertFalse(output.exists())
 
     def test_draft_explicit_decisions_then_review_and_replay(self):
         bundle, receipt = self.prepare('prepared', self.plan(

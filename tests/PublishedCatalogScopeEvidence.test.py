@@ -226,6 +226,99 @@ def check_private_audit(directory, command):
     assert run("mcp", data=handshake + calls).stdout == ""
 
 
+def check_freshness_pilot(directory, command):
+    """Rehearse approved intake with fictional rows through the real commands."""
+    CATALOG["fixture"](directory, [(RESOURCE, ["Declared.Read"])])
+    app_file, evidence_file = (directory / file for file in ("applications.json", "applications.verified-evidence.json"))
+    snapshot, verification = (json.loads(file.read_bytes()) for file in (app_file, evidence_file))
+    application = snapshot["Applications"][APP]
+    application["Records"]["Discovery///"]["Attributes"]["SourceClaims"][0].update(
+        Location="https://example.invalid/source", Evidence="SyntheticDeclaration")
+    snapshot["Applications"][RESOURCE] = {**application, "AppId": RESOURCE}
+    verification["Applications"][RESOURCE] = verification["Applications"][APP]
+    write(app_file, snapshot)
+    write(evidence_file, verification)
+    scope_path = directory / "scopes/chunk-0000.json"
+    scope_path.parent.mkdir()
+    public = json.loads(PUBLIC_FIXTURE.read_bytes())
+    public["Observations"] = [dict(ClientId=APP, ResourceId=RESOURCE, ObservedAt="2026-10-05T08:00:00Z",
+                                  Scopes=["Observed.Read"], Evidence="AnonymousTenantTokenObservation",
+                                  SignatureValidated=False)]
+    write(scope_path, public)
+
+    def git(*arguments):
+        return subprocess.check_output(["git", "-C", directory, *arguments], timeout=15).decode().strip()
+
+    git("init", "-q")
+    git("add", "--", *CATALOG["FILES"], "scopes")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Synthetic pilot")
+    revision = git("rev-parse", "HEAD")
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+
+    def reviewed_capture(name, value, day, kind):
+        capture = directory / (name + "-capture.json")
+        review = directory / (name + "-review.json")
+        write(capture, {"appId": APP, "signInAudience": value})
+        source = {"kind": kind, "file": capture.name, "sha256": digest(capture), "evidenceDate": day}
+        if kind == "publicDirectoryReadback":
+            source["url"] = "https://example.invalid/historical-capture"
+        write(review, {"format": "TokenForgeReviewedConfigurationEvidence", "schemaVersion": 1,
+                       "catalogCommit": revision, "sources": [source], "claims": [
+                           {"appId": APP, "field": "SignInAudience", "value": value,
+                            "locator": "signInAudience", "sourceSha256": source["sha256"]},
+                       ]})
+        return review
+
+    def audit(name, review, *arguments):
+        path = directory / (name + ".json")
+        path.write_bytes(subprocess.check_output([
+            sys.executable, "-B", scripts / "Measure-TokenForgeObservedClientAudit.py", "--catalog-repo", directory,
+            "--catalog-commit", revision, "--reviewed-configuration", review,
+            "--reviewed-configuration-sha256", digest(review), *arguments,
+        ], timeout=15))
+        return path
+
+    value = "AzureADMultipleOrgs"
+    before = audit("baseline", reviewed_capture("baseline", value, "2020-02-24", "publicDirectoryReadback"))
+    grant = directory / "consent.json"
+    write(grant, {"Format": "TokenForgeGrantConsentAuditInput", "SchemaVersion": 2, "Events": [{
+        "Activity": "Add delegated permission grant", "ObservedAt": "2026-12-03T00:00:00Z", "Result": "success",
+        "ClientAppId": APP, "ResourceAppId": RESOURCE, "GrantId": None,
+        "ScopesBefore": [], "ScopesAfter": ["Consent.Read"],
+    }]})
+    current = audit("current", reviewed_capture("current", value, "2026-12-03", "approvedDirectoryReadback"),
+                    "--approved-grant-audit", grant)
+    comparison = json.loads(subprocess.check_output([
+        sys.executable, "-B", scripts / "Compare-TokenForgeObservedClientAudits.py", "--baseline", before,
+        "--baseline-sha256", digest(before), "--current", current, "--current-sha256", digest(current),
+    ], timeout=15))
+    assert comparison["configurationCoverage"]["SignInAudience"]["newerDatedEvidence"] == 1
+    assert comparison["pairEvidenceChanges"]["tenantConsentEvidence"] == [
+        {"appId": APP, "resourceId": RESOURCE, "addedRows": 1, "removedRows": 0}]
+    assert comparison["pairEvidenceChanges"]["tokenScopeObservations"] == []
+
+    manifest = directory / "trusted.json"
+    write(manifest, {"SchemaVersion": 3, "CatalogRevision": revision, "PrivateAuditSha256": digest(current),
+                     "Files": {name: digest(directory / name) for name in CATALOG["FILES"]}})
+    options = ["--snapshot", directory, "--revision", revision, "--trusted-manifest", manifest,
+               "--private-scope-audit", current]
+    cli = json.loads(subprocess.check_output([*command, "catalog", "get", *options,
+                                              "--id", APP, "--resource", RESOURCE], timeout=15))
+    source, = cli["Audit"]["Metadata"]["SignInAudience"]["claims"]
+    assert source["source"]["evidenceDate"] == "2026-12-03"
+    assert cli["Audit"]["TenantConsentEvidence"]["observations"][0]["ScopesAfter"] == ["Consent.Read"]
+    assert cli["Audit"]["PublishedPermissionClaims"][0]["scopes"] == ["Declared.Read"]
+    assert cli["Audit"]["TokenScopeObservations"][0]["Scopes"] == ["Observed.Read"]
+    messages = (request("initialize", {"protocolVersion": "2025-11-25"}, id=1)
+                + request("notifications/initialized")
+                + request("tools/call", {"name": "get_scope_evidence", "arguments": {
+                    "appId": APP, "resourceId": RESOURCE,
+                }}, id=2))
+    response = subprocess.check_output([*command, "catalog", "mcp", *options], input=messages, text=True, timeout=15)
+    payload = json.loads(response.splitlines()[1])["result"]
+    assert cli == payload["structuredContent"] == json.loads(payload["content"][0]["text"])
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit("Usage: python3 tests/PublishedCatalogScopeEvidence.test.py <tokenforge command...>")
@@ -233,4 +326,6 @@ if __name__ == "__main__":
         check(Path(directory), sys.argv[1:])
     with tempfile.TemporaryDirectory() as directory:
         check_private_audit(Path(directory), sys.argv[1:])
+    with tempfile.TemporaryDirectory() as directory:
+        check_freshness_pilot(Path(directory), sys.argv[1:])
     print("Pinned public scope evidence CLI and MCP checks passed")

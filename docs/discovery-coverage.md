@@ -197,3 +197,49 @@ and [2024 Azure CLI readback](https://github.com/Azure/azure-cli/issues/28628#is
 provided the audience values. The first source's date is its publication date.
 No new registration-level identifier URIs or approved tenant consent events
 qualified. All 478 historical token observations and 276 pairs carried through.
+
+### Compare audit revisions and rehearse a freshness check
+
+Generate both audit files with the recipe above and record their SHA-256
+digests. The comparison accepts different catalog commits and repeated
+enrichment passes on the same catalog commit. The output pins both audits.
+Keep the full comparison local because it can contain reviewed consent and
+other private evidence.
+
+```bash
+python3 -B scripts/Compare-TokenForgeObservedClientAudits.py \
+    --baseline "$baseline_audit" --baseline-sha256 "$baseline_sha256" \
+    --current "$current_audit" --current-sha256 "$current_sha256" \
+    > "$work/comparison.json" || exit 1
+jq '.configurationCoverage.SignInAudience | del(.currentUnknownAppIds, .currentConflictingAppIds)' \
+    "$work/comparison.json"
+```
+
+Read `configurationChanges` to see first documented values, changed values,
+claims that lost all supporting evidence, and additional sources for values
+already recorded. The comparison reports the latest evidence date in each
+side and flags dates that advanced. A newer publication or readback is a
+dated claim. Different values remain visible as a conflict when both are
+retained. A new source identity is a lead for corroboration. Source
+independence still depends on the evidence review.
+
+The field-change counts cover shared clients. `cohort` lists clients and exact
+pairs that entered or exited so they stay distinct from changes to an existing
+entry. `pairEvidenceCoverage` counts pairs with evidence in each snapshot.
+`pairEvidenceChanges` tracks published permission claims, consent events and
+token observations independently for shared pairs. Repacking a token
+observation into another export, reordering its scopes, or spelling its UTC
+timestamp differently leaves the observation identity unchanged.
+
+For a freshness pilot, start with the 20 clients with dated audience evidence.
+Use approved, minimized records from normal use. Match the exact AppId and
+retain the observation date and reported `signInAudience`. For identifier URI
+review, use an exact application registration record and prioritize apps also
+documented as resources. For consent, use a separately approved minimized v2
+audit and match the exact client and resource. Record unsupported or absent
+fields as unknown. In exact CLI and MCP lookup, the date is under
+`Audit.Metadata.SignInAudience.claims[].source.evidenceDate`.
+
+The Linux scope-evidence suite rehearses this intake, comparison and CLI/MCP
+readback using synthetic configuration and consent records. A real tenant
+pilot needs approved retained inputs for the selected clients and pairs.

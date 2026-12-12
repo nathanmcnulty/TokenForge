@@ -259,7 +259,7 @@ def read_consent(path):
 
 
 def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
-                configuration=None, configuration_sources=()):
+                configuration=None, configuration_sources=(), retained_configuration=None):
     paths = sorted(path for path in regular_files(catalog)
                    if WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path))
     ledger = build_coverage(catalog, paths, ())
@@ -283,6 +283,7 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
     clients = []
     declared = {}
     configuration = configuration or {}
+    retained_configuration = retained_configuration or {}
     configuration_baseline = []
     for app_id in sorted({key[0] for key in pairs}):
         fields = {field: [] for field in FIELDS}
@@ -313,6 +314,8 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
             add_claim(fields, 'Ownership', 'Microsoft', additional_source)
         if configuration_sources:
             configuration_baseline.append({'after': describe(fields)})
+        for field, value, source in retained_configuration.get(app_id, ()):
+            add_claim(fields, field, value, source, explicit_empty=True)
         for field, value, source in configuration.get(app_id, ()):
             add_claim(fields, field, value, source, explicit_empty=True)
         clients.append({'AppId': app_id, 'catalogVerification': verification,

@@ -8,7 +8,7 @@ The CLI and local MCP server can search published application evidence offline. 
 | --- | --- | --- |
 | Catalog distribution | Linux x64 offline CLI and local MCP, with PowerShell, Python and .NET bindings for published lookups | [Installed package receipts](linux-installed-catalog-qualification.md) pin what was built and tested. |
 | Evidence trust | Independent snapshot manifests, opt-in exact-lookup summaries and private audits | The [offline walkthrough](a2-catalog-mcp.md) covers check, lookup, a missing match and mismatch recovery. |
-| Analyst review | Pinned audit comparisons and a queue of gaps, conflicts and stale observations | [Audit and comparison](discovery-coverage.md), [#322](https://github.com/nathanmcnulty/TokenForge/pull/322). |
+| Analyst review | [Pinned audit comparisons and review rounds](offline-catalog-review.md) with history for gaps, conflicts and stale observations | [Audit and comparison](discovery-coverage.md), [#322](https://github.com/nathanmcnulty/TokenForge/pull/322). |
 | Retention | Private checksummed bundles and indexed restore receipts | [#323](https://github.com/nathanmcnulty/TokenForge/pull/323). The baseline NFS restore verified 44 files and reproduced the audit. |
 | Live evidence | Separately scoped validation | The ShareMyLabs pilot confirmed 18 historical audience claims and identified two conflicts. Three registrations were unavailable. The seven-day consent query returned zero matching events. |
 | Hosted compute | Local Linux verification. Hosted Actions require separate authorization. | Workflow declarations and earlier hosted receipts are historical or conditional. |

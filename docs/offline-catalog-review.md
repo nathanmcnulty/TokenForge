@@ -1,0 +1,103 @@
+# Run an offline catalog review
+
+A review round takes a pinned catalog, a baseline audit and reviewed local
+inputs. It produces one private directory containing the snapshot, audit,
+comparison, prioritized cases and the trusted v3 manifest used by CLI and
+MCP. Each round has its own digest, and the source catalog and previous
+round stay available for repeat work.
+
+## Prepare the first round
+
+Use Python 3 on Linux. The full catalog commit and its objects must be
+available in a local repository. Use a baseline produced by the
+[observed client audit](discovery-coverage.md#audit-the-verified-clients-with-scope-observations)
+or find a retained baseline in the
+[evidence index](evidence-retention.md). Choose a private parent directory on
+persistent storage for the output. Create the plan beside the input files.
+A plan with no new inputs can still generate cases from retained evidence.
+
+```json
+{
+  "format": "TokenForgeCatalogReviewPlan",
+  "schemaVersion": 1,
+  "catalogCommit": "d897aaee88f294969514a137b374a8b9f281eae4",
+  "asOf": "2026-12-12",
+  "staleAfterDays": 365,
+  "inputs": {}
+}
+```
+
+Each input entry has `file` and `sha256`. Use a relative filename beside the
+plan, and pin the exact bytes reviewed. The supported entries are
+`microsoftTable`, `reviewedConfiguration`, `approvedConfigurationReadback`
+and `approvedGrantAudit`. Reviewed configuration captures must also be
+beside the plan, as named in the configuration manifest. Use only approved
+minimized tenant inputs. Sources, scopes and the evidence categories follow
+the [audit contract](discovery-coverage.md).
+
+```sh
+python3 -B scripts/Run-TokenForgeCatalogReview.py prepare \
+  --catalog-repo "$catalog_repo" --plan "$plan" --plan-sha256 "$plan_sha256" \
+  --baseline "$baseline" --baseline-sha256 "$baseline_sha256" \
+  --output "$private_root/round-001"
+```
+
+Store the printed `bundleSha256` with the locator in the evidence index.
+The directory appears as a complete set and refuses to overwrite a
+previous round. Verify it against the independently retained pin.
+
+```sh
+python3 -B scripts/Run-TokenForgeCatalogReview.py verify \
+  --bundle "$private_root/round-001" --bundle-sha256 "$round_sha256"
+```
+
+Use `comparison.json` for changes and `cases.json` for exact fields needing
+review. The priority is conflicts, stale observations, unknown values, then
+known values with unknown observation dates. Each case includes the actual
+claims and a digest that binds its evidence and reason. A missing case can
+clear from the active queue while its earlier review remains in history.
+
+```sh
+python3 -B scripts/Run-TokenForgeCatalogReview.py cases \
+  --bundle "$private_root/round-001" --bundle-sha256 "$round_sha256" \
+  --reason conflict --limit 20
+```
+
+Use `nextOffset` with the same filters to continue. `--case-id` retrieves
+one exact case with claims and decision history. To list cleared cases,
+select `--state cleared`.
+
+To inspect the same results through CLI or MCP, first verify the bundle, then
+use its `snapshot/`, `trusted-v3.json` and `audit.json` with the trusted local
+[exact-pair lookup](discovery-coverage.md#audit-the-verified-clients-with-scope-observations).
+Use the catalog commit recorded by `BUNDLE.json` for the revision.
+
+## Record decisions and advance
+
+Create a `TokenForgeCatalogReviewDecisions` document with integer
+`schemaVersion` 1, the exact `bundleSha256`, an ISO `decidedOn` date and a
+`decisions` array. Each decision has the exact `caseId`, `evidenceSha256`,
+`state` and a short `reason`. The states are `acknowledged`, `needsFollowup`
+and `open`. Acknowledging a conflict leaves both claims visible. Use the
+decision reason for the review rationale and keep credentials and raw
+records outside these fields.
+
+```sh
+python3 -B scripts/Run-TokenForgeCatalogReview.py review \
+  --bundle "$private_root/round-001" --bundle-sha256 "$round_sha256" \
+  --decisions "$decisions" --decisions-sha256 "$decisions_sha256" \
+  --output "$private_root/round-001-reviewed"
+```
+
+For the next `prepare`, replace the baseline options with `--previous` and
+`--previous-sha256` pointing to the reviewed bundle. Use a new plan date and
+new output directory. Previously admitted configuration observations carry
+forward for clients still in scope. A case with the same evidence retains its
+review state. A changed case reopens and keeps its decision history. A client
+that leaves the cohort receives `outsideCurrentCohort`. Consent events reflect
+the supplied review window, while earlier rounds preserve their own history.
+
+Each step works with local inputs. The manifest verifies integrity and
+internal evidence bindings. The provenance and meaning of a source still
+require review. Follow the [retention runbook](evidence-retention.md) to keep
+the output pin, source revision and decision history findable.

@@ -20,7 +20,8 @@ compare_tool = import_module('Compare-TokenForgeObservedClientAudits')
 promote_output = import_module('New-TokenForgeRuntimePackages').promote_output
 SHA256 = re.compile(r'[a-f0-9]{64}')
 FILENAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
-INPUTS = {'microsoftTable', 'reviewedConfiguration', 'approvedConfigurationReadback', 'approvedGrantAudit'}
+INPUTS = {'microsoftTable', 'reviewedConfiguration', 'approvedConfigurationReadback', 'approvedGrantAudit',
+          'approvedGrantAudits'}
 MAX_RECEIPT = 4 * 1024 * 1024
 MAX_FILE = 128 * 1024 * 1024
 MAX_BUNDLE = 512 * 1024 * 1024
@@ -85,6 +86,28 @@ def validate_header(value, kind, keys):
         raise ReviewInputError(f'Invalid {kind} document')
 
 
+def grant_capture_entries(plan):
+    inputs = plan['inputs']
+    if 'approvedGrantAudits' not in inputs:
+        return [inputs['approvedGrantAudit']] if 'approvedGrantAudit' in inputs else []
+    plural = inputs['approvedGrantAudits']
+    if ('approvedGrantAudit' in inputs or not isinstance(plural, dict)
+            or plural.keys() != {'sameTenant', 'captures'} or plural['sameTenant'] is not True):
+        raise ReviewInputError('Multiple grant audits require explicit same-tenant attestation and cannot use both input forms')
+    captures = plural['captures']
+    if not isinstance(captures, list) or not 1 <= len(captures) <= 24:
+        raise ReviewInputError('Supply from 1 to 24 approved grant audit captures')
+    for capture in captures:
+        if (not isinstance(capture, dict) or capture.keys() != {'file', 'sha256'}
+                or not isinstance(capture['file'], str) or not FILENAME.fullmatch(capture['file'])
+                or not isinstance(capture['sha256'], str) or not SHA256.fullmatch(capture['sha256'])):
+            raise ReviewInputError('Each approved grant capture requires a local filename and a SHA-256')
+    if (len({item['file'] for item in captures}) != len(captures)
+            or len({item['sha256'] for item in captures}) != len(captures)):
+        raise ReviewInputError('Grant audit capture names and digests must be distinct')
+    return sorted(captures, key=lambda item: item['sha256'])
+
+
 def copy_inputs(stage, plan_path, plan_sha):
     raw = file_bytes(plan_path, MAX_RECEIPT, plan_sha)
     plan = decode(raw)
@@ -94,6 +117,7 @@ def copy_inputs(stage, plan_path, plan_sha):
         raise ReviewInputError('The stale threshold must be from 1 to 3650 days')
     if not isinstance(plan['inputs'], dict) or plan['inputs'].keys() - INPUTS:
         raise ReviewInputError('Unrecognized review plan inputs')
+    grant_captures = grant_capture_entries(plan)
     inputs = stage / 'inputs'
     inputs.mkdir(mode=0o700)
     private_write(stage / 'plan.json', raw)
@@ -119,6 +143,9 @@ def copy_inputs(stage, plan_path, plan_sha):
         return path
 
     for name, item in sorted(plan['inputs'].items()):
+        if name == 'approvedGrantAudits':
+            paths[name] = [(copy(capture), capture['sha256']) for capture in grant_captures]
+            continue
         if not isinstance(item, dict) or item.keys() != {'file', 'sha256'}:
             raise ReviewInputError('Invalid review input pin')
         path = copy(item)
@@ -136,6 +163,7 @@ def build_current(catalog, paths, baseline, baseline_pin):
     apps, table_source = {}, None
     config, config_sources = {}, []
     consent, consent_source = (), None
+    consent_captures = ()
     if 'microsoftTable' in paths:
         path, checksum = paths['microsoftTable']
         apps = audit_tool.microsoft_apps(path, checksum)
@@ -151,7 +179,9 @@ def build_current(catalog, paths, baseline, baseline_pin):
         for app, values in claims.items():
             config.setdefault(app, []).extend(values)
     if 'approvedGrantAudit' in paths:
-        consent, consent_source = audit_tool.read_consent(paths['approvedGrantAudit'][0])
+        consent, consent_source = audit_tool.read_consent(*paths['approvedGrantAudit'])
+    if 'approvedGrantAudits' in paths:
+        consent_captures = [audit_tool.read_consent(path, checksum) for path, checksum in paths['approvedGrantAudits']]
     clients, _ = compare_tool.audit_index(baseline)
     retained = {app: [(field, claim['value'], claim['source'])
                       for field, metadata in fields.items() for claim in metadata['claims']
@@ -159,7 +189,8 @@ def build_current(catalog, paths, baseline, baseline_pin):
                 for app, fields in clients.items()}
     if any(retained.values()):
         config_sources.append({'kind': 'retainedConfigurationBaseline', 'sha256': baseline_pin})
-    return audit_tool.build_audit(catalog, apps, table_source, consent, consent_source, config, config_sources, retained)
+    return audit_tool.build_audit(catalog, apps, table_source, consent, consent_source, config, config_sources, retained,
+                                  consent_captures=consent_captures)
 
 
 def case_manifest(comparison, current, historical):
@@ -243,6 +274,9 @@ def verify_bundle(root, expected):
     if len({row['caseId'] for row in cases}) != len(cases):
         raise ReviewInputError('Duplicate review case identity')
     plan = read('plan.json')
+    for capture in grant_capture_entries(plan):
+        if files.get(f'inputs/{capture["file"]}') != capture['sha256']:
+            raise ReviewInputError('A retained grant capture differs from the review plan')
     comparison = read('comparison.json')
     expected_comparison = compare_tool.summarize(read('baseline.json'), current, files['baseline.json'],
                                                  files['audit.json'], plain_date(plan['asOf']), plan['staleAfterDays'])

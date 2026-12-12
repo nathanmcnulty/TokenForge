@@ -41,7 +41,40 @@ def check_batch(run, pairs, *options):
          "Result": json.loads(run("get", "--id", app, "--resource", resource, *options).stdout)}
         for app, resource in pairs
     ]}, data
-    return arguments
+    return arguments, data
+
+
+def check_mcp_scope_batch(run, pairs, expected, *server_options, include_non_verified=False):
+    def call(arguments, id):
+        return request("tools/call", {"name": "get_scope_evidence_batch", "arguments": arguments}, id=id)
+
+    requested = [{"appId": app, "resourceId": resource} for app, resource in pairs]
+    for version, mode in (("2025-11-25", ()), ("2025-06-18", ("--structured-catalog-results",)),
+                          ("2025-03-26", ("--structured-catalog-results",))):
+        messages = (request("initialize", {"protocolVersion": version}, id=1)
+                    + request("notifications/initialized") + request("tools/list", id=2)
+                    + call({"pairs": requested, "includeNonVerified": include_non_verified}, 3))
+        invalid = [[], requested * 26, [None], [{"appId": APP}], [{"appId": APP, "resourceId": RESOURCE, "extra": True}],
+                   [{"appId": APP, "resourceId": "00000000-0000-0000-0000-000000000000"}]]
+        messages += "".join(call({"pairs": value}, index) for index, value in enumerate(invalid, start=4))
+        messages += request("ping", id=10)
+        process = run("mcp", "--batch-catalog-lookups", *server_options, *mode, data=messages)
+        assert process.returncode == 0 and not process.stderr, process
+        frames = {row["id"]: row for row in map(json.loads, process.stdout.splitlines())}
+        tools = frames[2]["result"]["tools"]
+        schema = next(tool["inputSchema"] for tool in tools if tool["name"] == "get_scope_evidence_batch")
+        assert schema["properties"]["pairs"]["maxItems"] == 25
+        result = frames[3]["result"]
+        if mode and version != "2025-03-26":
+            assert result == {"content": [], "structuredContent": expected}, result
+        else:
+            assert json.loads(result["content"][0]["text"]) == expected
+            if version == "2025-03-26":
+                assert "structuredContent" not in result
+            else:
+                assert result["structuredContent"] == expected
+        assert all(frames[index]["error"]["code"] == -32602 for index in range(4, 10)), frames
+        assert frames[10]["result"] == {}
 
 
 def check(directory, command):
@@ -74,7 +107,7 @@ def check(directory, command):
     result = json.loads(cli.stdout)
     pairs = [(OTHER, RESOURCE), (APP, RESOURCE), (APP, OTHER), (APP.upper(), RESOURCE.upper()),
              (RESOURCE, RESOURCE)]
-    batch_args = check_batch(run, pairs)
+    batch_args, _ = check_batch(run, pairs)
     check_batch(run, pairs, "--include-non-verified", "--evidence-summary")
     preflight = run("check")
     assert preflight.returncode == 0 and not preflight.stderr, preflight
@@ -137,6 +170,42 @@ def check(directory, command):
     assert json.loads(default_lines[2])["error"]["message"] == "Unknown catalog tool."
     assert json.loads(enabled_lines[3])["error"]["code"] == -32602
     assert enabled_lines[4] == default_lines[4]
+    _, expected = check_batch(run, pairs, "--include-non-verified", "--evidence-summary")
+    check_mcp_scope_batch(run, pairs, expected, "--evidence-summary", include_non_verified=True)
+    scope_call = call("get_scope_evidence_batch", {"pairs": [arguments]}, 3)
+    for flags, with_export in (((), True), (("--batch-catalog-lookups",), False)):
+        disabled = run("mcp", *flags, with_export=with_export, data=handshake + scope_call)
+        frames = list(map(json.loads, disabled.stdout.splitlines()))
+        assert "get_scope_evidence_batch" not in {tool["name"] for tool in frames[1]["result"]["tools"]}
+        assert frames[2]["error"]["code"] == -32602
+
+    # A scope result can already use the standalone depth budget.
+    evidence_path = directory / "applications.verified-evidence.json"
+    original = json.loads(evidence_path.read_bytes())
+    verification = original["Applications"][APP]
+    deep = "leaf"
+    for _ in range(59):
+        deep = [deep]
+    verification["Extra"] = deep
+    write(evidence_path, original)
+    receipt["Files"][evidence_path.name] = digest(evidence_path)
+    write(manifest, receipt)
+    _, deep_expected = check_batch(run, [(APP, RESOURCE)])
+    check_mcp_scope_batch(run, [(APP, RESOURCE)], deep_expected)
+
+    verification["Extra"] = "x" * 220_000
+    write(evidence_path, original)
+    receipt["Files"][evidence_path.name] = digest(evidence_path)
+    write(manifest, receipt)
+    oversized = run("mcp", "--batch-catalog-lookups", "--structured-catalog-results", data=handshake
+                    + call("get_scope_evidence_batch", {"pairs": [arguments] * 25}, 3)
+                    + request("ping", id=4))
+    frames = list(map(json.loads, oversized.stdout.splitlines()))
+    assert "4 MiB" in frames[2]["error"]["message"] and frames[3]["result"] == {}, frames
+    del verification["Extra"]
+    write(evidence_path, original)
+    receipt["Files"][evidence_path.name] = digest(evidence_path)
+    write(manifest, receipt)
 
     def rejected(process):
         assert process.returncode == 1 and not process.stdout, process
@@ -251,8 +320,9 @@ def check_private_audit(directory, command):
     assert payload["structuredContent"] == result == json.loads(payload["content"][0]["text"])
     miss = json.loads(run("get", "--id", APP, "--resource", OTHER).stdout)["Audit"]
     assert miss["Metadata"] == metadata and miss["TenantConsentEvidence"] is None
-    batch_args = check_batch(run, [(APP, OTHER), (RESOURCE, RESOURCE), (APP, RESOURCE), (APP, RESOURCE)],
-                             "--evidence-summary")
+    pairs = [(APP, OTHER), (RESOURCE, RESOURCE), (APP, RESOURCE), (APP, RESOURCE)]
+    batch_args, expected = check_batch(run, pairs, "--evidence-summary")
+    check_mcp_scope_batch(run, pairs, expected, "--evidence-summary")
     assert run("get", *query, with_manifest=False).returncode == 1
     audit.write_bytes(audit.read_bytes() + b" ")
     batch = run("get-scope-many", *batch_args)

@@ -13,12 +13,15 @@ internal static class NativeCatalogMcpServer
     private const int MaxResponseBytes = 8 * 1024 * 1024;
     private const string ResponseLimitMessage = "Catalog response exceeds 8 MiB. Use a smaller search page or batch, compact or structured-only results, or a CLI lookup.";
     private const string BatchLimitMessage = "Batch result exceeds 4 MiB. Use fewer appIds or individual get_application calls.";
+    private const string ScopeBatchLimitMessage = "Scope evidence batch exceeds 4 MiB. Use fewer pairs or individual get_scope_evidence calls.";
     private const string ProtocolVersion = "2025-11-25";
     // Allow the same depth as a standalone catalog result inside the two MCP envelope objects.
-    // A batch adds two payload levels around each independently validated row.
+    // A batch adds three levels around a scope result inside the payload.
     private static readonly JsonSerializerOptions PayloadOptions = BoundedOutputOptions(64);
     private static readonly JsonSerializerOptions ResponseOptions = BoundedOutputOptions(64 + 2);
-    private static readonly JsonSerializerOptions BatchResponseOptions = BoundedOutputOptions(64 + 4);
+    private static readonly JsonSerializerOptions ScopeBatchRowOptions = BoundedOutputOptions(64 + 1);
+    private static readonly JsonSerializerOptions BatchPayloadOptions = BoundedOutputOptions(64 + 3);
+    private static readonly JsonSerializerOptions BatchResponseOptions = BoundedOutputOptions(64 + 5);
 
     private static readonly JsonSerializerOptions ToolArguments = new()
     {
@@ -112,7 +115,27 @@ internal static class NativeCatalogMcpServer
         }
         """);
 
+    private static readonly JsonElement BatchScopeEvidenceTool = JsonSerializer.Deserialize<JsonElement>("""
+        {
+          "name":"get_scope_evidence_batch",
+          "description":"Get scope evidence for 1 to 25 exact application/resource pairs in one call. Results are the same as individual scope lookups and preserve order and repeats.",
+          "annotations":{"readOnlyHint":true,"openWorldHint":false},
+          "inputSchema":{
+            "type":"object","additionalProperties":false,"required":["pairs"],
+            "properties":{
+              "pairs":{"type":"array","minItems":1,"maxItems":25,"items":{
+                "type":"object","additionalProperties":false,"required":["appId","resourceId"],
+                "properties":{"appId":{"type":"string","format":"uuid"},"resourceId":{"type":"string","format":"uuid"}}
+              }},
+              "includeNonVerified":{"type":"boolean","default":false}
+            }
+          }
+        }
+        """);
+
     private sealed record ScopeEvidenceArguments(string AppId, string ResourceId, bool IncludeNonVerified = false);
+    private sealed record ScopePairArguments(string AppId, string ResourceId);
+    private sealed record BatchScopeEvidenceArguments(ScopePairArguments?[] Pairs, bool IncludeNonVerified = false);
 
     private sealed record PlanArguments(string ResourceId, string[] Scopes);
 
@@ -212,7 +235,11 @@ internal static class NativeCatalogMcpServer
         if (catalog.HasScopeEvidence)
             tools.Add(ScopeEvidenceTool);
         if (batchLookups)
+        {
             tools.Add(BatchLookupTool);
+            if (catalog.HasScopeEvidence)
+                tools.Add(BatchScopeEvidenceTool);
+        }
         object toolList = authorizedClient.HasValue || catalog.HasScopeEvidence || batchLookups
             ? new { tools }
             : CatalogToolList;
@@ -351,12 +378,14 @@ internal static class NativeCatalogMcpServer
                 GetMany(catalog, arguments.Deserialize<GetManyArguments>(ToolArguments)!),
             "get_scope_evidence" when catalog.HasScopeEvidence =>
                 GetScopeEvidence(catalog, arguments.Deserialize<ScopeEvidenceArguments>(ToolArguments)!, evidenceSummary),
+            "get_scope_evidence_batch" when batchLookups && catalog.HasScopeEvidence =>
+                GetScopeEvidenceBatch(catalog, arguments.Deserialize<BatchScopeEvidenceArguments>(ToolArguments)!, evidenceSummary),
             "plan_token_request" when authorizedClient.HasValue =>
                 Plan(catalog, authorizedClient.Value, arguments.Deserialize<PlanArguments>(ToolArguments)!),
             _ => throw new InvalidOperationException("Unknown catalog tool.")
         };
         bool includeText = !structured || !structuredCatalogResults || tool == "plan_token_request";
-        return new ToolResult(result, structured, includeText, tool == "get_applications");
+        return new ToolResult(result, structured, includeText, tool is "get_applications" or "get_scope_evidence_batch");
     }
 
     private static object Plan(PublishedCatalog catalog, Guid client, PlanArguments args)
@@ -426,31 +455,54 @@ internal static class NativeCatalogMcpServer
         if (args.AppIds is not { Length: >= 1 and <= MaxBatchIds })
             throw new InvalidOperationException($"Provide 1 to {MaxBatchIds} appIds.");
         var ids = args.AppIds.Select(value => ParseId(value, "Each appId")).ToArray();
-        var rows = new Dictionary<Guid, (JsonElement Value, int Bytes)>();
-        var results = new JsonElement[ids.Length];
-        int remaining = MaxBatchRowBytes;
-        for (int i = 0; i < ids.Length; i++)
+        return Batch(catalog, ids, id => new
         {
-            Guid id = ids[i];
-            if (!rows.TryGetValue(id, out var row))
+            AppId = id, Application = catalog.GetApplication(id, args.IncludeNonVerified).Applications.SingleOrDefault(),
+        }, PayloadOptions, BatchLimitMessage);
+    }
+
+    private static object GetScopeEvidenceBatch(PublishedCatalog catalog, BatchScopeEvidenceArguments args, bool summary)
+    {
+        if (args.Pairs is not { Length: >= 1 and <= MaxBatchIds })
+            throw new InvalidOperationException($"Provide 1 to {MaxBatchIds} exact application/resource pairs.");
+        var pairs = args.Pairs.Select(value =>
+        {
+            var app = ParseId(value?.AppId, "Each appId");
+            var resource = ParseId(value?.ResourceId, "Each resourceId");
+            if (app == Guid.Empty || resource == Guid.Empty)
+                throw new InvalidOperationException("Scope evidence lookup requires non-empty application and resource IDs.");
+            return (AppId: app, ResourceId: resource);
+        }).ToArray();
+        return Batch(catalog, pairs, pair => new
+        {
+            pair.AppId, pair.ResourceId,
+            Result = summary ? catalog.GetScopeEvidenceWithSummary(pair.AppId, pair.ResourceId, args.IncludeNonVerified)
+                : catalog.GetScopeEvidence(pair.AppId, pair.ResourceId, args.IncludeNonVerified),
+        }, ScopeBatchRowOptions, ScopeBatchLimitMessage);
+    }
+
+    private static object Batch<TKey, TRow>(PublishedCatalog catalog, TKey[] keys, Func<TKey, TRow> buildRow,
+        JsonSerializerOptions rowOptions, string limitMessage) where TKey : notnull
+    {
+        var rows = new Dictionary<TKey, (JsonElement Value, int Bytes)>();
+        var results = new JsonElement[keys.Length];
+        int remaining = MaxBatchRowBytes;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            TKey key = keys[i];
+            if (!rows.TryGetValue(key, out var row))
             {
-                var match = catalog.GetApplication(id, args.IncludeNonVerified).Applications.SingleOrDefault();
-                var rowBuffer = new ResponseBuffer(remaining, BatchLimitMessage);
-                var bytes = SerializePayload(rowBuffer, new { AppId = id, Application = match }, PayloadOptions);
-                row = (JsonElement.Parse(bytes.Span), bytes.Length);
-                rows.Add(id, row);
+                var rowBuffer = new ResponseBuffer(remaining, limitMessage);
+                var bytes = SerializePayload(rowBuffer, buildRow(key)!, rowOptions);
+                row = (JsonElement.Parse(bytes.Span, new JsonDocumentOptions { MaxDepth = rowOptions.MaxDepth }), bytes.Length);
+                rows.Add(key, row);
             }
-            CheckBatchSize(row.Bytes, remaining);
+            if (row.Bytes > remaining)
+                throw new ResponseBudgetExceeded(limitMessage);
             remaining -= row.Bytes;
             results[i] = row.Value;
         }
         return new { SchemaVersion = 1, CatalogRevision = catalog.Revision, Results = results };
-    }
-
-    private static void CheckBatchSize(int bytes, int remaining)
-    {
-        if (bytes > remaining)
-            throw new ResponseBudgetExceeded(BatchLimitMessage);
     }
 
     private static Guid ParseId(string? value, string field) =>
@@ -496,7 +548,7 @@ internal static class NativeCatalogMcpServer
         ResponseBuffer frame, ResponseBuffer payload)
     {
         var result = tool.IncludeText
-            ? SerializePayload(payload, tool.Payload, tool.Batch ? ResponseOptions : PayloadOptions)
+            ? SerializePayload(payload, tool.Payload, tool.Batch ? BatchPayloadOptions : PayloadOptions)
             : default;
         var options = tool.Batch ? BatchResponseOptions : ResponseOptions;
         using var writer = new Utf8JsonWriter(frame, new JsonWriterOptions { MaxDepth = options.MaxDepth });

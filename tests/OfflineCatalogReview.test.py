@@ -155,6 +155,33 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         stale = self.decision(refreshed[1]['bundleSha256'], audited)
         rejected, _ = self.review(refreshed, 'rejected', stale, ok=False)
         self.assertFalse(rejected.exists())
+        chain = ('replay-chain', '--catalog-repo', self.repo)
+        round_args = [('--round', path, receipt['bundleSha256'])
+                      for path, receipt in (first, reviewed, next_round, refreshed)]
+        full_chain = (*chain, *(value for flags in round_args for value in flags))
+        replayed = self.run_command(*full_chain)
+        self.assertEqual(replayed, self.run_command(*full_chain))
+        self.assertEqual(replayed['seedAuditSha256'], digest(first[0] / 'baseline.json'))
+        self.assertEqual([row['bundleSha256'] for row in replayed['rounds']], [entry[2] for entry in round_args])
+        self.assertEqual(replayed['rounds'][1]['decisionSha256'], digest(reviewed[0] / 'review-decisions.json'))
+        self.assertEqual(replayed['rounds'][3]['casesSha256'], digest(refreshed[0] / 'cases.json'))
+        self.run_command(*chain, *round_args[0], *round_args[2], ok=False)
+        self.run_command(*chain, *round_args[1], ok=False)
+
+        cases = json.loads((reviewed[0] / 'cases.json').read_bytes())
+        acknowledged = next(row for row in cases if row['caseId'] == audited['caseId'])
+        acknowledged['history'][-1]['reason'] = 'A replacement reason absent from the sealed decision.'
+        (reviewed[0] / 'cases.json').write_text(json.dumps(cases))
+        outer = reviewed[0] / 'BUNDLE.json'
+        altered = json.loads(outer.read_bytes())
+        altered['files']['cases.json'] = digest(reviewed[0] / 'cases.json')
+        outer.write_text(json.dumps(altered))
+        self.run_command('verify', '--bundle', reviewed[0], '--bundle-sha256', digest(outer))
+        result = subprocess.run([sys.executable, '-B', SCRIPT, *chain, *round_args[0], '--round', reviewed[0],
+                                 digest(outer)], capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b'Review cases and history do not reproduce', result.stderr)
+        self.assertFalse(result.stdout)
 
     def test_replay_rebuilds_from_configuration_inputs_and_checks_the_plan(self):
         plan_path = self.plan(self.readback('2026-12-10', 'AzureADMyOrg'))

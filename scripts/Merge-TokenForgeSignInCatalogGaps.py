@@ -90,6 +90,8 @@ def validated_report(report, commit, version, known, since, until):
     windows = report['Windows']
     require(isinstance(windows, list) and 1 <= len(windows) <= 31, 'Invalid replay windows')
     require(report['Source'] == 'LocalPageReplay' or len(windows) == 1, 'Snapshot must have one replay window')
+    # In-memory rows form one logical page, bounded by MaxInMemoryRows in the producer.
+    rows_per_page = 100_000 if report['Source'] == 'InMemorySnapshot' else 1_000
     rows = []
     canonical_windows = []
     available = {kind: [] for kind in KINDS}
@@ -115,7 +117,7 @@ def validated_report(report, commit, version, known, since, until):
         observed_events += unique_events
         duplicates += duplicate_events
         require(unique_events + malformed + duplicate_events + count(window['BoundaryEventsSkipped'])
-                <= 1000 * window_pages, 'Replay window counts exceed page capacity')
+                <= rows_per_page * window_pages, 'Replay window counts exceed page capacity')
         require(status != 'Complete' or (window_pages > 0 and malformed == 0), 'Invalid complete replay window')
         for kind, field in KINDS.items():
             unusable = count(window[field])

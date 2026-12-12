@@ -164,7 +164,11 @@ function Get-CheckpointKey([string]$Kind,[DateTimeOffset]$Start,[DateTimeOffset]
     [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key)))
 }
 
+$checkpointByteLimit = 32MB
+
 function Save-Checkpoint([string]$Path,$Receipt) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Receipt -Depth 16))
+    if ($bytes.Length -gt $checkpointByteLimit) { throw 'Checkpoint exceeds size limit.' }
     $temp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
     try {
         $options = [IO.FileStreamOptions]::new()
@@ -173,17 +177,115 @@ function Save-Checkpoint([string]$Path,$Receipt) {
         if (-not $IsWindows) { $options.UnixCreateMode = [IO.UnixFileMode]'UserRead,UserWrite' }
         $stream = [IO.FileStream]::new($temp,$options)
         try {
-            $stream.Write([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Receipt -Depth 16)))
+            $stream.Write($bytes)
             $stream.Flush($true)
         } finally { $stream.Dispose() }
         [IO.File]::Move($temp,$Path)
     } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
 }
 
+function Read-Checkpoint([string]$Path) {
+    $saved = Get-Item -LiteralPath $Path
+    if ($saved.PSIsContainer -or ($saved.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Invalid checkpoint file.'
+    }
+    $stream = [IO.File]::Open($saved.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        $length = $stream.Length
+        if ($length -gt $checkpointByteLimit) { throw 'Checkpoint exceeds size limit.' }
+        $bytes = [byte[]]::new([int]$length)
+        $stream.ReadExactly($bytes)
+        if ($stream.ReadByte() -ne -1) { throw 'Checkpoint grew during reading.' }
+        $options = [Text.Json.JsonDocumentOptions]::new()
+        $options.AllowDuplicateProperties = $false
+        $json = [Text.Json.JsonDocument]::Parse([ReadOnlyMemory[byte]]::new($bytes),$options)
+        try { return ,(ConvertFrom-Json -InputObject $json.RootElement.GetRawText() -AsHashtable -DateKind String -NoEnumerate) }
+        finally { $json.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Assert-CheckpointLabels($Record,$Expected) {
+    foreach ($field in $Expected.Keys) {
+        if ($Record[$field] -isnot [string] -or $Record[$field] -cne $Expected[$field]) {
+            throw 'Invalid checkpoint metadata.'
+        }
+    }
+}
+
+function Assert-CheckpointAggregate($Aggregate,[string]$Kind,[DateTimeOffset]$Start,[DateTimeOffset]$End,[long]$Pages) {
+    if ($Aggregate -isnot [Collections.IDictionary] -or $Aggregate.Count -ne 14 -or
+        $Aggregate['SchemaVersion'] -isnot [long] -or $Aggregate['SchemaVersion'] -ne 1 -or
+        $Aggregate['ReplayComplete'] -isnot [bool] -or -not $Aggregate['ReplayComplete'] -or
+        $Aggregate['TenantHistoryComplete'] -isnot [bool] -or $Aggregate['TenantHistoryComplete'] -or
+        $Aggregate['Candidates'] -isnot [array] -or $Aggregate['Windows'] -isnot [array] -or
+        $Aggregate['Windows'].Count -ne 1) { throw 'Invalid checkpoint aggregate.' }
+    Assert-CheckpointLabels $Aggregate @{
+        Format='TokenForgeSignInCatalogGaps'; GraphVersion='beta'; InputEventShape='GraphBetaEventTypes'
+        Source='InMemorySnapshot'; CatalogCommit=$CatalogCommit; Since=$Start.ToString('o'); UntilExclusive=$End.ToString('o')
+        SourceWindowCoverage='Unknown'; ActualAudience='UnknownFromSignInLogs'
+    }
+
+    # The collector combines the provider pages into one in-memory snapshot.
+    $snapshotWindow = $Aggregate['Windows'][0]
+    if ($snapshotWindow -isnot [Collections.IDictionary] -or $snapshotWindow.Count -ne 10 -or
+        $snapshotWindow['Pages'] -isnot [long] -or $snapshotWindow['Pages'] -ne 1) {
+        throw 'Invalid checkpoint snapshot window.'
+    }
+    Assert-CheckpointLabels $snapshotWindow @{Status='Complete'; Since=$Aggregate['Since']; UntilExclusive=$Aggregate['UntilExclusive']}
+    $rowLimit = $Pages * 1000
+    foreach ($field in @('UniqueEvents','DuplicateEvents','MalformedEvents','BoundaryEventsSkipped','UnusableAppIds','UnusableGraphResourceIds')) {
+        $value = $snapshotWindow[$field]
+        if ($value -isnot [long] -or $value -lt 0 -or $value -gt $rowLimit) { throw 'Invalid checkpoint event count.' }
+    }
+    $unique = $snapshotWindow['UniqueEvents']
+    $duplicates = $snapshotWindow['DuplicateEvents']
+    $available = @{
+        AppId = $unique - $snapshotWindow['UnusableAppIds']
+        GraphResourceId = $unique - $snapshotWindow['UnusableGraphResourceIds']
+    }
+    if ($snapshotWindow['MalformedEvents'] -ne 0 -or ($unique -eq 0 -and $duplicates -gt 0) -or
+        $unique + $duplicates + $snapshotWindow['BoundaryEventsSkipped'] -gt $rowLimit -or
+        $available.AppId -lt 0 -or $available.GraphResourceId -lt 0) { throw 'Inconsistent checkpoint event counts.' }
+
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    foreach ($candidate in $Aggregate['Candidates']) {
+        if ($candidate -isnot [Collections.IDictionary] -or $candidate.get_Count() -ne 7) {
+            throw 'Invalid checkpoint candidate.'
+        }
+        $identifierKind = $candidate['IdentifierKind']
+        $identifier = $candidate['Identifier']
+        $id = [guid]::Empty
+        $count = $candidate['Count']
+        if ($identifierKind -isnot [string] -or $identifierKind -cnotin @('AppId','GraphResourceId') -or
+            $identifier -isnot [string] -or -not [guid]::TryParseExact($identifier,'D',[ref]$id) -or
+            $id -eq [guid]::Empty -or $id.ToString() -cne $identifier -or $known.Contains($identifier) -or
+            -not $seen.Add("$identifierKind|${identifier}") -or
+            $count -isnot [long] -or $count -lt 1 -or $count -gt $available[$identifierKind]) {
+            throw 'Invalid checkpoint candidate identity or count.'
+        }
+        Assert-CheckpointLabels $candidate @{Disposition='Pending'}
+        $available[$identifierKind] -= $count
+        $eventCounts = $candidate['EventTypeCounts']
+        if ($eventCounts -isnot [Collections.IDictionary] -or $eventCounts.Count -ne 1 -or
+            $Kind -cne @($eventCounts.Keys)[0] -or $eventCounts[$Kind] -isnot [long] -or $eventCounts[$Kind] -ne $count) {
+            throw 'Invalid checkpoint candidate event type or count.'
+        }
+        $first = $last = [DateTimeOffset]::MinValue
+        if ($candidate['FirstObservedAt'] -isnot [string] -or $candidate['LastObservedAt'] -isnot [string] -or
+            -not [DateTimeOffset]::TryParseExact($candidate['FirstObservedAt'],'o',$culture,0,[ref]$first) -or
+            -not [DateTimeOffset]::TryParseExact($candidate['LastObservedAt'],'o',$culture,0,[ref]$last) -or
+            $first.Offset -ne [TimeSpan]::Zero -or $last.Offset -ne [TimeSpan]::Zero -or
+            $first -lt $Start -or $last -ge $End -or $first -gt $last -or ($count -eq 1 -and $first -ne $last)) {
+            throw 'Invalid checkpoint candidate observation interval.'
+        }
+    }
+}
+
 Get-VerifiedContext
 # Parse both catalog partitions before any Graph requests.
 $aggregator = "$PSScriptRoot/Find-TokenForgeSignInCatalogGaps.ps1"
-$null = & $aggregator -CatalogRepository $CatalogRepository -CatalogCommit $CatalogCommit -Since $Since -Until $Until -SnapshotRows @()
+$known = & "$PSScriptRoot/Read-TokenForgePinnedCatalogAppIds.ps1" -CatalogRepository $CatalogRepository -CatalogCommit $CatalogCommit
 $ledger = [Collections.Generic.List[object]]::new()
 $paused = $false
 foreach ($kind in ($EventType | Sort-Object -Unique)) {
@@ -202,25 +304,14 @@ foreach ($kind in ($EventType | Sort-Object -Unique)) {
         $ledger.Add($window)
         if (Test-Path -LiteralPath $path) {
             try {
-                $saved = Get-Item -LiteralPath $path
-                if ($saved.PSIsContainer -or ($saved.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $saved.Length -gt 33554432) { throw 'Invalid checkpoint file.' }
-                $data = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable -DateKind String
-                $savedAggregate = $data.Aggregate
+                $data = Read-Checkpoint $path
                 if ($data -isnot [Collections.IDictionary] -or $data.Count -ne 6 -or
-                    $data.Format -cne 'TokenForgeGraphSignInWindow' -or $data.SchemaVersion -ne 1 -or $data.Key -cne $key -or
-                    $data.EventType -cne $kind -or $data.Pages -isnot [long] -or $data.Pages -lt 1 -or $data.Pages -gt 100 -or
-                    $savedAggregate -isnot [Collections.IDictionary] -or $savedAggregate.Count -ne 14 -or
-                    $savedAggregate.Format -cne 'TokenForgeSignInCatalogGaps' -or $savedAggregate.SchemaVersion -ne 1 -or
-                    $savedAggregate.GraphVersion -cne 'beta' -or $savedAggregate.InputEventShape -cne 'GraphBetaEventTypes' -or
-                    $savedAggregate.Source -cne 'InMemorySnapshot' -or $savedAggregate.CatalogCommit -cne $CatalogCommit -or
-                    $savedAggregate.Since -cne $window.Since -or $savedAggregate.UntilExclusive -cne $window.UntilExclusive -or
-                    $savedAggregate.ReplayComplete -isnot [bool] -or -not $savedAggregate.ReplayComplete -or
-                    $savedAggregate.TenantHistoryComplete -isnot [bool] -or $savedAggregate.TenantHistoryComplete -or
-                    $savedAggregate.SourceWindowCoverage -cne 'Unknown' -or $savedAggregate.ActualAudience -cne 'UnknownFromSignInLogs' -or
-                    $savedAggregate.Candidates -isnot [array] -or $savedAggregate.Windows -isnot [array] -or
-                    $savedAggregate.Windows.Count -ne 1 -or $savedAggregate.Windows[0].Status -cne 'Complete' -or
-                    $savedAggregate.Windows[0].Since -cne $window.Since -or
-                    $savedAggregate.Windows[0].UntilExclusive -cne $window.UntilExclusive) { throw 'Invalid checkpoint envelope.' }
+                    $data['SchemaVersion'] -isnot [long] -or $data['SchemaVersion'] -ne 1 -or
+                    $data['Pages'] -isnot [long] -or $data['Pages'] -lt 1 -or $data['Pages'] -gt 100) {
+                    throw 'Invalid checkpoint envelope.'
+                }
+                Assert-CheckpointLabels $data @{Format='TokenForgeGraphSignInWindow'; Key=$key; EventType=$kind}
+                Assert-CheckpointAggregate $data['Aggregate'] $kind $start $end $data['Pages']
                 $window.Status = 'Resumed'
                 $window.Pages = $data.Pages
                 $window.Receipt = $filename

@@ -43,7 +43,7 @@ To check progress, add `--receipts /private/path/status.json`. Supply an array w
 
 ## Assemble local CSV receipts
 
-Use the CSV assembler for aggregate JSON from this importer. Supply reports from a single verified tenant and the same public catalog commit. The receipt schema contains neither the tenant ID nor proof of the provider's filter or status. Catalog provenance is checked against exact local Git objects. Each selected aggregate records the SHA-256 of its normalized content and the exact input file digests after validation.
+Use the CSV assembler for aggregate JSON from this importer. Supply reports from a single verified tenant and the same public catalog commit. The assembler accepts up to 32 MiB per receipt and 64 MiB per batch. The receipt schema contains neither the tenant ID nor proof of the provider's filter or status. Catalog provenance is checked against exact local Git objects. Each selected aggregate records the SHA-256 of its normalized content and the exact input file digests after validation.
 
 ```bash
 python3 -B scripts/Merge-TokenForgeEntraSignInCsvReports.py \

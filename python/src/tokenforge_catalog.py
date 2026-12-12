@@ -66,13 +66,13 @@ class PublishedCatalog:
                 raise ValueError("offset must be a non-negative 32-bit integer")
             options.extend(("--offset", str(offset)))
         page = None if page_size is None and offset is None else (page_size or 25, offset or 0)
-        return self._query("search", options, include_non_verified, page)
+        return self._query("search", options, include_non_verified, page, projection)
 
     def get_application(self, app_id, *, include_non_verified=False):
         """Return the CLI's v1 result for an exact application ID."""
         return self._query("get", ["--id", app_id], include_non_verified)
 
-    def _query(self, operation, options, include_non_verified, page=None):
+    def _query(self, operation, options, include_non_verified, page=None, projection="full"):
         command = [
             self._executable, "catalog", operation, "--snapshot", self._snapshot,
             "--revision", self._revision, *options,
@@ -116,4 +116,10 @@ class PublishedCatalog:
                     or len(applications) != length or "NextOffset" not in result
                     or next_offset != expected_next or (next_offset is not None and type(next_offset) is not int)):
                 raise CatalogResultError("Invalid catalog page envelope")
+        expected, unexpected = (
+            ("MatchedNames", "MatchingEvidence") if projection == "compact"
+            else ("MatchingEvidence", "MatchedNames")
+        )
+        if any(not isinstance(row.get(expected), list) or unexpected in row for row in applications):
+            raise CatalogResultError("Invalid catalog result projection")
         return result

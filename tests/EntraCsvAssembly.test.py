@@ -22,19 +22,21 @@ class EntraCsvAssemblyTests(unittest.TestCase):
     unchanged = csv_fixtures.EntraCsvTests.unchanged
     export = csv_fixtures.EntraCsvTests.export
 
-    def report(self, name, start=START, end=MID, kind='InteractiveUser'):
-        path = self.export([
-            (start, fixtures.NEW, fixtures.TARGET),
-            (start, fixtures.TARGET, fixtures.NONVERIFIED),
-            (start, fixtures.VERIFIED, fixtures.VERIFIED),
-        ], header=csv_fixtures.HEADER[:3])
+    def report(self, name, start=START, end=MID, kind='InteractiveUser', rows=None, expected_exit=0):
+        if rows is None:
+            rows = [
+                (start, fixtures.NEW, fixtures.TARGET),
+                (start, fixtures.TARGET, fixtures.NONVERIFIED),
+                (start, fixtures.VERIFIED, fixtures.VERIFIED),
+            ]
+        path = self.export(rows, header=csv_fixtures.HEADER[:3])
         result = subprocess.run(
             ['python3', '-B', str(ROOT/'scripts/Import-TokenForgeEntraSignInCsv.py'),
              '--catalog-repo', str(self.repo), '--catalog-commit', self.commit,
              '--since', start, '--until', end, '--export-kind', kind,
-             '--export-status', 'PortalReportedSuccess', str(path)], text=True, capture_output=True, timeout=10,
+             '--export-status', 'PortalReportedSuccess', str(path)], text=True, capture_output=True, timeout=30,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, expected_exit, result.stderr)
         report = self.repo / name
         report.write_text(result.stdout)
         return report
@@ -45,8 +47,31 @@ class EntraCsvAssemblyTests(unittest.TestCase):
             ['python3', '-B', str(ROOT/'scripts/Merge-TokenForgeEntraSignInCsvReports.py'),
              '--catalog-repo', str(self.repo), '--catalog-commit', self.commit,
              '--since', START, '--until', END, *options, *map(str, reports)],
-            text=True, capture_output=True, timeout=10,
+            text=True, capture_output=True, timeout=30,
         )
+
+    def test_high_cardinality_importer_output_round_trips(self):
+        for count in (32_000, 100_000):
+            with self.subTest(rows=count):
+                rows = ((START, f'11111111-0000-4000-8000-{i:012d}', f'22222222-0000-4000-8000-{i:012d}')
+                        for i in range(1, count + 1))
+                capped = count == 100_000
+                path = self.report('large.json', end=END, rows=rows, expected_exit=2 if capped else 0)
+                self.assertGreater(path.stat().st_size, 8 * 1024 * 1024)
+                merged = self.merge(path)
+                self.assertEqual(merged.returncode, 2, merged.stderr)
+                aggregate = json.loads(merged.stdout)
+                self.assertEqual(len(aggregate['Candidates']), count)
+                self.assertEqual(len(aggregate['ObservedResources']), count)
+                reasons = ['DocumentedRowCapReached'] if capped else []
+                self.assertEqual(aggregate['Inputs'][0]['IncompleteReasons'], reasons)
+                del aggregate, merged
+                intake = subprocess.run(
+                    ['python3', '-B', str(ROOT/'scripts/Import-TokenForgeSignInGapReports.py'),
+                     '--catalog-repo', str(self.repo), '--catalog-commit', self.commit,
+                     '--since', START, '--until', END, str(path)], capture_output=True, timeout=30)
+                self.assertEqual(intake.returncode, 0, intake.stderr.decode())
+                self.assertEqual(json.loads(intake.stdout)['Inputs'][0]['IncompleteReasons'], reasons)
 
     def test_equivalent_receipts_count_once_with_separate_category_observations(self):
         first = self.report('synthetic-absolute.json')

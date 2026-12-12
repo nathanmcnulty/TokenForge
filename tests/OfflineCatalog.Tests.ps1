@@ -36,6 +36,17 @@ print(fixture["revision"])
         Test-Json -Json ($result -join "`n") -SchemaFile (Join-Path $schemas 'catalog-result.schema.json') |
             Should -BeTrue
 
+        $result = & $native catalog search --snapshot $snapshot --revision $revision --projection compact --page-size 2
+        $LASTEXITCODE | Should -Be 0
+        $compactJson = $result -join "`n"
+        Test-Json -Json $compactJson -SchemaFile (Join-Path $schemas 'catalog-result.schema.json') |
+            Should -BeTrue
+        $mixed = $compactJson | ConvertFrom-Json -AsHashtable
+        $mixed.Applications[0].Remove('MatchedNames')
+        $mixed.Applications[0].MatchingEvidence = @()
+        Test-Json -Json ($mixed | ConvertTo-Json -Depth 64) -SchemaFile (Join-Path $schemas 'catalog-result.schema.json') -ErrorAction SilentlyContinue |
+            Should -BeFalse
+
         $resource = '12345678-0000-0000-0000-000000000002'
         $result = & $native catalog search --snapshot $snapshot --revision $revision --resource $resource --scope Read --scope Write
         $LASTEXITCODE | Should -Be 0

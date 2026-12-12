@@ -35,6 +35,11 @@ def record(claims):
     return {'Records': {'Discovery///': {'Attributes': {'SourceClaims': claims}}}}
 
 
+def projection(applications, *, input_count=None, quarantined=0, complete=True):
+    return {'inputRecordCount': len(applications) if input_count is None else input_count,
+            'quarantinedRecordCount': quarantined, 'projectionComplete': complete, 'applications': applications}
+
+
 class CatalogCandidateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -84,7 +89,7 @@ class CatalogCandidateTests(unittest.TestCase):
             'roadtools': {VERIFIED: ledger[VERIFIED], NONVERIFIED: [claim('roadtools', 'revised')],
                           NEW: [claim('roadtools', 'new')]},
             'resources': {NEW: [claim('resources', 'new')]}}
-        result = delta.compare(self.nonverified, stamps, lambda: ledger, lambda name, _: captures[name])
+        result = delta.compare(self.nonverified, stamps, lambda: ledger, lambda name, _: projection(captures[name]))
         self.assertEqual(result['newApplications'], [{'appId': NEW, 'sources': ['resources', 'roadtools'],
                                                      'disposition': 'Pending'}])
         self.assertEqual([r['appId'] for r in result['sources']['roadtools']['provenanceChanges']], [NONVERIFIED])
@@ -100,7 +105,7 @@ class CatalogCandidateTests(unittest.TestCase):
         current = claim('microsoftApps', 'New alternate')
         ledger = {NONVERIFIED: [competitor, primary, old]}
         projected = {NONVERIFIED: [current, primary]}
-        result = delta.compare(self.nonverified, stamps, lambda: ledger, lambda *_: projected)
+        result = delta.compare(self.nonverified, stamps, lambda: ledger, lambda *_: projection(projected))
         self.assertEqual(result['coverageGaps'], {})
         name, owner = result['fieldChanges']
         for row in (name, owner):
@@ -133,7 +138,8 @@ class CatalogCandidateTests(unittest.TestCase):
         projected = {NONVERIFIED: [current]}
 
         def replay():
-            return delta.compare(self.nonverified, stamps, lambda: ledger, lambda *_: projected)['fieldChanges']
+            return delta.compare(self.nonverified, stamps, lambda: ledger,
+                                 lambda *_: projection(projected))['fieldChanges']
 
         self.assertEqual(replay(), [])
         current['Grants'][0]['Scopes'] = ['B', 'C']
@@ -147,7 +153,7 @@ class CatalogCandidateTests(unittest.TestCase):
         stamps['roadtools'].update(revision=NEW_REVISION, sha256=NEW_HASH)
         del stamps['resources']
         receipt = delta.compare(self.nonverified, stamps, lambda: {},
-                                lambda *_: {NEW: [claim('roadtools', 'new')]}, {})
+                                lambda *_: projection({NEW: [claim('roadtools', 'new')]}), {})
         self.assertFalse(receipt['complete'])
         self.assertEqual(receipt['coverageGaps'], {'resources': 'Unavailable'})
         self.assertIsNone(receipt['fieldChanges'])
@@ -173,7 +179,7 @@ class CatalogCandidateTests(unittest.TestCase):
         def replay():
             evidence = {}
             receipt = delta.compare(self.nonverified, stamps, lambda: ledger,
-                                    lambda name, _: captures[name], evidence)
+                                    lambda name, _: projection(captures[name]), evidence)
             return delta.review_handoff(receipt, prior, evidence)
 
         first = replay()
@@ -205,7 +211,7 @@ class CatalogCandidateTests(unittest.TestCase):
         def project(name, _):
             if name == 'roadtools':
                 raise subprocess.TimeoutExpired('projector', 180)
-            return {NEW: [claim('resources', 'new')]}
+            return projection({NEW: [claim('resources', 'new')]})
 
         state = delta.load_review_state(None, self.commit)
         evidence = {}
@@ -238,10 +244,42 @@ class CatalogCandidateTests(unittest.TestCase):
         self.assertEqual({k: v['status'] for k, v in result['sources'].items()},
                          {'roadtools': 'NeedsCapture', 'microsoftApps': 'Unavailable',
                           'resources': 'NeedsCapture'})
-        result = delta.compare(self.nonverified, stamps, self.fail, lambda *_: {})
+        result = delta.compare(self.nonverified, stamps, self.fail, lambda *_: projection({}))
         self.assertEqual(result['sources']['resources']['status'], 'RevisionChangedSameContent')
         self.assertEqual(result['sources']['resources']['verifiedCaptureSha256'], OLD_HASH)
         self.unchanged()
+
+    def test_distinguishes_empty_input_from_incomplete_projection(self):
+        stamps = self.observations()
+        stamps['microsoftApps'].update(revision=NEW_REVISION, sha256=NEW_HASH)
+        old = dict(claim('microsoftApps', 'Old'), Evidence='PublishedEntraDocs')
+        ledger = {VERIFIED: [old]}
+
+        def replay(projected):
+            evidence = {}
+            receipt = delta.compare(self.nonverified, stamps, lambda: ledger, lambda *_: projected, evidence)
+            return receipt, evidence
+
+        receipt, evidence = replay(projection({}))
+        self.assertTrue(receipt['complete'])
+        self.assertEqual(evidence[VERIFIED][0]['reason'], 'SourceClaimRemoved')
+        self.assertIsNone(receipt['sources']['microsoftApps']['provenanceChanges'][0]['currentClaimsSha256'])
+
+        current = {VERIFIED: [dict(old, Name='Changed')]}
+        for unusable in (projection({}, input_count=1, quarantined=1), projection({}, input_count=1),
+                         projection(current, input_count=2, complete=False),
+                         projection({NEW: [old]}, input_count=2, quarantined=1)):
+            with self.subTest(unusable=unusable):
+                receipt, evidence = replay(unusable)
+                self.assertFalse(receipt['complete'])
+                self.assertEqual(receipt['coverageGaps'], {'microsoftApps': 'IncompleteProjection'})
+                self.assertIsNone(receipt['fieldChanges'])
+                self.assertNotIn('provenanceChanges', receipt['sources']['microsoftApps'])
+                self.assertEqual(evidence, {})
+
+        receipt, evidence = replay(projection(current, input_count=2, quarantined=1))
+        self.assertTrue(receipt['complete'])
+        self.assertEqual(evidence[VERIFIED][0]['reason'], 'SourceClaimChanged')
 
     def test_delta_cli_reads_pinned_git_not_worktree(self):
         self.catalog_files[0].write_text('uncommitted unrelated data')
@@ -350,6 +388,30 @@ if ($env:GIT_ALLOW_PROTOCOL -cne 'probe' -or $env:GIT_NO_LAZY_FETCH -cne '0') { 
         with self.assertRaisesRegex(ValueError, 'Split catalog baseline'):
             refresh.adapter.reconcile(self.repo, self.repo / 'output', None, None)
         self.unchanged()
+
+    @unittest.skipUnless(shutil.which('pwsh'), 'PowerShell required')
+    def test_projector_preserves_empty_and_quarantined_input_accounting(self):
+        native = os.environ.get('TOKENFORGE_TEST_NATIVE')
+        if not native:
+            self.skipTest('Set TOKENFORGE_TEST_NATIVE to a reviewed local package')
+        capture = self.repo / 'microsoftApps.json'
+        row = {'AppId': 'invalid-documentation-identity', 'AppDisplayName': 'Synthetic app',
+               'AppOwnerOrganizationId': None, 'Source': 'EntraDocs'}
+        for records, quarantined, admitted in (([], 0, []), ([row], 1, []),
+                                                ([row, dict(row, AppId=NEW)], 1, [NEW])):
+            with self.subTest(record_count=len(records)):
+                capture.write_text(json.dumps(records))
+                result = subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-File',
+                                         str(ROOT / 'scripts/Read-TokenForgeCatalogSourceClaims.ps1'),
+                                         '-Name', 'microsoftApps', '-CapturePath', str(capture),
+                                         '-Sha256', hashlib.sha256(capture.read_bytes()).hexdigest(),
+                                         '-NativeExecutablePath', native], capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+                projected = json.loads(result.stdout)
+                self.assertEqual(projected['inputRecordCount'], len(records))
+                self.assertEqual(projected['quarantinedRecordCount'], quarantined)
+                self.assertTrue(projected['projectionComplete'])
+                self.assertEqual(list(projected['applications']), admitted)
 
     @unittest.skipUnless(shutil.which('pwsh'), 'PowerShell required')
     def test_changed_capture_uses_existing_public_projector(self):

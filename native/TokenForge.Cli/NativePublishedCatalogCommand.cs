@@ -133,6 +133,11 @@ internal static class NativePublishedCatalogCommand
                     ids.Add(id!.Value);
                 lookups = PublishedCatalog.LookupApplications(snapshot, revision, ids, includeNonVerified, trustedManifest);
             }
+            else if (id is Guid appId)
+            {
+                CheckRevision(revision);
+                catalog = PublishedCatalog.LoadSelection(snapshot, revision, [appId], trustedManifest);
+            }
             else
             {
                 catalog = Load(snapshot, revision, trustedManifest, null);

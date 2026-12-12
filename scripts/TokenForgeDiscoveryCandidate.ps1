@@ -43,11 +43,16 @@ function Get-TfCandidateValidation($Recipe,$Coverage,$Scopes,$Flows) {
  Assert-TfCandidateRecipe $Recipe
  Assert-TfCiKeys $Coverage @('SchemaVersion','Pairs')
  if(($Coverage.SchemaVersion -isnot [int] -and $Coverage.SchemaVersion -isnot [long]) -or $Coverage.SchemaVersion -ne 1 -or $Coverage.Pairs -isnot [array] -or $Coverage.Pairs.Count -ne $Recipe.Pairs.Count){throw 'Invalid candidate coverage.'}
+ $recipePairs=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+ $recipeCells=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  $planned=0;$terminal=0;$unknown=0;$pending=0;$excluded=0;$unknownMatrices=0;$paused=0;$blocked=0;$transient=0
  for($i=0;$i -lt $Recipe.Pairs.Count;$i++){
   $pair=$Recipe.Pairs[$i];$row=$Coverage.Pairs[$i]
   Assert-TfCiKeys $row @('CellOutcomes')
   if($row.CellOutcomes -isnot [array] -or $row.CellOutcomes.Count -ne $pair.Cells.Count -or @($row.CellOutcomes|Where-Object {$_ -isnot [string] -or $_ -cnotin @('Pending','InFlightUnknown','Succeeded','Failed','OpaqueToken','NoDelegatedScp','ContextMismatch','SessionPaused','RequestBlocked','TransientFailure')}).Count){throw 'Invalid candidate cell coverage.'}
+  $pairKey=$pair.ClientId+'/'+$pair.ResourceId
+  $null=$recipePairs.Add($pairKey)
+  foreach($cell in $pair.Cells){$null=$recipeCells.Add($pairKey+'/'+$cell.Protocol+'/'+[int]$cell.Spa)}
   $planned+=$pair.Cells.Count
   $terminal+=@($row.CellOutcomes|Where-Object {$_ -cnotin @('Pending','InFlightUnknown','SessionPaused','TransientFailure')}).Count
   $unknown+=@($row.CellOutcomes|Where-Object {$_ -ceq 'InFlightUnknown'}).Count
@@ -64,15 +69,14 @@ function Get-TfCandidateValidation($Recipe,$Coverage,$Scopes,$Flows) {
   Assert-TfCiKeys $row @('ClientId','ResourceId','Protocol','Spa','Scopes','SignatureValidated','Evidence')
   Assert-TfCandidateGuid $row.ClientId;Assert-TfCandidateGuid $row.ResourceId
   if($row.Protocol -cnotin $Recipe.Protocols -or $row.Spa -isnot [bool] -or ($row.Spa -and $row.Protocol -cne 'OAuth2V2Pkce') -or $row.Scopes -isnot [array] -or -not $row.Scopes.Count -or @($row.Scopes|Where-Object {$_ -isnot [string] -or $_ -cnotmatch '^[A-Za-z0-9_.-]{1,256}$'}).Count -or $row.SignatureValidated -isnot [bool] -or $row.SignatureValidated -or $row.Evidence -cne 'AnonymousObservedFlowNotUniversalCapability'){throw 'Invalid candidate flow observation.'}
-  $pair=@($Recipe.Pairs|Where-Object {$_.ClientId -ceq $row.ClientId -and $_.ResourceId -ceq $row.ResourceId})
-  if($pair.Count -ne 1 -or -not @($pair[0].Cells|Where-Object {$_.Protocol -ceq $row.Protocol -and $_.Spa -eq $row.Spa}).Count){throw 'Flow observation outside frozen candidate recipe.'}
+  if(-not $recipeCells.Contains($row.ClientId+'/'+$row.ResourceId+'/'+$row.Protocol+'/'+[int]$row.Spa)){throw 'Flow observation outside frozen candidate recipe.'}
  }
  $scopeKeys=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  $flowKeys=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  foreach($row in $Flows.Observations){$null=$flowKeys.Add($row.ClientId+'/'+$row.ResourceId+'/'+(@($row.Scopes|Sort-Object -Unique -CaseSensitive) -join ' '))}
  foreach($row in $Scopes.Observations){
   Assert-TfCandidateGuid $row.ClientId;Assert-TfCandidateGuid $row.ResourceId
-  if(-not @($Recipe.Pairs|Where-Object {$_.ClientId -ceq $row.ClientId -and $_.ResourceId -ceq $row.ResourceId}).Count){throw 'Scope observation outside frozen candidate recipe.'}
+  if(-not $recipePairs.Contains($row.ClientId+'/'+$row.ResourceId)){throw 'Scope observation outside frozen candidate recipe.'}
   if(-not $row.Scopes.Count -or [TokenForge.Core.V0240.TimestampPolicy]::Parse($row.ObservedAt) -gt [DateTimeOffset]::UtcNow.AddMinutes(5)){throw 'Invalid candidate scope observation.'}
   $null=$scopeKeys.Add($row.ClientId+'/'+$row.ResourceId+'/'+(@($row.Scopes|Sort-Object -Unique -CaseSensitive) -join ' '))
  }
@@ -83,6 +87,68 @@ function Get-TfCandidateReviewText($Validation) {
  # Only fixed text and validated numeric counters enter this Markdown document.
  "# Saved discovery evidence candidate`n`nSelected pairs: $($Validation.SelectedPairs); structurally excluded pairs: $($Validation.StructurallyExcludedPairs); pairs with an unknown matrix: $($Validation.UnknownMatrixPairs).`n`nKnown planned cells: $($Validation.PlannedCells); terminal: $($Validation.TerminalCells); in-flight unknown: $($Validation.InFlightUnknownCells); pending: $($Validation.PendingCells); paused: $($Validation.PausedCells); request-blocked: $($Validation.RequestBlockedCells); transient failure: $($Validation.TransientFailureCells).`n`nInspect recipe.json, coverage.json, scopes.json and flows.json in full. Historical matched successes are observations for one account, not universal support, consent or API access. Started attempts remain unknown. This export does not authenticate or issue tokens. Integrity and privacy validation do not constitute semantic approval. Approval and publication require separate authority.`n"
 }
+
+function Get-TfCandidateProjection($Frozen,$Flows,[string]$CohortId) {
+ $frozenPairs=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+ foreach($pair in $Frozen.Pairs){$null=$frozenPairs.Add($pair.ClientId+'/'+$pair.ResourceId)}
+
+ $plans=@{}
+ $planForPair=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+ foreach($hash in $Flows.Plans.Keys){
+  $plan=$Flows.Plans[$hash]
+  if(-not $plan.Contains('CohortFingerprint') -or $plan.CohortFingerprint -cne $CohortId){continue}
+  $pairKey=$plan.ClientId+'/'+$plan.ResourceId
+  if($plan.TenantFingerprint -cne $Frozen.TenantFingerprint -or $plan.PrincipalFingerprint -cne $Frozen.PrincipalFingerprint -or $plan.CatalogHash -cne $Frozen.CatalogHash -or $plan.Tenant -cne $Frozen.Authority -or -not $frozenPairs.Contains($pairKey)){throw 'Saved flow plan differs from frozen cohort namespace or membership.'}
+  if(@($plan.Cells|Where-Object {$_.Protocol -cnotin $Frozen.Protocols}).Count){throw 'Saved flow protocol differs from frozen cohort.'}
+  if(-not $planForPair.TryAdd($pairKey,$hash)){throw 'Multiple flow matrices for one frozen cohort pair require review.'}
+  $plans[$hash]=$plan
+ }
+
+ $attempts=[Collections.Generic.List[object]]::new()
+ $latestAt=[Collections.Generic.Dictionary[string,DateTimeOffset]]::new([StringComparer]::Ordinal)
+ $latestOutcome=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+ foreach($attempt in $Flows.Attempts){
+  if(-not $plans.ContainsKey($attempt.PlanFingerprint)){continue}
+  $attempts.Add($attempt)
+  $cellKey=$attempt.PlanFingerprint+'/'+$attempt.Protocol+'/'+[int]$attempt.Spa+'/'+$attempt.RedirectFingerprint
+  $observedAt=[DateTimeOffset]$attempt.ObservedAt
+  # A stable time sort selected the last input row when observation times tied.
+  if(-not $latestAt.ContainsKey($cellKey) -or $observedAt -ge $latestAt[$cellKey]){
+   $latestAt[$cellKey]=$observedAt
+   $latestOutcome[$cellKey]=$attempt.Outcome
+  }
+ }
+
+ $pairs=[Collections.Generic.List[object]]::new()
+ $coveragePairs=[Collections.Generic.List[object]]::new()
+ foreach($pair in $Frozen.Pairs){
+  $hash=$null
+  $matrixKnown=$planForPair.TryGetValue($pair.ClientId+'/'+$pair.ResourceId,[ref]$hash)
+  $excluded=$false
+  $cells=[Collections.Generic.List[object]]::new()
+  $outcomes=[Collections.Generic.List[string]]::new()
+  if($matrixKnown){
+   $plan=$plans[$hash];$excluded=$plan.Eligibility -cne 'Eligible'
+   foreach($cell in $plan.Cells){
+    $cells.Add([ordered]@{Protocol=$cell.Protocol;Spa=$cell.Spa})
+    $cellKey=$hash+'/'+$cell.Protocol+'/'+[int]$cell.Spa+'/'+$cell.RedirectFingerprint
+    $outcome=$null
+    if(-not $latestOutcome.TryGetValue($cellKey,[ref]$outcome)){$outcome='Pending'}
+    elseif($outcome -ceq 'Started'){$outcome='InFlightUnknown'}
+    $outcomes.Add($outcome)
+   }
+  }
+  $pairs.Add([ordered]@{ClientId=$pair.ClientId;ResourceId=$pair.ResourceId;MatrixKnown=$matrixKnown;Excluded=$excluded;Cells=$cells.ToArray()})
+  $coveragePairs.Add([ordered]@{CellOutcomes=$outcomes.ToArray()})
+ }
+ [ordered]@{
+  Recipe=[ordered]@{SchemaVersion=1;Protocols=@($Frozen.Protocols);MaxRedirects=$Frozen.MaxRedirects;ExploreAllFlows=$Frozen.ExploreAllFlows;Pairs=$pairs.ToArray()}
+  Coverage=[ordered]@{SchemaVersion=1;Pairs=$coveragePairs.ToArray()}
+  Plans=$plans
+  Attempts=$attempts.ToArray()
+ }
+}
+
 function New-TfDiscoveryCandidate {
  [CmdletBinding()]param(
   [Parameter(Mandatory)][string]$ScopePath,[Parameter(Mandatory)][string]$FlowPath,
@@ -116,37 +182,13 @@ function New-TfDiscoveryCandidate {
   $flows=Get-TokenForgeFlowEvidence -Path $FlowPath -NativeExecutablePath $NativeExecutablePath
   $scopeHash=Get-TfCandidateHash @($scopes.Observations,$scopes.RegistrationAttempts)
   $flowHash=Get-TfCandidateHash @($flows.Plans,$flows.Attempts)
-  $plans=@{};$attempts=@();$pairs=@();$coveragePairs=@()
-  foreach($hash in $flows.Plans.Keys){
-   $plan=$flows.Plans[$hash]
-   if(-not $plan.Contains('CohortFingerprint') -or $plan.CohortFingerprint -cne $CohortId){continue}
-   if($plan.TenantFingerprint -cne $frozen.TenantFingerprint -or $plan.PrincipalFingerprint -cne $frozen.PrincipalFingerprint -or $plan.CatalogHash -cne $frozen.CatalogHash -or $plan.Tenant -cne $frozen.Authority -or -not @($frozen.Pairs|Where-Object {$_.ClientId -ceq $plan.ClientId -and $_.ResourceId -ceq $plan.ResourceId}).Count){throw 'Saved flow plan differs from frozen cohort namespace or membership.'}
-   if(@($plan.Cells|Where-Object {$_.Protocol -cnotin $frozen.Protocols}).Count){throw 'Saved flow protocol differs from frozen cohort.'}
-   $plans[$hash]=$plan
-  }
-  $attempts=@($flows.Attempts|Where-Object {$plans.ContainsKey($_.PlanFingerprint)})
-  foreach($pair in $frozen.Pairs){
-   $matches=@($plans.Keys|Where-Object {$plans[$_].ClientId -ceq $pair.ClientId -and $plans[$_].ResourceId -ceq $pair.ResourceId})
-   if($matches.Count -gt 1){throw 'Multiple flow matrices for one frozen cohort pair require review.'}
-   $cells=@();$outcomes=@();$excluded=$false
-   if($matches.Count){
-    $hash=$matches[0];$plan=$plans[$hash];$excluded=$plan.Eligibility -cne 'Eligible'
-    foreach($cell in $plan.Cells){
-     $cells+=,[ordered]@{Protocol=$cell.Protocol;Spa=$cell.Spa}
-     $history=@($attempts|Where-Object {$_.PlanFingerprint -ceq $hash -and $_.Protocol -ceq $cell.Protocol -and $_.Spa -eq $cell.Spa -and $_.RedirectFingerprint -ceq $cell.RedirectFingerprint}|Sort-Object -Stable {([DateTimeOffset]$_.ObservedAt).UtcDateTime})
-     $outcomes+=if(-not $history.Count){'Pending'}elseif($history[-1].Outcome -ceq 'Started'){'InFlightUnknown'}else{$history[-1].Outcome}
-    }
-   }
-   $pairs+=,[ordered]@{ClientId=$pair.ClientId;ResourceId=$pair.ResourceId;MatrixKnown=[bool]$matches.Count;Excluded=$excluded;Cells=$cells}
-   $coveragePairs+=,[ordered]@{CellOutcomes=$outcomes}
-  }
-  $recipe=[ordered]@{SchemaVersion=1;Protocols=@($frozen.Protocols);MaxRedirects=$frozen.MaxRedirects;ExploreAllFlows=$frozen.ExploreAllFlows;Pairs=$pairs}
-  $coverage=[ordered]@{SchemaVersion=1;Pairs=$coveragePairs}
+  $candidate=Get-TfCandidateProjection $frozen $flows $CohortId
+  $recipe=$candidate.Recipe;$coverage=$candidate.Coverage;$attempts=$candidate.Attempts
   $stage=Join-Path $parent ('.'+[IO.Path]::GetFileName($OutputPath)+'.partial-'+[guid]::NewGuid().ToString('N'))
   $null=[IO.Directory]::CreateDirectory($stage,[IO.UnixFileMode]448)
   # A private filtered snapshot lets the existing flow exporter retain its strict contract.
   $snapshot=Join-Path $stage 'filtered-private.json'
-  $selected=@{Format='TokenForgeFlowEvidence';SchemaVersion=1;UpdatedAt=$flows.UpdatedAt;Plans=$plans;Attempts=$attempts}
+  $selected=@{Format='TokenForgeFlowEvidence';SchemaVersion=1;UpdatedAt=$flows.UpdatedAt;Plans=$candidate.Plans;Attempts=$attempts}
   & (Get-Module TokenForge) {param($p,$d) Save-TokenForgeDocument -Path $p -Document $d} $snapshot $selected
   Export-TokenForgeFlowEvidence -Path $snapshot -OutputPath (Join-Path $stage 'flows.json')
   Remove-Item -LiteralPath $snapshot

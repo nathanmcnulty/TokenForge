@@ -8,6 +8,7 @@ import runpy
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timezone
 
 FIXTURE = runpy.run_path(str(Path(__file__).with_name('AppIdBatchReview.test.py')))
 ROOT, A, B, C, NEW = (FIXTURE[key] for key in ('ROOT', 'A', 'B', 'C', 'NEW_APP'))
@@ -94,6 +95,30 @@ class CatalogReviewStaging(unittest.TestCase):
 
     def snapshot(self, revision):
         return {path: json.loads(self.git('show', f'{revision}:{path}')) for path in FILES}
+
+    def test_audience_bindings_survive_promotion_and_refresh_on_same_value(self):
+        from unittest.mock import patch
+
+        with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            apply_case = runpy.run_path(str(SCRIPTS / 'Stage-TokenForgePublicCatalogUpdate.py'))['apply_case']
+        verified, excluded, ledger = (doc['Applications'] for doc in self.snapshot(self.base).values())
+        when = datetime(2026, 11, 30, tzinfo=timezone.utc)
+        audience = dict(appId=A, outcome='Audience', source='DeclaredAudience', audience=AUDIENCE)
+        owner = dict(appId=A, outcome='MicrosoftOwner', source='SignInOwner', observedOn='2026-11-29')
+
+        def apply(state, bindings):
+            case = dict(activeEvidenceIds=list(bindings), reviewState=state)
+            return apply_case(A, case, bindings, verified, excluded, ledger, when)
+
+        self.assertEqual(apply('Unresolved', {'original-audience': audience}), ({1}, None))
+        self.assertEqual(apply('MicrosoftOwner', {'owner': owner}), ({0, 1, 2}, None))
+        self.assertEqual(ledger[A]['SignInAudience'], AUDIENCE)
+        self.assertEqual(ledger[A]['AudienceReviewedEvidenceIds'], ['original-audience'])
+        self.assertEqual(ledger[A]['ReviewedEvidenceIds'], ['owner'])
+        self.assertEqual(apply('Unresolved', {'replacement-audience': audience}), ({2}, None))
+        self.assertEqual(ledger[A]['AudienceReviewedEvidenceIds'], ['replacement-audience'])
+        self.assertEqual(apply('Unresolved', {'replacement-audience': audience}),
+                         (set(), 'Already matches eligible reviewed findings'))
 
     def test_end_to_end_and_repository_integrity(self):
         (self.repo / FILES[0]).write_text('dirty catalog working copy')

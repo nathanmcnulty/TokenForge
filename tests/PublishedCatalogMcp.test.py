@@ -322,7 +322,7 @@ def check_protocol(executable, snapshot, revision):
     evidence_path = snapshot / "applications.verified-evidence.json"
     evidence = json.loads(evidence_path.read_bytes())
     nested = "leaf"
-    for _ in range(58):
+    for _ in range(59):
         nested = [nested]
     evidence["Applications"][verified]["Extra"] = nested
     evidence["Applications"][large]["Extra"] = "x" * 220_000
@@ -330,6 +330,18 @@ def check_protocol(executable, snapshot, revision):
 
     def batch(request_id, arguments):
         return request("tools/call", request_id, params={"name": "get_applications", "arguments": arguments})
+
+    def payload(response, protocol, mode):
+        result = response["result"]
+        if mode:
+            assert result["content"] == []
+            return result["structuredContent"]
+        data = json.loads(result["content"][0]["text"])
+        if protocol == "2025-03-26":
+            assert "structuredContent" not in result
+        else:
+            assert result["structuredContent"] == data
+        return data
 
     expected = {}
     for include in (False, True):
@@ -340,8 +352,12 @@ def check_protocol(executable, snapshot, revision):
             for value in ids
         ]
 
-    for protocol, mode in (("2025-03-26", []), ("2025-11-25", []),
-                           ("2025-11-25", ["--structured-catalog-results"])):
+    modes = [("2025-03-26", [])] + [
+        (protocol, mode)
+        for protocol in ("2025-06-18", "2025-11-25")
+        for mode in ([], ["--structured-catalog-results"])
+    ]
+    for protocol, mode in modes:
         query = [
             request("initialize", 1, params={"protocolVersion": protocol}),
             initialized,
@@ -360,27 +376,52 @@ def check_protocol(executable, snapshot, revision):
         schema = tool["inputSchema"]["properties"]["appIds"]
         assert (schema["minItems"], schema["maxItems"]) == (1, 25)
         for response, include in zip(replies[2:4], (False, True), strict=True):
-            result = response["result"]
-            if mode:
-                assert result["content"] == []
-                data = result["structuredContent"]
-            else:
-                data = json.loads(result["content"][0]["text"])
-                if protocol == "2025-03-26":
-                    assert "structuredContent" not in result
-                else:
-                    assert result["structuredContent"] == data
+            data = payload(response, protocol, mode)
             assert data == {"SchemaVersion": 1, "CatalogRevision": revision, "Results": expected[include]}
         assert all(response["error"]["code"] == -32602 for response in replies[4:-2])
         assert "4 MiB" in replies[-4]["error"]["message"]
-        accepted = replies[-2]["result"]
-        limit = accepted["structuredContent"] if mode else json.loads(accepted["content"][0]["text"])
+        limit = payload(replies[-2], protocol, mode)
         assert limit["Results"] == [{"AppId": a1["OTHER"], "Application": None}] * 25
         assert replies[-1]["result"] == {}
     disabled = exchange("MCP batch lookups disabled", query[:4])
     assert all(tool["name"] != "get_applications" for tool in disabled[1]["result"]["tools"])
     assert disabled[-1]["error"]["code"] == -32602
     print("Opt-in MCP batch order, evidence parity, limits, and protocol modes passed")
+
+    single = cli(command, "get", {"appId": verified})
+    query = [
+        request("tools/call", 2, params={"name": "get_application", "arguments": {"appId": verified}}),
+        *(request("tools/call", index, params={
+            "name": "search_applications", "arguments": {"appId": verified, "projection": projection},
+        }) for index, projection in ((3, "full"), (4, "compact"))),
+        request("ping", 5),
+    ]
+    for protocol, mode in modes:
+        replies = exchange("MCP nested evidence parity", [
+            request("initialize", 1, params={"protocolVersion": protocol}), initialized, *query,
+        ], *mode)
+        assert payload(replies[1], protocol, mode) == single
+        full = {**single, "Offset": 0, "PageSize": 25, "NextOffset": None}
+        assert payload(replies[2], protocol, mode) == full
+        compact = payload(replies[3], protocol, mode)
+        assert compact["Applications"][0]["VerificationEvidence"]["Extra"] == nested
+        assert compact["Applications"][0]["MatchedNames"] == ["Alternate Name", "Synthetic App"]
+        assert "MatchingEvidence" not in compact["Applications"][0]
+        assert replies[4]["result"] == {}
+
+    # A source object can fit the input limit while its standalone result wrapper exceeds it.
+    evidence["Applications"][verified]["Extra"] = [[nested]]
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    for protocol, mode in modes:
+        replies = exchange("MCP response serialization recovery", [
+            request("initialize", 1, params={"protocolVersion": protocol}), initialized, *query,
+        ], *mode)
+        assert [(response["id"], response["error"]) for response in replies[1:4]] == [
+            (index, {"code": -32603, "message": "Catalog response could not be serialized."})
+            for index in (2, 3, 4)
+        ]
+        assert replies[4]["result"] == {}
+    print("MCP nested evidence parity and session continuity passed")
 
 
 def check_snapshot(executable, directory, fixture, *, published, trust_options=()):

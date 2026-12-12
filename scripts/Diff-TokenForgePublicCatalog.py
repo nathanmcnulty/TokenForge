@@ -129,6 +129,31 @@ def pinned_sources(baseline):
     return prior
 
 
+def read_projection(projected, name, url):
+    if (not isinstance(projected, dict)
+            or projected.keys() != {'inputRecordCount', 'quarantinedRecordCount', 'projectionComplete', 'applications'}
+            or type(projected['inputRecordCount']) is not int
+            or type(projected['quarantinedRecordCount']) is not int
+            or not 0 <= projected['quarantinedRecordCount'] <= projected['inputRecordCount']
+            or (name != 'microsoftApps' and projected['quarantinedRecordCount'] != 0)
+            or type(projected['projectionComplete']) is not bool
+            or not isinstance(projected['applications'], dict)
+            or (projected['inputRecordCount'] == projected['quarantinedRecordCount']
+                and projected['applications'])):
+        raise ValueError('Invalid projection accounting')
+    current = {}
+    for app_id, claims in projected['applications'].items():
+        if (not app_id_is_canonical(app_id) or not isinstance(claims, list) or not claims
+                or any(not isinstance(claim, dict) or claim.get('Location') != url for claim in claims)):
+            raise ValueError('Invalid projected AppId or claims')
+        current[app_id] = claims_for(claims, url)
+    return current
+
+
+def has_entra_docs_claim(claims):
+    return any(decode(claim).get('Evidence') == 'PublishedEntraDocs' for claim in claims)
+
+
 def compare(baseline, observations, load_ledger, project, review_evidence=None, conflict_evidence=None):
     prior = pinned_sources(baseline)
     if not isinstance(observations, dict) or set(observations) - set(prior):
@@ -162,16 +187,7 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
             continue
         try:
             projected = project(name, capture_hash)
-            if not isinstance(projected, dict):
-                raise ValueError('Invalid projection')
-            current = {}
-            for app_id, claims in projected.items():
-                if not app_id_is_canonical(app_id) or not isinstance(claims, list):
-                    raise ValueError('Invalid projected AppId or claims')
-                source_claims = claims_for(claims, old['url'])
-                if not source_claims or any(claim['Location'] != old['url'] for claim in claims):
-                    raise ValueError('Unexpected source claim')
-                current[app_id] = source_claims
+            current = read_projection(projected, name, old['url'])
         except subprocess.TimeoutExpired:
             item['status'] = 'Interrupted'
             continue
@@ -181,14 +197,23 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
         except (subprocess.SubprocessError, ValueError, KeyError, TypeError, OSError):
             item['status'] = 'InvalidCapture'
             continue
+        if not projected['projectionComplete'] or (projected['inputRecordCount'] and not current):
+            item.update(status='IncompleteProjection', verifiedCaptureSha256=capture_hash)
+            continue
         if capture_hash == old['sha256']:
             item.update(status='RevisionChangedSameContent', verifiedCaptureSha256=capture_hash)
             continue
         if ledger is None:
             ledger = load_ledger()
-        projections[name] = current
         previous = {key: claims_for(claims, old['url']) for key, claims in ledger.items()}
         previous = {key: claims for key, claims in previous.items() if claims}
+        # A quarantined EntraDocs row may be the prior record of an apparently absent AppId.
+        if projected['quarantinedRecordCount'] and any(
+                has_entra_docs_claim(claims) and not has_entra_docs_claim(current.get(key, ()))
+                for key, claims in previous.items()):
+            item.update(status='IncompleteProjection', verifiedCaptureSha256=capture_hash)
+            continue
+        projections[name] = current
         changes = []
         for app_id in sorted(set(current) | set(previous)):
             before, after = previous.get(app_id), current.get(app_id)

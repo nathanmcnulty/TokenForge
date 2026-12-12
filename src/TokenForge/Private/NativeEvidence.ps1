@@ -61,7 +61,7 @@ function Invoke-TokenForgeNativeJsonProcess {
 
 function Invoke-TokenForgePublishedCatalog {
     param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision,
-        [int]$PageSize, [int]$Offset)
+        [int]$PageSize, [int]$Offset, [string]$Projection)
 
     $file = Get-Item -LiteralPath $NativeExecutablePath -ErrorAction SilentlyContinue
     if ($file -isnot [IO.FileInfo]) {
@@ -72,7 +72,8 @@ function Invoke-TokenForgePublishedCatalog {
     foreach ($argument in $ArgumentList) { $start.ArgumentList.Add($argument) }
     try {
         $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog'
-        $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth 32 -DateKind String -NoEnumerate -ErrorAction Stop
+        # Match the native serializer's depth limit for a standalone catalog result.
+        $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth 64 -DateKind String -NoEnumerate -ErrorAction Stop
         if ($result -isnot [Collections.IDictionary] -or
             $result['SchemaVersion'] -isnot [long] -or $result['SchemaVersion'] -ne 1 -or
             $result['CatalogRevision'] -cne $CatalogRevision.ToLowerInvariant() -or $result['Applications'] -isnot [array] -or
@@ -94,8 +95,16 @@ function Invoke-TokenForgePublishedCatalog {
         } elseif ($count -ne $length) {
             throw 'Invalid catalog result.'
         }
+        $expected, $unexpected = if ($Projection -eq 'Compact') {
+            'MatchedNames', 'MatchingEvidence'
+        } else {
+            'MatchingEvidence', 'MatchedNames'
+        }
         foreach ($application in $result['Applications']) {
-            if ($application -isnot [Collections.IDictionary]) { throw 'Invalid catalog result.' }
+            if ($application -isnot [Collections.IDictionary] -or
+                $application[$expected] -isnot [array] -or $application.Contains($unexpected)) {
+                throw 'Invalid catalog result projection.'
+            }
         }
         $result
     } catch {

@@ -10,8 +10,10 @@ internal static class NativeCatalogMcpServer
     private const int MaxBatchIds = 25;
     private const int MaxBatchRowBytes = 4 * 1024 * 1024;
     private const string ProtocolVersion = "2025-11-25";
-    // An independently serialized row gets up to 64 levels. The batch object,
-    // results array and two MCP envelope objects add four more.
+    // Allow the same depth as a standalone catalog result inside the two MCP envelope objects.
+    // A batch adds two payload levels around each independently validated row.
+    private static readonly JsonSerializerOptions ResponseOptions = new() { MaxDepth = 64 + 2 };
+    private static readonly JsonSerializerOptions BatchPayloadOptions = new() { MaxDepth = 64 + 2 };
     private static readonly JsonSerializerOptions BatchResponseOptions = new() { MaxDepth = 64 + 4 };
 
     private static readonly JsonSerializerOptions ToolArguments = new()
@@ -116,6 +118,7 @@ internal static class NativeCatalogMcpServer
 
     private sealed record GetArguments(string AppId, bool IncludeNonVerified = false);
     private sealed record GetManyArguments(string[] AppIds, bool IncludeNonVerified = false);
+    private sealed record ToolResult(object Payload, bool Structured, bool IncludeText, bool Batch);
 
     public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults, bool batchLookups)
     {
@@ -136,8 +139,7 @@ internal static class NativeCatalogMcpServer
         {
             JsonElement? id = null;
             int errorCode = -32700;
-            bool batchResponse = false;
-            object response;
+            object result;
             try
             {
                 using var document = JsonDocument.Parse(line);
@@ -173,7 +175,6 @@ internal static class NativeCatalogMcpServer
                 if (!validParams)
                     throw new InvalidOperationException("Expected params to be an object with unique properties.");
 
-                object result;
                 switch (methodName)
                 {
                     case "initialize" when version == null:
@@ -198,30 +199,38 @@ internal static class NativeCatalogMcpServer
                         break;
                     case "tools/call" when ready:
                         result = Call(catalog, authorizedClient, parameters, version != "2025-03-26",
-                            structuredCatalogResults, batchLookups, out batchResponse);
+                            structuredCatalogResults, batchLookups);
                         break;
                     default:
                         errorCode = -32601;
                         throw new InvalidOperationException("Method unavailable.");
                 }
-                response = new { jsonrpc = "2.0", id, result };
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
             {
                 string message = error is JsonException
                     ? (errorCode == -32700 ? "Invalid JSON." : "Invalid tool argument types or properties.")
                     : error.Message;
-                response = new { jsonrpc = "2.0", id, error = new { code = errorCode, message } };
+                Write(SerializeError(id, errorCode, message));
+                continue;
             }
-            Write(response, batchResponse ? BatchResponseOptions : null);
+            string response;
+            try
+            {
+                response = SerializeResponse(id, result);
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
+            {
+                response = SerializeError(id, -32603, "Catalog response could not be serialized.");
+            }
+            Write(response);
         }
         return 0;
     }
 
-    private static object Call(PublishedCatalog catalog, Guid? authorizedClient, JsonElement parameters,
-        bool structured, bool structuredCatalogResults, bool batchLookups, out bool batchResponse)
+    private static ToolResult Call(PublishedCatalog catalog, Guid? authorizedClient, JsonElement parameters,
+        bool structured, bool structuredCatalogResults, bool batchLookups)
     {
-        batchResponse = false;
         var tool = RequiredString(parameters, "name");
         var arguments = parameters.TryGetProperty("arguments", out var provided)
             ? provided : JsonSerializer.SerializeToElement(new { });
@@ -241,14 +250,8 @@ internal static class NativeCatalogMcpServer
                 Plan(catalog, authorizedClient.Value, arguments.Deserialize<PlanArguments>(ToolArguments)!),
             _ => throw new InvalidOperationException("Unknown catalog tool.")
         };
-        batchResponse = tool == "get_applications";
-        if (structured && structuredCatalogResults &&
-            tool is ("search_applications" or "get_application" or "get_applications" or "get_scope_evidence"))
-            return new { content = Array.Empty<object>(), structuredContent = result };
-
-        var content = new[] { new { type = "text", text = JsonSerializer.Serialize(result,
-            batchResponse ? BatchResponseOptions : null) } };
-        return structured ? new { content, structuredContent = result } : new { content };
+        bool includeText = !structured || !structuredCatalogResults || tool == "plan_token_request";
+        return new ToolResult(result, structured, includeText, tool == "get_applications");
     }
 
     private static object Plan(PublishedCatalog catalog, Guid client, PlanArguments args)
@@ -367,9 +370,27 @@ internal static class NativeCatalogMcpServer
         return true;
     }
 
-    private static void Write(object message, JsonSerializerOptions? options)
+    private static string SerializeResponse(JsonElement? id, object result)
     {
-        Console.WriteLine(JsonSerializer.Serialize(message, options));
+        var options = ResponseOptions;
+        if (result is ToolResult tool)
+        {
+            if (tool.Batch)
+                options = BatchResponseOptions;
+            object[] content = tool.IncludeText
+                ? [new { type = "text", text = JsonSerializer.Serialize(tool.Payload, tool.Batch ? BatchPayloadOptions : null) }]
+                : [];
+            result = tool.Structured ? new { content, structuredContent = tool.Payload } : new { content };
+        }
+        return JsonSerializer.Serialize(new { jsonrpc = "2.0", id, result }, options);
+    }
+
+    private static string SerializeError(JsonElement? id, int code, string message) =>
+        JsonSerializer.Serialize(new { jsonrpc = "2.0", id, error = new { code, message } });
+
+    private static void Write(string message)
+    {
+        Console.WriteLine(message);
         Console.Out.Flush();
     }
 }

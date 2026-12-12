@@ -10,16 +10,36 @@ import re
 import sys
 from time import monotonic_ns
 
-from candidate_metadata import classify_principal, principal_url
+from candidate_metadata import AUDIENCES, PUBLISHERS, SOURCES, classify_principal, principal_url
 from collect import (GRAPH_EVENTS, MAX_IDS, REPOSITORY, IncompleteCategory,
                      collect_envelope, collection_end, decode, elapsed_ms, handoff_identity, intervals,
                      pinned_catalog_app_ids, run_scope, utc)
 from directory_provisioning import COVERAGE_SOURCE, scan_directory
-from handoff import MAX_CIPHERTEXT, open_envelope, seal
+from handoff import MAX_CIPHERTEXT, MAX_PAYLOAD, open_envelope, seal
 from report import CatalogMismatch, report
 from workload_http import HTTPFailure, graph_reader, request_json
 
 MAX_ENCODED = 4 * ((MAX_CIPHERTEXT + 2) // 3)
+CAPACITY_MESSAGE = 'Candidate handoff exceeds its capacity. No review issue update was generated.'
+
+
+class HandoffCapacityExceeded(ValueError):
+    pass
+
+
+def envelope_json(value):
+    return json.dumps(value, separators=(',', ':')).encode()
+
+
+def labeled_row_bytes(app, label):
+    # Each AppId appears once in the array and once as a map key before the colon.
+    return 2 * len(envelope_json(app)) + 1 + len(envelope_json(label))
+
+
+MAX_LABELED_ROW_BYTES = labeled_row_bytes(
+    '00000000-0000-4000-8000-000000000001',
+    [max(values, key=lambda value: len(envelope_json(value))) for values in (SOURCES, AUDIENCES, PUBLISHERS)],
+)
 
 
 @contextmanager
@@ -127,7 +147,7 @@ def write_handoff(env, envelope, provisioned_apps, get, *, directory, stages):
         metrics['lookupCount'] = 0
         enrich_candidates(env, envelope, provisioned_apps, get, metrics)
     with observe_stage(stages, 'seal', include_status=True):
-        raw = json.dumps(envelope, separators=(',', ':')).encode()
+        raw = envelope_json(envelope)
         ciphertext = seal(raw, env, env['TF_HANDOFF_RECIPIENT'], categories=GRAPH_EVENTS, labeled=True, directory=directory)
     with observe_stage(stages, 'write', include_status=True):
         with Path(env['GITHUB_OUTPUT']).open('a', encoding='ascii') as output:
@@ -137,8 +157,13 @@ def write_handoff(env, envelope, provisioned_apps, get, *, directory, stages):
 def enrich_candidates(env, envelope, provisioned_apps, get, metrics):
     sign_in_apps = set(envelope['appIds'])
     apps = sign_in_apps | provisioned_apps
-    if len(apps) > MAX_IDS:
-        raise ValueError('Combined candidate handoff exceeds its bound')
+    payload_bytes = len(envelope_json(envelope | {'appIds': [], 'labels': {}}))
+    # Additional rows each add a separator to the array and to the map.
+    guaranteed_fit = min(MAX_IDS, max(0, (MAX_PAYLOAD - payload_bytes + 2) // (MAX_LABELED_ROW_BYTES + 2)))
+    metrics.update(candidateCount=len(apps), guaranteedFitCount=guaranteed_fit,
+                   payloadLimitBytes=MAX_PAYLOAD, retainedPayloadBytes=payload_bytes)
+    if len(apps) > MAX_IDS or payload_bytes > MAX_PAYLOAD:
+        raise HandoffCapacityExceeded(CAPACITY_MESSAGE)
     labels = {}
     for app in sorted(apps):
         metrics['lookupCount'] += 1
@@ -153,6 +178,10 @@ def enrich_candidates(env, envelope, provisioned_apps, get, metrics):
             source = 'sign-in and provisioning'
         label = classify_principal(app, env['TF_AUDIT_TENANT_ID'], principal, source)
         if label is not None:
+            payload_bytes += labeled_row_bytes(app, label) + (2 if labels else 0)
+            metrics['retainedPayloadBytes'] = payload_bytes
+            if payload_bytes > MAX_PAYLOAD:
+                raise HandoffCapacityExceeded(CAPACITY_MESSAGE)
             labels[app] = label
     envelope.update(appIds=sorted(labels), labels=labels)
 
@@ -204,6 +233,8 @@ if __name__ == '__main__':
         if command == ['collect-directory']:
             try:
                 collect_job(os.environ, directory=True)
+            except HandoffCapacityExceeded:
+                raise
             except Exception:
                 # Transport and parser errors can contain private provider data.
                 raise SystemExit('Sign-in candidate review stopped.') from None
@@ -215,5 +246,7 @@ if __name__ == '__main__':
             raise ValueError('Unexpected candidate review command')
     except CatalogMismatch as error:
         sys.exit(str(error))
+    except HandoffCapacityExceeded:
+        sys.exit(CAPACITY_MESSAGE)
     except (KeyError, ValueError, TypeError, AttributeError, OSError):
         sys.exit('Sign-in candidate review stopped.')

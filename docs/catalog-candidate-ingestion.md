@@ -90,6 +90,8 @@ The deterministic receipt lists previously unknown IDs in `newApplications` and 
 
 With complete coverage, `fieldChanges` lists added and removed values per exact AppId, field and source, with the previous and current revision labels and capture SHA-256 digests. The report compares retained source claims with claims projected from the checked captures. It includes competing values from the other stamped sources in both snapshots, along with any values the changed source continues to claim for that field. An unchanged source uses its retained claims. List fields are compared as sets. Grants are compared per resource and scope, and a grant with an empty scope list is represented by its resource ID alone. Reordering scopes produces no field change.
 
+A validated capture with zero source records can establish absence in that capture. If source records produce an empty projection, projected AppIds fail to match the admitted inputs, or quarantined EntraDocs records could account for a missing retained claim, the source reports `IncompleteProjection`. In those cases the comparison withholds removal evidence and the review handoff.
+
 Exit code 2 means at least one source was unavailable, conflicting or unvalidated. The receipt reports those source statuses in `coverageGaps` and sets `fieldChanges` to JSON `null`. The existing source diagnostics and pending additions can still reflect partial observations. Complete coverage describes the supplied observations.
 
 ## Hand public changes to candidate review

@@ -21,7 +21,7 @@ class CatalogResultTests(unittest.TestCase):
             "SchemaVersion": 1,
             "CatalogRevision": REVISION,
             "Count": 1,
-            "Applications": [{"DisplayName": "Café 東京", "Scores": [0, -1.25]}],
+            "Applications": [{"DisplayName": "Café 東京", "Scores": [0, -1.25], "MatchingEvidence": []}],
         }
 
     def query(self, stdout, **options):
@@ -42,6 +42,20 @@ class CatalogResultTests(unittest.TestCase):
     def test_valid_result_preserves_unicode_and_numbers(self):
         stdout = json.dumps(self.envelope, ensure_ascii=False).encode("utf-8")
         self.assertEqual(self.query(stdout), self.envelope)
+
+    def test_requires_requested_projection(self):
+        compact = dict(self.envelope, Applications=[{"MatchedNames": ["Synthetic"]}])
+        self.assertEqual(self.query(json.dumps(compact).encode(), projection="compact"), compact)
+        for projection, row in (
+            ("compact", {"MatchingEvidence": []}),
+            ("full", {"MatchedNames": []}),
+            ("full", {"MatchingEvidence": [], "MatchedNames": []}),
+            ("compact", {}),
+            ("compact", {"MatchedNames": "Synthetic"}),
+        ):
+            with self.subTest(projection=projection, row=row):
+                with self.assertRaisesRegex(CatalogResultError, "Invalid catalog result projection"):
+                    self.query(json.dumps(dict(self.envelope, Applications=[row])).encode(), projection=projection)
 
     def test_rejects_duplicate_properties_and_nonstandard_numbers(self):
         envelope = json.dumps(self.envelope)

@@ -30,6 +30,7 @@ MAX_INTAKE = 64 * 1024 * 1024
 HASH_CHUNK_BYTES = 1024 * 1024
 CASE_STATES = {'open', 'acknowledged', 'needsFollowup', 'cleared', 'outsideCurrentCohort'}
 CASE_REASONS = ('conflict', 'staleObservation', 'unknown', 'observationDateUnknown')
+MAX_CASE_LOOKUPS = 25
 
 
 class ReviewInputError(ValueError):
@@ -597,7 +598,12 @@ def review(args, stage):
 def browse(args, receipt, cases):
     result = {'catalogCommit': receipt['catalogCommit'], 'bundleSha256': args.bundle_sha256}
     if args.case_id:
-        result['case'] = next((row for row in cases if row['caseId'] == args.case_id), None)
+        if len(args.case_id) == 1:
+            case_id = args.case_id[0]
+            result['case'] = next((row for row in cases if row['caseId'] == case_id), None)
+        else:
+            by_id = {row['caseId']: row for row in cases}
+            result['cases'] = [by_id.get(case_id) for case_id in args.case_id]
         return result
     filtered = [row for row in cases if
                 (row['state'] == args.state if args.state else row['state'] not in ('cleared', 'outsideCurrentCohort'))
@@ -649,7 +655,7 @@ def main():
     chain.add_argument('--chain-manifest-sha256', metavar='SHA256', help='Independent pin for the manifest bytes')
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
                                ('replay', 'Reproduce the audit from a pinned bundle and local catalog'),
-                               ('cases', 'Browse paged cases or read one exact case with its evidence'),
+                               ('cases', 'Browse paged cases or read exact cases with their evidence'),
                                ('review', 'Apply pinned decisions into a new immutable bundle')):
         target = commands.add_parser(command, help=help_text)
         target.add_argument('--bundle', type=Path, required=True)
@@ -661,15 +667,16 @@ def main():
             target.add_argument('--decisions-sha256', required=True)
             target.add_argument('--output', type=Path, required=True)
         elif command == 'cases':
-            target.add_argument('--case-id')
+            target.add_argument('--case-id', action='append',
+                                help=f'Look up an exact case ID, repeatable up to {MAX_CASE_LOOKUPS} times')
             target.add_argument('--state', choices=sorted(CASE_STATES))
             target.add_argument('--reason', choices=CASE_REASONS)
             target.add_argument('--actionable', action='store_true', help='List audience cases with an eligible dated readback')
             target.add_argument('--previous-candidate', type=Path, help='Exclude decisions already evidenced in this candidate')
             target.add_argument('--previous-candidate-sha256')
             target.add_argument('--field', choices=audit_tool.FIELDS)
-            target.add_argument('--offset', type=int, default=0)
-            target.add_argument('--limit', type=int, default=25)
+            target.add_argument('--offset', type=int)
+            target.add_argument('--limit', type=int)
     args = parser.parse_args()
     if args.command == 'replay-chain' and ((args.chain_manifest is None) != (args.chain_manifest_sha256 is None)):
         chain.error('Supply --chain-manifest with --chain-manifest-sha256')
@@ -677,14 +684,22 @@ def main():
         for name in ('baseline', 'previous'):
             if bool(getattr(args, name)) != bool(getattr(args, name + '_sha256')):
                 parser.error(f'Supply --{name} with --{name}-sha256')
-    if args.command == 'cases' and (not 1 <= args.limit <= 100 or args.offset < 0):
-        parser.error('Use a limit from 1 to 100 and a non-negative offset')
-    if args.command == 'cases' and (bool(args.previous_candidate) != bool(args.previous_candidate_sha256)
-                                     or (args.previous_candidate and not args.actionable)):
-        parser.error('Use --actionable with both previous candidate options')
-    if args.command == 'cases' and args.case_id and (args.state or args.reason or args.field or args.actionable
-                                                   or args.offset or args.limit != 25):
-        parser.error('Use --case-id alone for exact case details')
+    if args.command == 'cases':
+        if args.case_id:
+            if len(args.case_id) > MAX_CASE_LOOKUPS or '' in args.case_id:
+                parser.error(f'Supply 1 to {MAX_CASE_LOOKUPS} non-empty --case-id values')
+            if len(args.case_id) > 1 and (args.offset is not None or args.limit is not None):
+                parser.error('Batch --case-id lookups do not accept pagination')
+        args.offset = 0 if args.offset is None else args.offset
+        args.limit = 25 if args.limit is None else args.limit
+        if not 1 <= args.limit <= 100 or args.offset < 0:
+            parser.error('Use a limit from 1 to 100 and a non-negative offset')
+        if (bool(args.previous_candidate) != bool(args.previous_candidate_sha256)
+                or (args.previous_candidate and not args.actionable)):
+            parser.error('Use --actionable with both previous candidate options')
+        if args.case_id and (args.state or args.reason or args.field or args.actionable
+                             or args.offset or args.limit != 25):
+            parser.error('Use --case-id alone for exact case details')
     try:
         if args.command == 'replay-chain':
             rounds = args.round if args.round else read_chain_manifest(args.chain_manifest, args.chain_manifest_sha256)

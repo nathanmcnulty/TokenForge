@@ -101,6 +101,24 @@ The latest observations must agree as of the round date. Open the exact case
 to review its full evidence and use the returned `eligibleClaimSha256`
 to bind your selection.
 
+For several exact lookups in the same round, repeat `--case-id` to verify
+the independently pinned bundle once.
+
+```sh
+python3 -B scripts/Run-TokenForgeCatalogReview.py cases \
+  --bundle "$private_root/round-001" --bundle-sha256 "$round_sha256" \
+  --case-id "$first_case_id" --case-id "$second_case_id"
+```
+
+One non-empty ID returns the existing `case` field. A lone empty
+`--case-id` retains the paged browse behavior. With 2 to 25 non-empty
+IDs, the JSON response has a `cases` array of full case records in request order.
+Repeated IDs produce repeated entries, and missing IDs produce `null`
+in their corresponding positions. The command returns the catalog commit
+and bundle pin in either form. For a batch, supply only the bundle, pin
+and exact IDs as lookup options. The command reads the sealed round and
+prints the result after verification.
+
 To inspect the same results through CLI or MCP, first verify the bundle, then
 use its `snapshot/`, `trusted-v3.json` and `audit.json` with the trusted local
 [exact-pair lookup](discovery-coverage.md#audit-the-verified-clients-with-scope-observations).

@@ -276,6 +276,49 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 self.replay_chain_cli('--chain-manifest', manifest, '--chain-manifest-sha256', digest(manifest),
                                       status=1, error=error)
 
+    def test_exact_case_batch_browsing(self):
+        bundle, summary = self.prepare('browse', self.plan(
+            self.readback('2025-12-01', 'AzureADMyOrg'),
+            self.readback('2026-12-10', 'AzureADMultipleOrgs'),
+        ))
+        pin = summary['bundleSha256']
+        cases_path = bundle / 'cases.json'
+        rows = json.loads(cases_path.read_bytes())
+        first, second = rows[:2]
+        miss = f'{APP}/not-a-field'
+        read = (sys.executable, '-B', SCRIPT, 'cases', '--bundle', bundle, '--bundle-sha256', pin)
+        metadata = {'catalogCommit': self.pin, 'bundleSha256': pin}
+
+        def lookup(*args, status=0):
+            result = subprocess.run([*read, *args], cwd=self.repo, capture_output=True, timeout=25)
+            self.assertEqual(result.returncode, status, result.stderr.decode())
+            if status:
+                self.assertEqual(result.stdout, b'')
+            return result.stdout
+
+        for case_id, row in ((first['caseId'], first), (miss, None)):
+            expected = (json.dumps({**metadata, 'case': row}, sort_keys=True, indent=2) + '\n').encode()
+            self.assertEqual(lookup('--case-id', case_id), expected)
+            self.assertEqual(lookup('--case-id', case_id, '--offset', '0', '--limit', '25'), expected)
+        self.assertEqual(lookup('--case-id', '', '--limit', '1'), lookup('--limit', '1'))
+
+        batch = ('--case-id', second['caseId'], '--case-id', miss, '--case-id', first['caseId'],
+                 '--case-id', second['caseId'])
+        self.assertEqual(json.loads(lookup(*batch)), {**metadata, 'cases': [second, None, first, second]})
+        self.assertEqual(json.loads(lookup(*('--case-id', miss) * 25)), {**metadata, 'cases': [None] * 25})
+        for conflict in (('--state', 'open'), ('--reason', 'conflict'), ('--field', 'SignInAudience'),
+                         ('--actionable',), ('--offset', '0'), ('--limit', '25'),
+                         ('--previous-candidate', ''), ('--previous-candidate-sha256', ''),
+                         ('--actionable', '--previous-candidate', 'unused',
+                          '--previous-candidate-sha256', pin), ('--output', 'unused'),
+                         ('--case-id', ''), ('--case-id',)):
+            with self.subTest(conflict=conflict):
+                lookup(*batch, *conflict, status=2)
+        lookup(*('--case-id', miss) * 26, status=2)
+
+        cases_path.write_bytes(cases_path.read_bytes() + b'\n')
+        lookup(*batch, status=1)
+
     def test_prepare_and_review_preserve_history_and_reopen_on_new_evidence(self):
         old = self.readback('2025-12-01', 'AzureADMyOrg')
         current = self.readback('2026-12-10', 'AzureADMultipleOrgs')

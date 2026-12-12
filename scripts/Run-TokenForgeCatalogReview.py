@@ -586,6 +586,50 @@ def replay_chain(catalog_repo, rounds, *, case_progress=False):
             'seedAuditSha256': seed_audit_pin, 'rounds': results}
 
 
+def export_directory(path):
+    absolute = path.absolute()
+    for directory in (*reversed(absolute.parents), absolute):
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise ReviewInputError('Chain export paths must use real directories without symlinks')
+    return absolute.resolve(strict=True)
+
+
+def export_chain(catalog_repo, rounds, output):
+    rounds = [(export_directory(Path(root)), pin) for root, pin in rounds]
+    output = export_directory(output.parent) / output.name
+    if any(output.is_relative_to(root) for root, _ in rounds):
+        raise ReviewInputError('Chain export cannot be inside a source round')
+    entries = [{'path': f'round-{index:04d}', 'sha256': pin}
+               for index, (_, pin) in enumerate(rounds, start=1)]
+    manifest = canonical({'format': 'TokenForgeCatalogReviewChainManifest', 'schemaVersion': 1,
+                          'rounds': entries})
+    if len(manifest) > MAX_RECEIPT:
+        raise ReviewInputError('Chain export manifest exceeds its size limit')
+
+    def pack(stage):
+        replay = replay_chain(catalog_repo, rounds)
+        for (root, pin), entry in zip(rounds, entries):
+            export_directory(root)
+            target = stage / entry['path']
+            target.mkdir(mode=0o700)
+            copy_evidence(root / 'BUNDLE.json', target / 'BUNDLE.json', MAX_RECEIPT, pin)
+            # The replay admitted this exact receipt and every inventory name.
+            receipt = decode(file_bytes(target / 'BUNDLE.json', MAX_RECEIPT, pin))
+            remaining = MAX_BUNDLE
+            for name, expected in sorted(receipt['files'].items()):
+                source, destination = root / name, target / name
+                if source.parent != root:
+                    export_directory(source.parent)
+                    destination.parent.mkdir(mode=0o700, exist_ok=True)
+                remaining -= copy_evidence(source, destination, min(MAX_FILE, remaining), expected)
+        private_write(stage / 'chain.json', manifest)
+        return {'format': 'TokenForgeCatalogReviewChainExport', 'schemaVersion': 1,
+                'manifest': 'chain.json', 'manifestSha256': digest(manifest), 'rounds': entries,
+                'catalogCommits': sorted({row['catalogCommit'] for row in replay['rounds']})}
+
+    return output_transaction(output, pack)
+
+
 def state_counts(rows):
     return {state: sum(row['state'] == state for row in rows) for state in sorted(CASE_STATES)}
 
@@ -754,6 +798,16 @@ def browse(args, receipt, cases):
     return result
 
 
+def add_chain_inputs(parser):
+    parser.add_argument('--catalog-repo', type=Path, default=Path('.'))
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--round', action='append', nargs=2, metavar=('PATH', 'SHA256'),
+                        help='Supply each pinned round in order, including review-only rounds')
+    inputs.add_argument('--chain-manifest', type=Path, metavar='PATH',
+                        help='Read the ordered round paths and pins from a local manifest')
+    parser.add_argument('--chain-manifest-sha256', metavar='SHA256', help='Independent pin for the manifest bytes')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -768,15 +822,12 @@ def main():
     for name in ('baseline', 'previous'):
         start.add_argument(f'--{name}-sha256')
     chain = commands.add_parser('replay-chain', help='Replay audits and review decisions across a complete pinned history')
-    chain.add_argument('--catalog-repo', type=Path, default=Path('.'))
-    chain_input = chain.add_mutually_exclusive_group(required=True)
-    chain_input.add_argument('--round', action='append', nargs=2, metavar=('PATH', 'SHA256'),
-                             help='Supply each pinned round in order, including review-only rounds')
-    chain_input.add_argument('--chain-manifest', type=Path, metavar='PATH',
-                             help='Read the ordered round paths and pins from a local manifest')
-    chain.add_argument('--chain-manifest-sha256', metavar='SHA256', help='Independent pin for the manifest bytes')
+    add_chain_inputs(chain)
     chain.add_argument('--case-progress', action='store_true',
                        help='Report case movement and ranked unresolved evidence after full replay')
+    export = commands.add_parser('export-chain', help='Pack a fully replayed chain into a new private directory')
+    add_chain_inputs(export)
+    export.add_argument('--output', type=Path, required=True)
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
                                ('replay', 'Reproduce the audit from a pinned bundle and local catalog'),
                                ('cases', 'Browse paged cases or read exact cases with their evidence'),
@@ -808,8 +859,10 @@ def main():
             target.add_argument('--offset', type=int)
             target.add_argument('--limit', type=int)
     args = parser.parse_args()
-    if args.command == 'replay-chain' and ((args.chain_manifest is None) != (args.chain_manifest_sha256 is None)):
-        chain.error('Supply --chain-manifest with --chain-manifest-sha256')
+    if args.command in ('replay-chain', 'export-chain'):
+        if (args.chain_manifest is None) != (args.chain_manifest_sha256 is None):
+            (chain if args.command == 'replay-chain' else export).error(
+                'Supply --chain-manifest with --chain-manifest-sha256')
     if args.command == 'draft-decisions' and len(args.decision) > MAX_DRAFT_DECISIONS:
         parser.error(f'Supply 1 to {MAX_DRAFT_DECISIONS} --decision values')
     if args.command == 'prepare':
@@ -837,9 +890,14 @@ def main():
                              or args.offset or args.limit != 25):
             parser.error('Use --case-id alone for exact case details')
     try:
-        if args.command == 'replay-chain':
+        if args.command in ('replay-chain', 'export-chain'):
+            if args.command == 'export-chain' and args.chain_manifest is not None:
+                export_directory(args.chain_manifest.parent)
             rounds = args.round if args.round else read_chain_manifest(args.chain_manifest, args.chain_manifest_sha256)
-            summary = replay_chain(args.catalog_repo, rounds, case_progress=args.case_progress)
+            if args.command == 'export-chain':
+                summary = export_chain(args.catalog_repo, rounds, args.output)
+            else:
+                summary = replay_chain(args.catalog_repo, rounds, case_progress=args.case_progress)
         elif args.command == 'replay':
             summary = replay_bundle(args)
         elif args.command == 'draft-decisions':

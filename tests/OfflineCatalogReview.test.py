@@ -389,6 +389,83 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertIn(b'Review cases and history do not reproduce', result.stderr)
         self.assertFalse(result.stdout)
 
+    def test_case_progress_from_verified_prepared_and_decision_rounds(self):
+        old = self.readback('2025-12-01', 'AzureADMyOrg')
+        current = self.readback('2026-12-10', 'AzureADMultipleOrgs')
+        first = self.prepare('first', self.plan(old, current))
+        audience = self.case(first[0], 'SignInAudience')
+        decision = self.decision(first[1]['bundleSha256'], audience)
+        reviewed = self.review(first, 'reviewed', decision)
+        decision = self.decision(reviewed[1]['bundleSha256'], audience)
+        document = json.loads(decision.read_bytes())
+        document['decidedOn'] = '2026-12-13'
+        self.write(decision.name, document)
+        reaffirmed = self.review(reviewed, 'reaffirmed', decision)
+        carried = self.prepare('carried', self.plan(as_of='2026-12-14'), reaffirmed)
+        fresh = self.readback('2026-12-14', 'AzureADandPersonalMicrosoftAccount', [])
+        refreshed = self.prepare('refreshed', self.plan(fresh, as_of='2026-12-15'), carried)
+        stale = self.prepare('stale', self.plan(as_of='2027-12-15'), refreshed)
+
+        scope_paths = list((self.repo / 'scopes').glob('*.json'))
+        original = {path: path.read_bytes() for path in scope_paths}
+        for path in scope_paths:
+            export = json.loads(original[path])
+            export['Observations'] = [row for row in export['Observations'] if row['ClientId'] != APP]
+            self.write(path, export)
+        self.commit()
+        outside = self.prepare('outside', self.plan(as_of='2027-12-16'), stale)
+        for path, raw in original.items():
+            path.write_bytes(raw)
+        self.commit()
+        returned = self.prepare('returned', self.plan(as_of='2027-12-17'), outside)
+
+        chain = (first, reviewed, reaffirmed, carried, refreshed, stale, outside, returned)
+        rounds = [(path, receipt['bundleSha256']) for path, receipt in chain]
+        flags = [value for path, pin in rounds for value in ('--round', path, pin)]
+        manifest = self.write_chain_manifest('chain.json', *((path.name, pin) for path, pin in rounds))
+        manifest_flags = ('--chain-manifest', manifest, '--chain-manifest-sha256', digest(manifest))
+        before = {path: digest(path) for root, _ in rounds for path in root.rglob('*') if path.is_file()}
+        report = self.replay_chain_cli('--case-progress', *flags)
+        self.assertEqual(report, self.replay_chain_cli('--case-progress', *manifest_flags))
+        legacy = self.replay_chain_cli(*flags)
+        self.assertEqual(legacy, self.replay_chain_cli(*manifest_flags))
+        self.assertEqual(before, {path: digest(path) for path in before})
+
+        progress = json.loads(report)
+        self.assertEqual(progress['format'], 'TokenForgeCatalogReviewChainCaseProgress')
+        prepared, review, repeat, carry, refresh, aged, exit_round, reentry = progress['rounds']
+        self.assertEqual([row['kind'] for row in progress['rounds']],
+                         ['prepared', 'decision', 'decision', 'prepared', 'prepared', 'prepared',
+                          'prepared', 'prepared'])
+        self.assertEqual(prepared['evidenceTransitions']['new'], prepared['caseCounts']['open'])
+        self.assertEqual((review['asOf'], review['decidedOn']), ('2026-12-12', '2026-12-12'))
+        self.assertEqual((repeat['asOf'], repeat['decidedOn']), ('2026-12-12', '2026-12-13'))
+        self.assertEqual(review['reviewerStateTransitions'], {'open': {'acknowledged': 1}})
+        self.assertEqual((repeat['reviewerStateTransitions'], repeat['reaffirmed']), ({}, 1))
+        self.assertEqual(review['decisionSha256'], digest(reviewed[0] / 'review-decisions.json'))
+        self.assertEqual(carry['evidenceTransitions']['unchanged'], prepared['caseCounts']['open'])
+        self.assertEqual(refresh['evidenceTransitions']['changed'], 1)
+        self.assertEqual(refresh['evidenceTransitions']['reopened'], 1)
+        self.assertEqual(refresh['evidenceTransitions']['resolved'], 1)
+        self.assertEqual(aged['evidenceTransitions']['reentered'], 1)
+        self.assertEqual(exit_round['evidenceTransitions']['leftCohort'], aged['caseCounts']['open'])
+        self.assertEqual(exit_round['evidenceTransitions']['resolved'], 0)
+        self.assertEqual(reentry['evidenceTransitions']['reentered'], reentry['caseCounts']['open'])
+        self.assertTrue(all(row['observedSince'] == '2027-12-17' and row['preparedRounds'] == 1
+                            for row in progress['unresolved']['cases']))
+        self.assertEqual([row['caseId'] for row in progress['unresolved']['cases']],
+                         sorted(row['caseId'] for row in progress['unresolved']['cases']))
+        after_decisions = json.loads(self.replay_chain_cli('--case-progress', *flags[:3 * 3]))['unresolved']['cases']
+        self.assertTrue(all(row['observedDays'] == 0 and row['preparedRounds'] == 1 for row in after_decisions))
+        through_refresh = json.loads(self.replay_chain_cli('--case-progress', *flags[:5 * 3]))['unresolved']['cases']
+        reopened = next(row for row in through_refresh if row['caseId'] == audience['caseId'])
+        self.assertEqual((reopened['observedDays'], reopened['preparedRounds'], reopened['state']), (0, 1, 'open'))
+        self.assertEqual((through_refresh[0]['observedDays'], through_refresh[0]['preparedRounds']), (3, 3))
+
+        path = returned[0] / 'cases.json'
+        path.write_bytes(path.read_bytes() + b'\n')
+        self.replay_chain_cli('--case-progress', *flags, status=1, error=b'files differ')
+
     def test_replay_rebuilds_from_configuration_inputs_and_checks_the_plan(self):
         plan_path = self.plan(self.readback('2026-12-10', 'AzureADMyOrg'))
         plan = json.loads(plan_path.read_bytes())

@@ -244,7 +244,21 @@ def inventory(root):
     return result
 
 
-def verify_bundle(root, expected):
+class AuditVerifier:
+    """Reuse the previous round's decoded audit after checking the new file's bytes."""
+
+    def __init__(self):
+        self.previous = None
+
+    def read(self, path, pin):
+        raw = file_bytes(path, MAX_FILE, pin)
+        if self.previous is not None and self.previous[0] == pin:
+            return self.previous[1:]
+        audit = decode(raw)
+        return audit, compare_tool.audit_index(audit)
+
+
+def verify_bundle(root, expected, *, audit_verifier=None):
     if root.is_symlink() or not root.is_dir():
         raise ReviewInputError('Expected a local review bundle directory')
     raw = file_bytes(root / 'BUNDLE.json', MAX_RECEIPT, expected)
@@ -264,7 +278,8 @@ def verify_bundle(root, expected):
     def read(key):
         return decode(file_bytes(root / key, MAX_FILE, files[key]))
 
-    current = read('audit.json')
+    verifier = audit_verifier if audit_verifier is not None else AuditVerifier()
+    current, current_index = verifier.read(root / 'audit.json', files['audit.json'])
     manifest = read('trusted-v3.json')
     if (len(current['catalog']['sources']) != len(names)
             or receipt['catalogCommit'] != current['catalog']['commit'] or manifest != {
@@ -286,8 +301,10 @@ def verify_bundle(root, expected):
         if files.get(f'inputs/{capture["file"]}') != capture['sha256']:
             raise ReviewInputError('A retained grant capture differs from the review plan')
     comparison = read('comparison.json')
-    expected_comparison = compare_tool.summarize(read('baseline.json'), current, files['baseline.json'],
-                                                 files['audit.json'], plain_date(plan['asOf']), plan['staleAfterDays'])
+    baseline, baseline_index = verifier.read(root / 'baseline.json', files['baseline.json'])
+    expected_comparison = compare_tool.summarize_indexed(
+        baseline, current, baseline_index, current_index, files['baseline.json'], files['audit.json'],
+        plain_date(plan['asOf']), plan['staleAfterDays'])
     if plan['catalogCommit'] != receipt['catalogCommit'] or expected_comparison != comparison:
         raise ReviewInputError('The review plan and evidence comparison disagree')
     expected_cases = case_manifest(comparison, current, [])
@@ -296,6 +313,7 @@ def verify_bundle(root, expected):
         raise ReviewInputError('The active cases disagree with the current review queue')
     if receipt['decisionSha256'] != files.get('review-decisions.json'):
         raise ReviewInputError('The review decision pin does not match the saved decision file')
+    verifier.previous = (files['audit.json'], current, current_index)
     return receipt, current, cases
 
 

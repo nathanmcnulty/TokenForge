@@ -51,8 +51,8 @@ def published_grants(attributes):
             yield grant, claim['Location'], claim['Evidence']
 
 
-def pinned_round(repo, path, pin, catalog_pins=None):
-    receipt, audit, cases = rounds.verify_bundle(path, pin)
+def pinned_round(repo, path, pin, catalog_pins=None, audit_verifier=None):
+    receipt, audit, cases = rounds.verify_bundle(path, pin, audit_verifier=audit_verifier)
     files = receipt['files']
     catalog = OfflineCatalog(repo, receipt['catalogCommit'])
     pins = None if catalog_pins is None else catalog_pins.get(catalog.commit)
@@ -81,8 +81,9 @@ def require_adjacent(old, new, baseline_pin):
         raise rounds.ReviewInputError('The current round must directly follow the pinned baseline round')
 
 
-def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=None, previous=None, selection=None):
-    catalog, receipt, audit, cases, plan = pinned_round(repo, path, pin, catalog_pins)
+def round_coverage(repo, path, pin, *, attribute_sources=False, catalog_pins=None, previous=None, selection=None,
+                   audit_verifier=None):
+    catalog, receipt, audit, cases, plan = pinned_round(repo, path, pin, catalog_pins, audit_verifier)
     files = receipt['files']
     comparison = decode(rounds.file_bytes(path / 'comparison.json', rounds.MAX_FILE, files['comparison.json']))
     coverage_inputs = rounds.digest(canonical((
@@ -300,11 +301,12 @@ def scope_gaps(old, new, baseline_pin, current_pin, limit, source):
 
 def report(args):
     catalog_pins = {}
+    audit_verifier = rounds.AuditVerifier()
     selection = (args.app_id, args.resource_id) if args.app_id else None
     old = round_coverage(args.catalog_repo, args.baseline, args.baseline_sha256, attribute_sources=args.sources,
-                         catalog_pins=catalog_pins, selection=selection)
+                         catalog_pins=catalog_pins, selection=selection, audit_verifier=audit_verifier)
     new = round_coverage(args.catalog_repo, args.review_bundle, args.review_bundle_sha256, attribute_sources=args.sources,
-                         catalog_pins=catalog_pins, previous=old, selection=selection)
+                         catalog_pins=catalog_pins, previous=old, selection=selection, audit_verifier=audit_verifier)
     require_adjacent(old.receipt, new.receipt, args.baseline_sha256)
     if args.scope_gaps:
         return scope_gaps(old, new, args.baseline_sha256, args.review_bundle_sha256,
@@ -364,6 +366,7 @@ def pair_timeline(args):
     events = {}
     windows = {}
     catalog_pins = {}
+    audit_verifier = rounds.AuditVerifier()
     declarations = {}
     pair_grants = {}
 
@@ -382,7 +385,7 @@ def pair_timeline(args):
         raise rounds.ReviewInputError('Each timeline round must have a distinct bundle pin')
     previous, previous_pin = None, None
     for name, path, pin in inputs:
-        catalog, receipt, audit, _, plan = pinned_round(args.catalog_repo, path, pin, catalog_pins)
+        catalog, receipt, audit, _, plan = pinned_round(args.catalog_repo, path, pin, catalog_pins, audit_verifier)
         if previous is not None:
             # A review-only bundle can sit between two prepared rounds. It must
             # retain the exact plan and audit, and explicitly link the prior bundle.

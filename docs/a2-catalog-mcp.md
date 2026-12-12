@@ -139,6 +139,19 @@ Each row contains the requested `AppId` and the same evidence object as
 `includeNonVerified: true` to include both partitions. If the encoded result
 rows exceed 4 MiB, send fewer IDs or use individual lookups.
 
+With a trusted public scope export or private scope audit loaded, the same
+flag also exposes `get_scope_evidence_batch`. Pass 1–25 exact pairs.
+
+```json
+{"pairs":[{"appId":"abcdef00-0000-0000-0000-000000000001","resourceId":"00000003-0000-0000-c000-000000000000"}]}
+```
+
+Each `Results` row is the same payload as an individual
+`get_scope_evidence` call, including its `AppId` and `ResourceId`. Order, repeated
+pairs, empty evidence, and the `includeNonVerified` and evidence summary
+options follow the single-pair lookup. Use fewer pairs if the serialized
+rows exceed 4 MiB.
+
 The optional [M3 CLI handoff](m3-cli-handoff.md) uses a client AppId configured
 at server startup.
 
@@ -146,7 +159,7 @@ at server startup.
 
 If your MCP client reads `structuredContent`, append
 `--structured-catalog-results` to the server's argument array. Successful
-`search_applications`, `get_application`, `get_applications`, and `get_scope_evidence` calls
+`search_applications`, `get_application`, `get_applications`, `get_scope_evidence`, and `get_scope_evidence_batch` calls
 return the same structured data with an empty `content` array. This applies
 to protocol versions 2025-06-18 and 2025-11-25. Clients using 2025-03-26
 still receive the JSON text. Start MCP without the flag for clients that

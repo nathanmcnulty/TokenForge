@@ -60,6 +60,15 @@ def smoke(executable):
     assert [row["AppId"] for row in rows] == expected and all("MatchedNames" in row for row in rows)
     assert all("MatchingEvidence" not in row for row in rows)
 
+    ids = [data["details"][0]["arguments"]["appId"].upper(), data["details"][-1]["arguments"]["appId"],
+           "00000000-0000-4000-8000-000000000001", data["details"][0]["arguments"]["appId"]]
+    for include in (False, True):
+        batch = catalog.get_applications(ids, include_non_verified=include)
+        assert batch["Results"] == [
+            {"AppId": app.lower(), "Result": catalog.get_application(app, include_non_verified=include)}
+            for app in ids
+        ]
+
     missing = PublishedCatalog("Missing snapshot", data["revision"], executable=executable)
     error = expect_error(subprocess.CalledProcessError, missing.search, "non-zero exit status")
     assert error.returncode > 0

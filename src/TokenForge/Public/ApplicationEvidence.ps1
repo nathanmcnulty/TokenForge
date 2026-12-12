@@ -5,14 +5,14 @@ function Find-TokenForgeApplicationEvidence {
 
     .DESCRIPTION
     Query a local published snapshot offline in PowerShell 7.6 or later.
-    Both search and exact lookup require SnapshotPath, CatalogRevision, and
+    Search, exact lookup and batch lookup require SnapshotPath, CatalogRevision, and
     NativeExecutablePath. Use Lookup with AppId to retrieve a single application
-    by exact ID. Omit Lookup to search and combine filters.
+    by exact ID. Use AppIds for a batch or search with the available filters.
 
-    Both snapshot modes search the Verified partition by default. The partition
-    describes published application observations. Each query returns one result
-    with SchemaVersion, CatalogRevision, Count, and Applications. A missing or
-    excluded application yields Count 0 and an empty Applications array.
+    Snapshot queries search the Verified partition by default. Search and exact
+    lookup return Count and Applications. Batch lookup returns Results, whose
+    entries each contain AppId and the corresponding exact lookup Result.
+    A missing or excluded application yields Count 0 and an empty Applications array.
     Snapshot query failures are terminating errors.
 
     Date values in snapshot results are strings as published.
@@ -27,7 +27,7 @@ function Find-TokenForgeApplicationEvidence {
 
     .PARAMETER SnapshotPath
     Local directory containing applications.json, applications.non-verified.json,
-    and applications.verified-evidence.json. Both snapshot modes require all
+    and applications.verified-evidence.json. All snapshot modes require all
     three files, including when searching only the Verified partition.
 
     .PARAMETER CatalogRevision
@@ -36,7 +36,7 @@ function Find-TokenForgeApplicationEvidence {
 
     .PARAMETER NativeExecutablePath
     Path to a separately obtained, trusted native TokenForge executable with
-    published catalog support. Required for both snapshot modes.
+    published catalog support. Batch lookup requires catalog get-many support.
 
     .PARAMETER TrustedManifestPath
     Optional path to a schema version 1 JSON manifest obtained from an
@@ -55,6 +55,11 @@ function Find-TokenForgeApplicationEvidence {
     .PARAMETER AppId
     Exact application ID as a GUID. Required for Lookup and optional as a
     filter in search and ledger modes.
+
+    .PARAMETER AppIds
+    Run 1 to 25 exact lookups in one native invocation. The result includes a
+    Results array in request order. Duplicate IDs and empty lookups are
+    preserved. Each entry contains AppId and the same Result as a single lookup.
 
     .PARAMETER Name
     Case-insensitive substring filter. In snapshot search, the match applies to
@@ -123,6 +128,7 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(Position=3, ParameterSetName='Ledger')]
         [Parameter(ParameterSetName='PublishedSearch')]
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][guid]$AppId=[guid]::Empty,
+        [Parameter(Mandatory, ParameterSetName='PublishedBatch')][ValidateCount(1,25)][guid[]]$AppIds,
         [Parameter(Position=4, ParameterSetName='Ledger')]
         [Parameter(ParameterSetName='PublishedSearch')][guid]$ResourceId=[guid]::Empty,
         [Parameter(Position=5, ParameterSetName='Ledger')]
@@ -131,13 +137,17 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(Position=6, ParameterSetName='Ledger')][ValidateRange(1,8760)][int]$MaxAgeHours=168,
         [Parameter(Position=7, ParameterSetName='Ledger')]
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
+        [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][string]$NativeExecutablePath,
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
+        [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][string]$SnapshotPath,
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
+        [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')]
         [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$CatalogRevision,
         [Parameter(ParameterSetName='PublishedSearch')]
+        [Parameter(ParameterSetName='PublishedBatch')]
         [Parameter(ParameterSetName='PublishedLookup')]
         [ValidateNotNullOrEmpty()][string]$TrustedManifestPath,
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][switch]$Lookup,
@@ -145,6 +155,7 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(ParameterSetName='PublishedSearch')]
         [ValidateSet('owner-outside-target-tenant','owner-not-outside-target-tenant','unknown')][string]$TenancyEvidence,
         [Parameter(ParameterSetName='PublishedSearch')]
+        [Parameter(ParameterSetName='PublishedBatch')]
         [Parameter(ParameterSetName='PublishedLookup')][switch]$IncludeNonVerified,
         [Parameter(ParameterSetName='PublishedSearch')][ValidateSet('Full','Compact')][string]$Projection = 'Full',
         [Parameter(ParameterSetName='PublishedSearch')][ValidateRange(1,100)][int]$PageSize,
@@ -152,7 +163,7 @@ function Find-TokenForgeApplicationEvidence {
     )
 
     if ($PSCmdlet.ParameterSetName -ne 'Ledger') {
-        $operation = if ($Lookup) { 'get' } else { 'search' }
+        $operation = if ($PSCmdlet.ParameterSetName -eq 'PublishedBatch') { 'get-many' } elseif ($Lookup) { 'get' } else { 'search' }
         $snapshot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SnapshotPath)
         $arguments = @('catalog', $operation, '--snapshot', $snapshot, '--revision', $CatalogRevision, '--json')
         if ($PSBoundParameters.ContainsKey('TrustedManifestPath')) {
@@ -160,6 +171,7 @@ function Find-TokenForgeApplicationEvidence {
             $arguments += @('--trusted-manifest', $manifest)
         }
         if ($PSBoundParameters.ContainsKey('AppId')) { $arguments += @('--id', $AppId.ToString()) }
+        foreach ($batchId in $AppIds) { $arguments += @('--id', $batchId.ToString()) }
         if ($PSBoundParameters.ContainsKey('ResourceId')) { $arguments += @('--resource', $ResourceId.ToString()) }
         if ($PSBoundParameters.ContainsKey('Name')) { $arguments += @('--name', $Name) }
         if ($TenancyEvidence) { $arguments += @('--tenancy-evidence', $TenancyEvidence.ToLowerInvariant()) }
@@ -174,7 +186,8 @@ function Find-TokenForgeApplicationEvidence {
         }
         return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments `
             -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset -Projection $Projection `
-            -EvidenceSummary:$EvidenceSummary -ManifestExpected:($PSBoundParameters.ContainsKey('TrustedManifestPath'))
+            -EvidenceSummary:$EvidenceSummary -ManifestExpected:($PSBoundParameters.ContainsKey('TrustedManifestPath')) `
+            -BatchAppIds $AppIds
     }
     if ($Scope -cmatch '[:/]') {
         throw 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'

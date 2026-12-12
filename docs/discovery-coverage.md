@@ -38,3 +38,52 @@ The five tests cover byte-stable JSON with and without raw captures, both pinned
 - **Missing inputs.** JSON `null` marks an unknown count or value. A count of zero means the available evidence establishes zero. With only some captures, the raw union covers those captures and is a lower bound for the full union. Pairwise overlap is available when both inputs are present. All-source overlap, per-source unique contributions and catalog IDs outside the full union require all three captures.
 - **Review candidates.** The two issue edits in the [sanitized receipt](discovery-coverage-issue-151.json) identify the 17 additions, each absent from both pre-review partitions. There were 12 provisioning-only candidates, three sign-in-only candidates and two shared candidates. The two multi-tenant labels and 15 unknown audience labels reflect the issue at discovery time. Sign-in attribution is available only at group level. The hosted run documents terminal pagination across five sources for a requested 30 days. The detailed receipt, source populations and provider retention are unknown. [Issue #151](https://github.com/nathanmcnulty/TokenForge/issues/151) · [Run 45735818610](https://github.com/nathanmcnulty/TokenForge/actions/runs/45735818610)
 - **Review outcomes.** Exact service-principal reads verified two owners and exact sign-in records verified two more. The other 13 candidates are absent from both post-review partitions. The retained aggregate documents one managed identity and 12 unresolved owners after lab creation refusals. The managed identity's exact AppId is unknown. Creation refusals leave ownership and tenancy unresolved. [Service-principal review](https://github.com/nathanmcnulty/TokenForge/pull/158) · [Sign-in owner review](https://github.com/nathanmcnulty/TokenForge/pull/160) · [Milestone evidence](signin-review-provisioning-plan.md#milestone-evidence)
+
+## Look up scope observations for a verified client
+
+This separate report uses one catalog revision. From the repository root, run the following in Bash with Python 3.10+, Git and jq. The first pass lists supported exports at the pin. The second selects every weekly and supplemental scope file plus both aggregate receipts. Both passes read local Git objects only.
+
+```bash
+pin=d897aaee88f294969514a137b374a8b9f281eae4
+measure=(python3 -B scripts/Measure-TokenForgeVerifiedCoverage.py --catalog-commit "$pin")
+work=$(mktemp -d) || exit 1
+ledger="$work/coverage.json"
+"${measure[@]}" > "$work/inventory.json" || exit 1
+mapfile -t paths < <(jq -r '.scopeExports.availablePaths[]' "$work/inventory.json")
+chunks=()
+for path in "${paths[@]}"; do
+    chunks+=(--scope-chunk "$path")
+done
+"${measure[@]}" "${chunks[@]}" --coverage-receipt coverage-shallow.json \
+    --coverage-receipt coverage-deep.json > "$ledger" || exit 1
+sha256sum "$ledger"
+```
+
+Set `CLIENT_ID` to the exact lowercase AppId you want to review. To list verified IDs in lexical order, run `jq -r '.catalog.verifiedIds[]' "$ledger"`. The lookup rejects IDs outside the verified partition and returns every matching row, including repeated observations for the same resource.
+
+```bash
+jq -e --arg id "${CLIENT_ID:?Set CLIENT_ID to a verified AppId}" '
+  if (.catalog.verifiedIds | index($id)) == null then error("AppId outside verified partition") else . end
+  | .scopeExports as $s
+  | [$s.observations[] | select(.ClientId == $id)] as $rows
+  | {commit: .catalog.commit, clientId: $id, selection: $s.selection,
+     status: (if ($rows | length) > 0 then "observed" else $s.missingRecordStatus end),
+     missingRecordStatus: $s.missingRecordStatus, disclaimer: $s.disclaimer,
+     observations: $rows}
+' "$ledger"
+```
+
+Each row ties one `ResourceId` to its exact `ObservedAt`, `Scopes`, `Evidence`, published `SignatureValidated` flag and `SourcePath`. Match that path to `scopeExports.sources[].path` for the blob SHA-256. The lookup performs no signature validation. Keep rows separate across resources and dates. Only pairs with **both endpoints verified** appear here. A verified ID appearing solely as a resource has no client rows.
+
+For an empty result or a missing resource relationship, use `missingRecordStatus`. With a complete selection, `absentFromSuppliedPublishedExports` means no matching verified pair in those exports. With partial or no selection (including an empty inventory), missing evidence is `unknown` even when some rows were observed. To check the no-selection case, run the lookup against `"$work/inventory.json"`. Neither absence nor aggregate assessment totals establish access, consent or support for a specific client.
+
+### Pinned lookup receipt
+
+At `d897aaee88f294969514a137b374a8b9f281eae4`, the full ledger above has SHA-256 `9135b536e6235a51b28d80fd23c01a3cd704c5803152b09b82de9cdaf003c426` before filtering. The 55 weekly files and one supplemental export contained 479 observations. One client was outside the verified partition. The remaining 478 rows covered 256 verified clients, two verified resources and 276 distinct pairs. All 478 published `SignatureValidated` values were `false`. Of 2,067 verified IDs, 1,811 had no matching client rows.
+
+Both 2026-W42 receipts cover their own assessment populations. Read them separately from the verified observations.
+
+| Receipt | Assessed applications | Successful applications | Assessed pairs | Successful pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Shallow | 5,455 | 252 | 5,455 | 252 |
+| Deep | 100 | 54 | 200 | 74 |

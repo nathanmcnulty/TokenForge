@@ -86,7 +86,7 @@ def smoke(executable):
         expect_error(CatalogResultError, bad.search, message)
 
     print(f"Installed smoke passed {len(data['searches'])} searches, "
-          f"{len(data['details'])} lookups and 5 failure cases.", flush=True)
+          f"{len(data['details'])} single lookups, 2 batch comparisons and 5 failure cases.", flush=True)
 
 
 def run(*args, cwd):
@@ -94,7 +94,7 @@ def run(*args, cwd):
 
 
 def check(executable):
-    with tempfile.TemporaryDirectory(prefix="tokenforge-python-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="tokenforge-python-") as directory:
         root = Path(directory)
         source = root / "source"
         package = TEST.parents[1] / "python"

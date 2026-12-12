@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Prepare, verify and review immutable, private TokenForge evidence rounds."""
+
+import argparse
+from datetime import date
+import hashlib
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+from tempfile import TemporaryDirectory
+
+from tokenforge_offline_catalog import CATALOG_PATHS, OfflineCatalog, canonical, decode, read_blob
+
+audit_tool = import_module('Measure-TokenForgeObservedClientAudit')
+compare_tool = import_module('Compare-TokenForgeObservedClientAudits')
+promote_output = import_module('New-TokenForgeRuntimePackages').promote_output
+SHA256 = re.compile(r'[a-f0-9]{64}')
+FILENAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
+INPUTS = {'microsoftTable', 'reviewedConfiguration', 'approvedConfigurationReadback', 'approvedGrantAudit'}
+MAX_RECEIPT = 4 * 1024 * 1024
+MAX_FILE = 128 * 1024 * 1024
+MAX_BUNDLE = 512 * 1024 * 1024
+MAX_INTAKE = 64 * 1024 * 1024
+CASE_STATES = {'open', 'acknowledged', 'needsFollowup', 'cleared', 'outsideCurrentCohort'}
+CASE_REASONS = ('conflict', 'staleObservation', 'unknown', 'observationDateUnknown')
+
+
+class ReviewInputError(ValueError):
+    pass
+RETAINED_CLAIMS = {'microsoftFirstPartyTable', 'publicDocumentation', 'publicDirectoryReadback',
+                   'approvedDirectoryReadback'}
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def encoded(value):
+    return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + '\n').encode('utf-8')
+
+
+def plain_date(value):
+    if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+        raise ReviewInputError('Expected a date in YYYY-MM-DD form')
+    return date.fromisoformat(value)
+
+
+def file_bytes(path, limit, expected=None):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ReviewInputError('Evidence input must be a bounded regular file')
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ReviewInputError('Evidence input exceeds its size limit')
+    if expected is not None and (not isinstance(expected, str) or not SHA256.fullmatch(expected)
+                                 or digest(raw) != expected):
+        raise ReviewInputError('Evidence digest does not match its independent pin')
+    return raw
+
+
+def private_write(path, raw):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
+        stream.write(raw)
+
+
+def output_transaction(output, action):
+    if output.exists() or output.is_symlink():
+        raise ReviewInputError('Review output already exists. Choose a new round directory.')
+    with TemporaryDirectory(prefix='.tokenforge-review-', dir=output.parent) as scratch:
+        stage = Path(scratch) / 'round'
+        stage.mkdir(mode=0o700)
+        summary = action(stage)
+        promote_output(stage, output)
+    return summary
+
+
+def validate_header(value, kind, keys):
+    if (not isinstance(value, dict) or value.keys() != {'format', 'schemaVersion', *keys}
+            or value['format'] != kind or type(value['schemaVersion']) is not int or value['schemaVersion'] != 1):
+        raise ReviewInputError(f'Invalid {kind} document')
+
+
+def copy_inputs(stage, plan_path, plan_sha):
+    raw = file_bytes(plan_path, MAX_RECEIPT, plan_sha)
+    plan = decode(raw)
+    validate_header(plan, 'TokenForgeCatalogReviewPlan', {'catalogCommit', 'asOf', 'staleAfterDays', 'inputs'})
+    plain_date(plan['asOf'])
+    if type(plan['staleAfterDays']) is not int or not 1 <= plan['staleAfterDays'] <= 3650:
+        raise ReviewInputError('The stale threshold must be from 1 to 3650 days')
+    if not isinstance(plan['inputs'], dict) or plan['inputs'].keys() - INPUTS:
+        raise ReviewInputError('Unrecognized review plan inputs')
+    inputs = stage / 'inputs'
+    inputs.mkdir(mode=0o700)
+    private_write(stage / 'plan.json', raw)
+    paths = {}
+    copied = {}
+
+    def copy(item):
+        if not isinstance(item, dict) or not {'file', 'sha256'} <= item.keys():
+            raise ReviewInputError('Review inputs require file and sha256')
+        name, expected = item['file'], item['sha256']
+        if not isinstance(name, str) or not FILENAME.fullmatch(name):
+            raise ReviewInputError('Review inputs must be named local files beside the plan')
+        path = inputs / name
+        if name in copied:
+            if copied[name][0] != expected:
+                raise ReviewInputError('The same input filename has conflicting pins')
+            return path
+        contents = file_bytes(plan_path.parent / name, audit_tool.MAX_CONFIGURATION_BYTES, expected)
+        if len(copied) >= 500 or sum(size for _, size in copied.values()) + len(contents) > MAX_INTAKE:
+            raise ReviewInputError('Review intake exceeds its file or byte limit')
+        private_write(path, contents)
+        copied[name] = (expected, len(contents))
+        return path
+
+    for name, item in sorted(plan['inputs'].items()):
+        if not isinstance(item, dict) or item.keys() != {'file', 'sha256'}:
+            raise ReviewInputError('Invalid review input pin')
+        path = copy(item)
+        paths[name] = (path, item['sha256'])
+        if name == 'reviewedConfiguration':
+            sources = decode(file_bytes(path, audit_tool.MAX_CONFIGURATION_BYTES, item['sha256']))['sources']
+            if not isinstance(sources, list):
+                raise ReviewInputError('Expected a reviewed configuration source list')
+            for source in sources:
+                copy(source)
+    return plan, paths
+
+
+def build_current(catalog, paths, baseline, baseline_pin):
+    apps, table_source = {}, None
+    config, config_sources = {}, []
+    consent, consent_source = (), None
+    if 'microsoftTable' in paths:
+        path, checksum = paths['microsoftTable']
+        apps = audit_tool.microsoft_apps(path, checksum)
+        table_source = {'kind': 'microsoftFirstPartyTable', 'url': audit_tool.MICROSOFT_TABLE, 'sha256': checksum}
+    if 'reviewedConfiguration' in paths:
+        path, checksum = paths['reviewedConfiguration']
+        config, source = audit_tool.read_configuration(path, checksum, catalog.commit)
+        config_sources.append(source)
+    if 'approvedConfigurationReadback' in paths:
+        path, checksum = paths['approvedConfigurationReadback']
+        claims, source = audit_tool.read_approved_configuration(path, checksum, catalog.commit)
+        config_sources.append(source)
+        for app, values in claims.items():
+            config.setdefault(app, []).extend(values)
+    if 'approvedGrantAudit' in paths:
+        consent, consent_source = audit_tool.read_consent(paths['approvedGrantAudit'][0])
+    clients, _ = compare_tool.audit_index(baseline)
+    retained = {app: [(field, claim['value'], claim['source'])
+                      for field, metadata in fields.items() for claim in metadata['claims']
+                      if claim['source'].get('kind') in RETAINED_CLAIMS]
+                for app, fields in clients.items()}
+    if any(retained.values()):
+        config_sources.append({'kind': 'retainedConfigurationBaseline', 'sha256': baseline_pin})
+    return audit_tool.build_audit(catalog, apps, table_source, consent, consent_source, config, config_sources, retained)
+
+
+def case_manifest(comparison, current, historical):
+    metadata = {row['AppId']: row['after'] for row in current['clients']}
+    old = {row['caseId']: row for row in historical}
+    rows = []
+    for item in comparison['reviewQueue']['items']:
+        app, field = item['appId'], item['field']
+        identity = f'{app}/{field}'
+        claims = metadata[app][field]
+        binding = digest(canonical({'caseId': identity, 'reason': item['reason'], 'metadata': claims}))
+        previous = old.pop(identity, None)
+        same = (previous is not None and previous['evidenceSha256'] == binding
+                and previous['state'] not in ('cleared', 'outsideCurrentCohort'))
+        rows.append({'caseId': identity, 'evidenceSha256': binding, **item, 'metadata': claims,
+                     'state': previous['state'] if same else 'open',
+                     'history': previous['history'] if previous else []})
+    for previous in old.values():
+        state = 'cleared' if previous['appId'] in metadata else 'outsideCurrentCohort'
+        rows.append({**previous, 'state': state})
+    return rows
+
+
+def inventory(root):
+    if root.is_symlink() or not root.is_dir():
+        raise ReviewInputError('Expected a local review bundle directory')
+    result = {}
+    total = 0
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        for path in sorted(directory.iterdir()):
+            relative = path.relative_to(root).as_posix()
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode) and relative in ('snapshot', 'inputs'):
+                pending.append(path)
+                continue
+            if not stat.S_ISREG(info.st_mode) or len(result) >= 512:
+                raise ReviewInputError('Review bundle contains an invalid object or too many files')
+            if relative == 'BUNDLE.json':
+                continue
+            total += info.st_size
+            if total > MAX_BUNDLE:
+                raise ReviewInputError('Review bundle exceeds its aggregate byte limit')
+            result[relative] = digest(file_bytes(path, MAX_FILE))
+    return result
+
+
+def verify_bundle(root, expected):
+    if root.is_symlink() or not root.is_dir():
+        raise ReviewInputError('Expected a local review bundle directory')
+    raw = file_bytes(root / 'BUNDLE.json', MAX_RECEIPT, expected)
+    receipt = decode(raw)
+    validate_header(receipt, 'TokenForgeCatalogReviewBundle', {'catalogCommit', 'files', 'previousBundleSha256',
+                                                               'decisionSha256', 'caseCounts'})
+    files = inventory(root)
+    if files != receipt['files']:
+        raise ReviewInputError('Review bundle files differ from the pinned manifest')
+    names = set(CATALOG_PATHS)
+    fixed = {'audit.json', 'baseline.json', 'comparison.json', 'cases.json', 'plan.json', 'trusted-v3.json'}
+    expected_paths = fixed | {f'snapshot/{key}' for key in names}
+    allowable = expected_paths | {'review-decisions.json'}
+    if not expected_paths <= files.keys() or any(
+            name not in allowable and not (name.startswith('inputs/') and FILENAME.fullmatch(name[7:])) for name in files):
+        raise ReviewInputError('Review bundle is missing required outputs')
+    def read(key):
+        return decode(file_bytes(root / key, MAX_FILE, files[key]))
+
+    current = read('audit.json')
+    manifest = read('trusted-v3.json')
+    if (len(current['catalog']['sources']) != len(names)
+            or receipt['catalogCommit'] != current['catalog']['commit'] or manifest != {
+        'SchemaVersion': 3, 'CatalogRevision': receipt['catalogCommit'], 'PrivateAuditSha256': files['audit.json'],
+        'Files': {name: files[f'snapshot/{name}'] for name in names},
+    } or manifest['Files'] != {row['path']: row['sha256'] for row in current['catalog']['sources']}):
+        raise ReviewInputError('The catalog, snapshot and audit bindings disagree')
+    cases = read('cases.json')
+    if (not isinstance(cases, list) or any(row['state'] not in CASE_STATES for row in cases)
+            or state_counts(cases) != receipt['caseCounts']):
+        raise ReviewInputError('Review case counts disagree with the bundle')
+    if len({row['caseId'] for row in cases}) != len(cases):
+        raise ReviewInputError('Duplicate review case identity')
+    plan = read('plan.json')
+    comparison = read('comparison.json')
+    expected_comparison = compare_tool.summarize(read('baseline.json'), current, files['baseline.json'],
+                                                 files['audit.json'], plain_date(plan['asOf']), plan['staleAfterDays'])
+    if plan['catalogCommit'] != receipt['catalogCommit'] or expected_comparison != comparison:
+        raise ReviewInputError('The review plan and evidence comparison disagree')
+    expected_cases = case_manifest(comparison, current, [])
+    active = [row for row in cases if row['state'] not in ('cleared', 'outsideCurrentCohort')]
+    if [{**row, 'state': 'open', 'history': []} for row in active] != expected_cases:
+        raise ReviewInputError('The active cases disagree with the current review queue')
+    if receipt['decisionSha256'] != files.get('review-decisions.json'):
+        raise ReviewInputError('The review decision pin does not match the saved decision file')
+    return receipt, current, cases
+
+
+def state_counts(rows):
+    return {state: sum(row['state'] == state for row in rows) for state in sorted(CASE_STATES)}
+
+
+def seal(stage, revision, previous, decisions, cases):
+    receipt = {'format': 'TokenForgeCatalogReviewBundle', 'schemaVersion': 1, 'catalogCommit': revision,
+               'previousBundleSha256': previous, 'decisionSha256': decisions,
+               'caseCounts': state_counts(cases), 'files': inventory(stage)}
+    raw = encoded(receipt)
+    private_write(stage / 'BUNDLE.json', raw)
+    pin = digest(raw)
+    verify_bundle(stage, pin)
+    return {'bundleSha256': pin, 'catalogCommit': revision, 'caseCounts': receipt['caseCounts']}
+
+
+def prepare(args, stage):
+    plan, paths = copy_inputs(stage, args.plan, args.plan_sha256)
+    catalog = OfflineCatalog(args.catalog_repo, plan['catalogCommit'])
+    previous = None
+    cases = []
+    if args.previous:
+        previous = args.previous_sha256
+        prior_receipt, baseline, cases = verify_bundle(args.previous, previous)
+        prior_plan = decode(file_bytes(args.previous / 'plan.json', MAX_RECEIPT, prior_receipt['files']['plan.json']))
+        if plain_date(plan['asOf']) < plain_date(prior_plan['asOf']):
+            raise ReviewInputError('A follow-up round cannot predate the previous round')
+        baseline_raw = file_bytes(args.previous / 'audit.json', MAX_FILE, prior_receipt['files']['audit.json'])
+    else:
+        baseline_raw = file_bytes(args.baseline, MAX_FILE, args.baseline_sha256)
+        baseline = decode(baseline_raw)
+    baseline_pin = digest(baseline_raw)
+    current = build_current(catalog, paths, baseline, baseline_pin)
+    current_raw = encoded(current)
+    comparison = compare_tool.summarize(baseline, current, baseline_pin, digest(current_raw),
+                                        plain_date(plan['asOf']), plan['staleAfterDays'])
+    new_cases = case_manifest(comparison, current, cases)
+    snapshot = stage / 'snapshot'
+    snapshot.mkdir(mode=0o700)
+    hashes = {}
+    for name in CATALOG_PATHS:
+        value, source = read_blob(catalog, name)
+        hashes[name] = source['sha256']
+        private_write(snapshot / name, value)
+    trusted = {'SchemaVersion': 3, 'CatalogRevision': catalog.commit, 'Files': hashes,
+               'PrivateAuditSha256': digest(current_raw)}
+    for name, raw in {'baseline.json': baseline_raw, 'audit.json': current_raw,
+                      'comparison.json': encoded(comparison), 'cases.json': encoded(new_cases),
+                      'trusted-v3.json': encoded(trusted)}.items():
+        private_write(stage / name, raw)
+    return seal(stage, catalog.commit, previous, None, new_cases)
+
+
+def review(args, stage):
+    receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)
+    raw = file_bytes(args.decisions, MAX_RECEIPT, args.decisions_sha256)
+    decisions = decode(raw)
+    validate_header(decisions, 'TokenForgeCatalogReviewDecisions', {'bundleSha256', 'decidedOn', 'decisions'})
+    plain_date(decisions['decidedOn'])
+    plan = decode(file_bytes(args.bundle / 'plan.json', MAX_RECEIPT, receipt['files']['plan.json']))
+    decided_on = plain_date(decisions['decidedOn'])
+    if (decisions['bundleSha256'] != args.bundle_sha256 or not isinstance(decisions['decisions'], list)
+            or decided_on < plain_date(plan['asOf'])):
+        raise ReviewInputError('Decisions must target the exact input bundle')
+    by_id = {row['caseId']: row for row in cases}
+    seen = set()
+    for decision in decisions['decisions']:
+        if not isinstance(decision, dict) or decision.keys() != {'caseId', 'evidenceSha256', 'state', 'reason'}:
+            raise ReviewInputError('Invalid review decision')
+        identity = decision['caseId']
+        case = by_id.get(identity)
+        if (identity in seen or case is None or case['state'] in ('cleared', 'outsideCurrentCohort')
+                or decision['evidenceSha256'] != case['evidenceSha256']
+                or decision['state'] not in ('acknowledged', 'needsFollowup', 'open')
+                or not isinstance(decision['reason'], str) or not 0 < len(decision['reason'].strip()) <= 512):
+            raise ReviewInputError('Review decision is stale, duplicated or malformed')
+        if case['history'] and decided_on < plain_date(case['history'][-1]['decidedOn']):
+            raise ReviewInputError('A decision cannot predate the last review of the case')
+        seen.add(identity)
+        case['state'] = decision['state']
+        case['history'] = [*case['history'], {**decision, 'decidedOn': decisions['decidedOn'],
+                           'bundleSha256': args.bundle_sha256}]
+    for name, pin in receipt['files'].items():
+        if name in ('cases.json', 'review-decisions.json'):
+            continue
+        target = stage / name
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        private_write(target, file_bytes(args.bundle / name, MAX_FILE, pin))
+    private_write(stage / 'cases.json', encoded(cases))
+    private_write(stage / 'review-decisions.json', raw)
+    return seal(stage, receipt['catalogCommit'], args.bundle_sha256, args.decisions_sha256, cases)
+
+
+def browse(args, receipt, cases):
+    result = {'catalogCommit': receipt['catalogCommit'], 'bundleSha256': args.bundle_sha256}
+    if args.case_id:
+        result['case'] = next((row for row in cases if row['caseId'] == args.case_id), None)
+        return result
+    filtered = [row for row in cases if
+                (row['state'] == args.state if args.state else row['state'] not in ('cleared', 'outsideCurrentCohort'))
+                and (args.reason is None or row['reason'] == args.reason)
+                and (args.field is None or row['field'] == args.field)]
+    page = filtered[args.offset:args.offset + args.limit]
+    result.update(count=len(filtered), offset=args.offset,
+                  nextOffset=args.offset + len(page) if args.offset + len(page) < len(filtered) else None,
+                  cases=[{'caseId': row['caseId'], 'evidenceSha256': row['evidenceSha256'],
+                          'state': row['state'], 'reason': row['reason'],
+                          'latestObservationDate': row['latestObservationDate'],
+                          'claimCount': len(row['metadata']['claims'])} for row in page])
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    start = commands.add_parser('prepare', help='Create a new private catalog review round')
+    start.add_argument('--catalog-repo', type=Path, default=Path('.'))
+    start.add_argument('--plan', type=Path, required=True)
+    start.add_argument('--plan-sha256', required=True)
+    start.add_argument('--output', type=Path, required=True)
+    baseline = start.add_mutually_exclusive_group(required=True)
+    baseline.add_argument('--baseline', type=Path)
+    baseline.add_argument('--previous', type=Path)
+    for name in ('baseline', 'previous'):
+        start.add_argument(f'--{name}-sha256')
+    for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
+                               ('cases', 'Browse paged cases or read one exact case with its evidence'),
+                               ('review', 'Apply pinned decisions into a new immutable bundle')):
+        target = commands.add_parser(command, help=help_text)
+        target.add_argument('--bundle', type=Path, required=True)
+        target.add_argument('--bundle-sha256', required=True)
+        if command == 'review':
+            target.add_argument('--decisions', type=Path, required=True)
+            target.add_argument('--decisions-sha256', required=True)
+            target.add_argument('--output', type=Path, required=True)
+        elif command == 'cases':
+            target.add_argument('--case-id')
+            target.add_argument('--state', choices=sorted(CASE_STATES))
+            target.add_argument('--reason', choices=CASE_REASONS)
+            target.add_argument('--field', choices=audit_tool.FIELDS)
+            target.add_argument('--offset', type=int, default=0)
+            target.add_argument('--limit', type=int, default=25)
+    args = parser.parse_args()
+    if args.command == 'prepare':
+        for name in ('baseline', 'previous'):
+            if bool(getattr(args, name)) != bool(getattr(args, name + '_sha256')):
+                parser.error(f'Supply --{name} with --{name}-sha256')
+    if args.command == 'cases' and (not 1 <= args.limit <= 100 or args.offset < 0):
+        parser.error('Use a limit from 1 to 100 and a non-negative offset')
+    if args.command == 'cases' and args.case_id and (args.state or args.reason or args.field or args.offset or args.limit != 25):
+        parser.error('Use --case-id alone for exact case details')
+    try:
+        if args.command in ('verify', 'cases'):
+            receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)
+            summary = browse(args, receipt, cases) if args.command == 'cases' else {
+                'catalogCommit': receipt['catalogCommit'], 'bundleSha256': args.bundle_sha256,
+                'caseCounts': receipt['caseCounts']}
+        else:
+            handler = prepare if args.command == 'prepare' else review
+            summary = output_transaction(args.output, lambda stage: handler(args, stage))
+        print(encoded(summary).decode('utf-8'), end='')
+    except ReviewInputError as exc:
+        parser.exit(1, f'error: {exc}\n')
+    except (AttributeError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired, TypeError, ValueError):
+        parser.exit(1, 'error: review inputs failed validation or output could not be created; inspect pins and output path\n')
+
+
+if __name__ == '__main__':
+    main()

@@ -265,6 +265,9 @@ Keep the approved input and its digest local.
 
 ### Build the offline review queue
 
+For a portable review round with recorded decisions and history, use the
+[offline catalog review workflow](offline-catalog-review.md).
+
 Use the comparison command with `--as-of YYYY-MM-DD` to compute evidence ages
 at a reproducible UTC date. The default stale threshold is 365 days, adjustable
 with `--stale-after-days`. Read `cohortCoverage` for counts and

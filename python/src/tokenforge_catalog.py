@@ -1,14 +1,12 @@
 """Read-only Python bindings for the TokenForge published catalog CLI."""
 
-import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import io
 import json
 import os
 import re
+import selectors
 import subprocess
-import sys
 import time
 
 
@@ -22,98 +20,103 @@ class CatalogResultError(ValueError):
     """The native executable returned an invalid or unsupported result."""
 
 
-class _CatalogProtocol(asyncio.SubprocessProtocol):
-    def __init__(self):
-        self.stdout = io.BytesIO()
-        self.stderr = io.BytesIO()
-        self.error = None
-        self.ready = asyncio.Event()
-        self.closed = asyncio.Event()
+if os.name == "nt":
+    # Windows selectors only accept sockets. Peek before reading a synchronous
+    # anonymous pipe so an inherited writer cannot strand a blocking read.
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
 
-    def pipe_data_received(self, fd, data):
-        if self.ready.is_set():
-            return
-        if fd == 2:
-            self.stderr.write(data[:_MAX_STDERR_BYTES - self.stderr.tell()])
-        elif self.stdout.tell() + len(data) > _MAX_STDOUT_BYTES:
-            self.error = CatalogResultError(
-                f"Catalog result exceeds {_MAX_STDOUT_BYTES} bytes. Try a smaller search page."
-            )
-            self.ready.set()
-        else:
-            self.stdout.write(data)
-
-    def pipe_connection_lost(self, fd, exc):
-        if exc is not None and self.error is None:
-            self.error = exc
-            self.ready.set()
-
-    def connection_lost(self, exc):
-        # The subprocess transport finishes only after exit and both pipe closures.
-        if self.error is None:
-            self.error = exc
-        self.closed.set()
-        self.ready.set()
-
-
-async def _collect_catalog(command, timeout, deadline):
-    loop = asyncio.get_running_loop()
-    # OS process creation cannot be interrupted. Charge it to the same deadline
-    # and take ownership of the transport before checking the remaining budget.
-    transport, result = await loop.subprocess_exec(
-        _CatalogProtocol, *command, stdin=None, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    _peek_pipe = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+    _peek_pipe.argtypes = (
+        wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD,
     )
-    try:
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(result.ready.wait(), remaining)
-        if not result.ready.is_set() or time.monotonic() > deadline:
-            raise subprocess.TimeoutExpired(
-                command, timeout, output=result.stdout.getvalue() or None,
-                stderr=result.stderr.getvalue() or None,
-            )
-        if result.error is not None:
-            raise result.error
-        status = transport.get_returncode()
-        if status:
-            raise subprocess.CalledProcessError(
-                status, command, result.stdout.getvalue(), result.stderr.getvalue()
-            )
-        return result.stdout.getvalue()
-    finally:
-        # Close our pipe ends even if descendants still have the writers.
-        # close() also kills a running direct child. Bound the wait for its
-        # exit notification and preserve the original failure on cleanup errors.
-        with suppress(OSError):
-            transport.close()
-        if not result.closed.is_set():
-            with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(result.closed.wait(), _CLEANUP_SECONDS)
+    _peek_pipe.restype = wintypes.BOOL
+
+    def _drain_pipes(pipes, remaining, consume):
+        active = {pipe: msvcrt.get_osfhandle(pipe.fileno()) for pipe in pipes}
+        available = wintypes.DWORD()
+        while active:
+            remaining()
+            progress = False
+            for pipe, handle in list(active.items()):
+                if not _peek_pipe(handle, None, 0, None, ctypes.byref(available), None):
+                    error = ctypes.get_last_error()
+                    if error != 109:  # ERROR_BROKEN_PIPE means all writers closed.
+                        raise ctypes.WinError(error)
+                    del active[pipe]
+                elif available.value:
+                    consume(pipe, pipe.read(min(32768, available.value)))
+                    progress = True
+            if active and not progress:
+                time.sleep(min(0.01, remaining()))
+
+else:
+    def _drain_pipes(pipes, remaining, consume):
+        # Watch the two pipes directly. Reaping via Popen does not rely on
+        # asyncio child watchers or a running event loop in the caller.
+        with selectors.DefaultSelector() as selector:
+            for pipe in pipes:
+                selector.register(pipe, selectors.EVENT_READ)
+            while selector.get_map():
+                for key, _ in selector.select(remaining()):
+                    pipe = key.fileobj
+                    data = pipe.read(32768)
+                    if data:
+                        consume(pipe, data)
+                    else:
+                        selector.unregister(pipe)
 
 
 def _run_catalog(command):
+    stdout = io.BytesIO()
+    stderr = io.BytesIO()
     timeout = _TIMEOUT_SECONDS
     deadline = time.monotonic() + timeout
 
-    def drive():
-        # Keep the caller's configured loop intact. Windows needs a proactor
-        # for cancellable pipe reads, even with a custom selector policy.
-        loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
-        try:
-            return loop.run_until_complete(_collect_catalog(command, timeout, deadline))
-        finally:
-            loop.close()
+    def remaining():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return budget
 
+    def consume(pipe, data):
+        if pipe is process.stderr:
+            stderr.write(data[:_MAX_STDERR_BYTES - stderr.tell()])
+        elif stdout.tell() + len(data) > _MAX_STDOUT_BYTES:
+            raise CatalogResultError(
+                f"Catalog result exceeds {_MAX_STDOUT_BYTES} bytes. Try a smaller search page."
+            )
+        else:
+            stdout.write(data)
+
+    # OS launch cannot be interrupted by the deadline. Use unbuffered reads
+    # so each readiness notification requires at most one system read.
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        # A synchronous call cannot nest event loops in the same thread.
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            return worker.submit(drive).result()
-    return drive()
+        _drain_pipes((process.stdout, process.stderr), remaining, consume)
+        status = process.wait(timeout=remaining())
+        remaining()
+    except subprocess.TimeoutExpired:
+        raise subprocess.TimeoutExpired(
+            command, timeout, output=stdout.getvalue() or None, stderr=stderr.getvalue() or None
+        ) from None
+    finally:
+        # Also runs on KeyboardInterrupt. Never wait for descendants to close
+        # their writers or let a cleanup failure replace the original error.
+        for pipe in (process.stdout, process.stderr):
+            with suppress(OSError):
+                pipe.close()
+        if process.returncode is None:
+            with suppress(OSError):
+                process.kill()
+            with suppress(OSError, subprocess.TimeoutExpired):
+                process.wait(timeout=_CLEANUP_SECONDS)
+
+    if status:
+        raise subprocess.CalledProcessError(status, command, stdout.getvalue(), stderr.getvalue())
+    return stdout.getvalue()
 
 
 def _unique_object(pairs):

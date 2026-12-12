@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import warnings
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python" / "src"))
@@ -130,6 +131,51 @@ sys.stdout.buffer.write({data!r})
 
         asyncio.run(query())
 
+    @unittest.skipUnless(hasattr(asyncio, "SafeChildWatcher"), "Requires Unix SafeChildWatcher")
+    def test_search_with_safe_child_watcher_on_caller_loop(self):
+        self.executable_script("sys.exit(7)")
+
+        async def query():
+            loop = asyncio.get_running_loop()
+            watcher = asyncio.SafeChildWatcher()
+            asyncio.set_child_watcher(watcher)
+            watcher.attach_loop(loop)
+            try:
+                with patch("tokenforge_catalog._TIMEOUT_SECONDS", 1):
+                    with self.assertRaises(subprocess.CalledProcessError) as caught:
+                        self.catalog.search()
+                self.assertEqual(caught.exception.returncode, 7)
+                self.assertIs(asyncio.get_child_watcher(), watcher)
+                self.assertIs(asyncio.get_running_loop(), loop)
+            finally:
+                watcher.close()
+
+        # Isolate the legacy watcher from the test runner's own policy.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            original = asyncio.get_event_loop_policy()
+            try:
+                asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
+                asyncio.run(query())
+            finally:
+                asyncio.set_event_loop_policy(original)
+
+    def test_keyboard_interrupt_reaps_running_child(self):
+        pid_file = self.executable.with_suffix(".pid")
+        self.executable_script(f"""
+import signal
+with open({str(pid_file)!r}, "w") as target:
+    target.write(str(os.getpid()))
+if os.getppid() == {os.getpid()}:
+    os.kill(os.getppid(), signal.SIGINT)
+time.sleep(10)
+""")
+        with self.assertRaises(KeyboardInterrupt):
+            self.catalog.search()
+        pid = int(pid_file.read_text())
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+
     @unittest.skipUnless(sys.platform == "linux", "Uses Linux /proc descriptor counts")
     def test_inherited_pipes_do_not_retain_readers_after_timeout(self):
         # The direct child exits immediately. Keep both writers open in each
@@ -174,14 +220,20 @@ os._exit(0)
                 self.catalog.search()
         self.assertEqual(caught.exception.timeout, 30)
 
-    def test_missing_cleanup_notification_preserves_overflow(self):
+    def test_cleanup_timeout_preserves_overflow(self):
         self.executable_script("os.write(1, b'xx')\ntime.sleep(10)")
-        start = time.monotonic()
+        wait = subprocess.Popen.wait
+
+        def delayed_notification(process, timeout):
+            wait(process, timeout=timeout)
+            raise subprocess.TimeoutExpired(process.args, timeout)
+
         with patch("tokenforge_catalog._MAX_STDOUT_BYTES", 1), \
-                patch("tokenforge_catalog._CatalogProtocol.connection_lost"):
+                patch.object(subprocess.Popen, "wait", autospec=True,
+                             side_effect=delayed_notification) as cleanup:
             with self.assertRaisesRegex(CatalogResultError, "exceeds 1 byte"):
                 self.catalog.search()
-        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertEqual(cleanup.call_args.kwargs["timeout"], 0.25)
 
     def test_invalid_utf8_is_a_result_error(self):
         self.executable_script("os.write(1, bytes([255]))")

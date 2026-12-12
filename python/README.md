@@ -41,9 +41,13 @@ not terminate descendants or wait for them to close inherited pipes.
 For process errors and timeouts, the binding retains up to the first 64 KiB
 of stderr as bytes and drains any excess.
 
-Calls remain synchronous and block the calling thread, including inside an
-asyncio event loop. Use `await asyncio.to_thread(catalog.search, page_size=25)` to
-keep the caller's loop responsive.
+Calls remain synchronous and block the calling thread. The binding reads
+pipes with selectors on POSIX. On Windows it checks available bytes with
+`PeekNamedPipe` through the standard library. Neither path uses the
+application's asyncio child watcher. An interrupt during collection runs
+the same bounded cleanup before propagating `KeyboardInterrupt`. To keep
+an asyncio loop responsive, use
+`await asyncio.to_thread(catalog.search, page_size=25)`.
 
 ## Browse compact pages
 

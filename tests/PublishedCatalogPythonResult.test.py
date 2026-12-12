@@ -49,6 +49,39 @@ class CatalogResultTests(unittest.TestCase):
         stdout = json.dumps(self.envelope, ensure_ascii=False).encode("utf-8")
         self.assertEqual(self.query(stdout), self.envelope)
 
+    def test_scope_batch_rejects_misbound_nested_results(self):
+        app = "abcdef00-0000-0000-0000-000000000001"
+        resource = "abcdef00-0000-0000-0000-000000000002"
+        other = "abcdef00-0000-0000-0000-000000000003"
+        catalog = PublishedCatalog("snapshot", REVISION, executable="tokenforge", trusted_manifest="manifest.json")
+        pairs = [(app.upper(), resource), (app, resource)]
+        detail = {"SchemaVersion": 1, "CatalogRevision": REVISION, "AppId": app, "ResourceId": resource,
+                  "PublishedClaims": dict(self.envelope, Count=0, Applications=[]),
+                  "PublicScopeExportSha256": "1" * 64,
+                  "AnonymousObservations": [{"ClientId": app, "ResourceId": resource}]}
+        row = {"AppId": app, "ResourceId": resource, "Result": detail}
+        batch = {"SchemaVersion": 1, "CatalogRevision": REVISION, "Results": [row, row]}
+        with patch("tokenforge_catalog._run_catalog", return_value=json.dumps(batch).encode()) as run:
+            self.assertEqual(catalog.get_scope_evidence_batch(pairs, public_scope_export="scopes.json"), batch)
+            args = run.call_args.args[0]
+            self.assertEqual(args[2], "get-scope-many")
+            self.assertEqual(args.count(f"{app}/{resource}"), 2)
+            self.assertIn("--trusted-manifest", args)
+        for mismatch in (dict(detail, ResourceId=other),
+                         dict(detail, AnonymousObservations=[{"ClientId": app, "ResourceId": other}]),
+                         dict(detail, Audit={})):
+            broken = dict(batch, Results=[row, dict(row, Result=mismatch)])
+            with self.subTest(mismatch=mismatch), patch("tokenforge_catalog._run_catalog", return_value=json.dumps(broken).encode()):
+                with self.assertRaises(CatalogResultError):
+                    catalog.get_scope_evidence_batch(pairs, public_scope_export="scopes.json")
+        with patch("tokenforge_catalog._run_catalog") as run:
+            for options in ({}, {"public_scope_export": "a", "private_scope_audit": "b"}):
+                with self.assertRaises(ValueError):
+                    catalog.get_scope_evidence_batch(pairs, **options)
+            with self.assertRaises(ValueError):
+                self.catalog.get_scope_evidence_batch(pairs, public_scope_export="scopes.json")
+            run.assert_not_called()
+
     def test_batch_preserves_order_and_validates_nested_results(self):
         one = "abcdef00-0000-0000-0000-000000000001"
         missing = "abcdef00-0000-0000-0000-000000000002"

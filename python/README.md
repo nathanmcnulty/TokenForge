@@ -81,6 +81,24 @@ The binding returns one result per requested AppId, in order. Duplicate IDs
 remain in the response. A miss contains the same empty result as
 `get_application`. Use `include_non_verified=True` to include that partition.
 
+## Look up scope evidence for several pairs
+
+Use a native executable with `catalog get-scope-many` support and construct
+`PublishedCatalog` with an independently trusted manifest. Supply a public
+scope export for version 2 manifests or a private scope audit for version 3.
+
+```python
+batch = catalog.get_scope_evidence_batch(
+    [(first_app_id, resource_id), (second_app_id, resource_id)],
+    public_scope_export=scope_export_path,
+    evidence_summary=True,
+)
+```
+
+Pass `private_scope_audit` to use a local private audit. Each entry has an
+`AppId`, `ResourceId`, and `Result`. The batch preserves the input order,
+duplicates, and empty evidence for misses.
+
 ## Local package validation
 
 With setuptools and wheel already available in a Python build environment,

@@ -90,7 +90,7 @@ function Invoke-TokenForgeNativeJsonProcess {
 function Invoke-TokenForgePublishedCatalog {
     param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision,
         [int]$PageSize, [int]$Offset, [string]$Projection, [switch]$EvidenceSummary, [switch]$ManifestExpected,
-        [guid[]]$BatchAppIds)
+        [guid[]]$BatchAppIds, [string[]]$BatchScopePairs, [switch]$PrivateScopeAuditExpected)
 
     $file = Get-Item -LiteralPath $NativeExecutablePath -ErrorAction SilentlyContinue
     if ($file -isnot [IO.FileInfo]) {
@@ -103,23 +103,51 @@ function Invoke-TokenForgePublishedCatalog {
         $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog'
         # The batch envelope adds three levels to standalone results.
         $isBatch = $null -ne $BatchAppIds -and $BatchAppIds.Length -gt 0
-        $depth = if ($isBatch) { 67 } else { 64 }
+        $isScopeBatch = $null -ne $BatchScopePairs -and $BatchScopePairs.Length -gt 0
+        $depth = if ($isBatch -or $isScopeBatch) { 67 } else { 64 }
         $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth $depth -DateKind String -NoEnumerate -ErrorAction Stop
         if ($result -isnot [Collections.IDictionary] -or
             $result['SchemaVersion'] -isnot [long] -or $result['SchemaVersion'] -ne 1 -or
             $result['CatalogRevision'] -cne $CatalogRevision.ToLowerInvariant()) {
             throw 'Invalid catalog result.'
         }
-        if ($isBatch) {
+        if ($isBatch -or $isScopeBatch) {
             $rows = $result['Results']
-            if ($rows -isnot [array] -or $rows.Length -ne $BatchAppIds.Count) { throw 'Invalid catalog batch.' }
+            $expectedCount = if ($isScopeBatch) { $BatchScopePairs.Length } else { $BatchAppIds.Length }
+            if ($rows -isnot [array] -or $rows.Length -ne $expectedCount) { throw 'Invalid catalog batch.' }
             for ($index = 0; $index -lt $rows.Length; $index++) {
                 $row = $rows[$index]
-                $expectedId = $BatchAppIds[$index].ToString()
+                if ($isScopeBatch) {
+                    $expectedId, $expectedResource = $BatchScopePairs[$index].ToLowerInvariant().Split('/')
+                } else {
+                    $expectedId = $BatchAppIds[$index].ToString()
+                }
                 if ($row -isnot [Collections.IDictionary] -or $row['AppId'] -cne $expectedId) {
                     throw 'Invalid catalog batch application.'
                 }
                 $detail = $row['Result']
+                if ($isScopeBatch) {
+                    $version = if ($PrivateScopeAuditExpected) { 2 } else { 1 }
+                    if ($row['ResourceId'] -cne $expectedResource -or $detail -isnot [Collections.IDictionary] -or
+                        $detail['SchemaVersion'] -isnot [long] -or $detail['SchemaVersion'] -ne $version -or
+                        $detail['CatalogRevision'] -cne $result['CatalogRevision'] -or $detail['AppId'] -cne $expectedId -or
+                        $detail['ResourceId'] -cne $expectedResource -or $detail['AnonymousObservations'] -isnot [array]) {
+                        throw 'Invalid scope evidence pair.'
+                    }
+                    if ($PrivateScopeAuditExpected) {
+                        if ($detail['Audit'] -isnot [Collections.IDictionary] -or !$detail.Contains('PublicScopeExportSha256') -or
+                            $null -ne $detail['PublicScopeExportSha256']) { throw 'Invalid private scope audit result.' }
+                    } elseif ($detail.Contains('Audit') -or $detail['PublicScopeExportSha256'] -cnotmatch '^[a-f0-9]{64}$') {
+                        throw 'Invalid public scope export result.'
+                    }
+                    foreach ($observation in $detail['AnonymousObservations']) {
+                        if ($observation -isnot [Collections.IDictionary] -or $observation['ClientId'] -cne $expectedId -or
+                            $observation['ResourceId'] -cne $expectedResource) { throw 'Invalid scope observation pair.' }
+                    }
+                    if ($EvidenceSummary -and ($detail['EvidenceSummary'] -isnot [Collections.IDictionary] -or
+                        $detail['EvidenceSummary']['SnapshotTrust'] -cne 'manifestVerified')) { throw 'Invalid scope evidence summary.' }
+                    $detail = $detail['PublishedClaims']
+                }
                 if ($detail -isnot [Collections.IDictionary] -or $detail['SchemaVersion'] -isnot [long] -or
                     $detail['SchemaVersion'] -ne 1 -or $detail['CatalogRevision'] -cne $result['CatalogRevision'] -or
                     $detail['Applications'] -isnot [array] -or $detail['Count'] -isnot [long] -or

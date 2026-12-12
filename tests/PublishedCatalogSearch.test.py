@@ -346,7 +346,7 @@ def check_exact_validates_unrequested_rows(executable):
                 "SchemaVersion": 1, "CatalogRevision": revision,
                 "Files": {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in FILES},
             }), encoding="utf-8")
-            for operation in ("get", "get-many"):
+            for operation in ("get", "get-many", "search"):
                 result = run_bounded(f"catalog {operation} rejects invalid snapshot", [
                     *executable, "catalog", operation, "--snapshot", directory, "--revision", revision,
                     "--id", requested, "--trusted-manifest", str(manifest),

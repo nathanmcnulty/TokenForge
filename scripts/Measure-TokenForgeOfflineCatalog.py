@@ -50,10 +50,14 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def canonical_response(result):
+    return json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 def check_parity(parity, label, result):
     if parity is None:
         return
-    digest = sha256(json.dumps(result, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    digest = sha256(canonical_response(result).encode("utf-8"))
     require(parity.setdefault(label, digest) == digest, f"{label}: catalog response differs between samples")
 
 
@@ -135,8 +139,20 @@ class McpClient:
 
     def tool(self, name, arguments):
         result, measurement = self.send("tools/call", {"name": name, "arguments": arguments})
-        require(not result.get("isError"), f"MCP {name}: tool error")
-        return result["structuredContent"], measurement
+        require(isinstance(result, dict) and not result.get("isError"), f"MCP {name}: tool error")
+        structured = result.get("structuredContent")
+        content = result.get("content")
+        require(isinstance(structured, dict), f"MCP {name}: missing structured catalog result")
+        require(isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
+                and content[0].get("type") == "text" and isinstance(content[0].get("text"), str),
+                f"MCP {name}: expected one text catalog result")
+        try:
+            text_result = json.loads(content[0]["text"])
+        except ValueError as error:
+            raise ValueError(f"MCP {name}: invalid JSON in text catalog result") from error
+        require(canonical_response(text_result) == canonical_response(structured),
+                f"MCP {name}: text and structured catalog results differ")
+        return structured, measurement
 
 
 def peak_rss_kib(pid):
@@ -362,7 +378,7 @@ def main():
     parser.add_argument("--dotnet", type=Path, help="trusted dotnet host required for managed DLLs")
     parser.add_argument("--runs", type=int, default=5, choices=range(1, 21), metavar="1..20")
     parser.add_argument("--timeout", type=int, default=15, choices=range(1, 61), metavar="1..60")
-    parser.add_argument("--warmup-count", type=int, default=1, choices=range(1, 101), metavar="1..100",
+    parser.add_argument("--warmup-count", type=int, default=2, choices=range(1, 101), metavar="1..100",
                         help="unmeasured passes over the MCP cases per session")
     parser.add_argument("--warm-samples", type=int, default=1, choices=range(1, 201), metavar="1..200",
                         help="measured passes over the MCP cases per session")

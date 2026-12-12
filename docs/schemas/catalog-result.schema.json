@@ -17,7 +17,6 @@
           "VerificationEvidence",
           "Disposition",
           "Reason",
-          "MatchingEvidence",
           "UnknownFields"
         ],
         "properties": {
@@ -76,6 +75,11 @@
               "additionalProperties": false
             }
           },
+          "MatchedNames": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {"type": "string"}
+          },
           "UnknownFields": {
             "type": "array",
             "uniqueItems": true,
@@ -111,6 +115,22 @@
     "NextOffset": {"type": ["integer", "null"], "minimum": 1, "maximum": 2147483647}
   },
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "properties": {
+        "Applications": {
+          "items": {"required": ["MatchingEvidence"], "not": {"required": ["MatchedNames"]}}
+        }
+      }
+    },
+    {
+      "properties": {
+        "Applications": {
+          "items": {"required": ["MatchedNames"], "not": {"required": ["MatchingEvidence"]}}
+        }
+      }
+    }
+  ],
   "dependentRequired": {
     "Offset": ["PageSize", "NextOffset"],
     "PageSize": ["Offset", "NextOffset"],

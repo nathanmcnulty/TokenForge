@@ -167,7 +167,8 @@ function Find-TokenForgeApplicationEvidence {
             $arguments += @('--offset', $Offset.ToString([Globalization.CultureInfo]::InvariantCulture))
             if (!$PageSize) { $PageSize = 25 }
         }
-        return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset
+        return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments `
+            -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset -Projection $Projection
     }
     if ($Scope -cmatch '[:/]') {
         throw 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'

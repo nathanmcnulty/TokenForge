@@ -12,7 +12,8 @@ CONTRACT = runpy.run_path(str(Path(__file__).with_name("PublishedCatalogSearch.t
 SMOKE = r"""
 param(
     $Manifest, $Executable, $Snapshot = './Published snapshot',
-    $ContractPath = './contract.json', $TrustedManifest, $ExpectRefusal, $BadPageExecutable
+    $ContractPath = './contract.json', $TrustedManifest, $ExpectRefusal, $BadPageExecutable,
+    $WrongProjectionExecutable, $DepthSnapshot
 )
 Import-Module -Name $Manifest -ErrorAction Stop
 $contract = Get-Content -LiteralPath $ContractPath -Raw | ConvertFrom-Json -AsHashtable
@@ -79,6 +80,11 @@ if ($BadPageExecutable) {
     $badPage.NativeExecutablePath = $BadPageExecutable
     Assert-TerminatingError ($badPage + @{PageSize=2})
 }
+if ($WrongProjectionExecutable) {
+    $wrong = $catalog.Clone()
+    $wrong.NativeExecutablePath = $WrongProjectionExecutable
+    Assert-TerminatingError ($wrong + @{Projection='Compact'})
+}
 foreach ($entry in @{
     SnapshotPath='./Missing snapshot'
     NativeExecutablePath='./Missing executable'
@@ -95,6 +101,21 @@ Assert-TerminatingError $badSearch
 foreach ($invalidLedgerScope in 'synthetic:Read', 'synthetic/Read') {
     $ledger = @{Path='./Unused ledger.json'; Scope=@('Read', $invalidLedgerScope)}
     Assert-TerminatingError $ledger 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'
+}
+if ($DepthSnapshot) {
+    $deep = $catalog.Clone()
+    $deep.SnapshotPath = $DepthSnapshot
+    $id = $contract.details[0].arguments.appId
+    $lookup = Find-TokenForgeApplicationEvidence @deep -Lookup -AppId $id
+    $compact = Find-TokenForgeApplicationEvidence @deep -Projection Compact -AppId $id
+    foreach ($result in $lookup, $compact) {
+        $extra = $result.Applications[0].VerificationEvidence.Extra
+        for ($level = 0; $level -lt 59; $level++) {
+            if ($extra -isnot [array] -or $extra.Length -ne 1) { throw 'Lost nested evidence.' }
+            $extra = $extra[0]
+        }
+        if ($extra -cne 'leaf') { throw 'Unexpected nested evidence value.' }
+    }
 }
 """
 
@@ -131,9 +152,25 @@ def check(manifest, executable):
                               "Offset": 0, "PageSize": 2, "NextOffset": 1, "Applications": [{}, {}]})
         bad_page.write_text(f"#!/bin/sh\nprintf '%s' {shlex.quote(invalid)}\n", encoding="utf-8")
         bad_page.chmod(0o700)
+        wrong_projection = root / "Synthetic full response"
+        full = json.dumps({"SchemaVersion": 1, "CatalogRevision": data["revision"], "Count": 1,
+                           "Applications": [{"MatchingEvidence": []}]})
+        wrong_projection.write_text(f"#!/bin/sh\nprintf '%s' {shlex.quote(full)}\n", encoding="utf-8")
+        wrong_projection.chmod(0o700)
+        depth_snapshot = root / "Nested evidence snapshot"
+        depth_snapshot.mkdir()
+        CONTRACT["contract_fixture"](depth_snapshot)
+        evidence_path = depth_snapshot / "applications.verified-evidence.json"
+        evidence = json.loads(evidence_path.read_bytes())
+        extra = "leaf"
+        for _ in range(59):
+            extra = [extra]
+        evidence["Applications"][app_id]["Extra"] = extra
+        evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
         process = subprocess.run(
             ["pwsh", "-NoProfile", "-NonInteractive", "-File", script, manifest, executable,
-             "-BadPageExecutable", bad_page],
+             "-BadPageExecutable", bad_page, "-WrongProjectionExecutable", wrong_projection,
+             "-DepthSnapshot", depth_snapshot],
             cwd=root, capture_output=True, text=True, timeout=120, check=False,
         )
         assert process.returncode == 0, process.stderr

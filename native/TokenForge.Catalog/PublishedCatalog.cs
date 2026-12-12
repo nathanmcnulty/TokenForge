@@ -48,7 +48,7 @@ public sealed partial class PublishedCatalog
     public int NonVerifiedApplicationCount => orderedEntries.Length - orderedVerifiedEntries.Length;
     private readonly Dictionary<Guid, Entry> entries = new();
     private readonly Lazy<Dictionary<Guid, List<Entry>>?> resourceCandidates;
-    private readonly Lazy<List<NamedEntry>?> nameCandidates;
+    private readonly Lazy<NameIndex?> nameCandidates;
     private int resourceSearchSeen;
     private int nameSearchSeen;
     private Entry[] orderedEntries = [];
@@ -57,6 +57,7 @@ public sealed partial class PublishedCatalog
     private sealed record Entry(Guid Id, bool Verified, JsonElement Records,
         JsonElement? Evidence, string? Disposition, string? Reason);
     private readonly record struct NamedEntry(Entry Entry, string[] Names);
+    private sealed record NameIndex(List<NamedEntry> Entries, Dictionary<Guid, string[]> ById);
 
     public static bool IsValidRevision(string? revision) =>
         revision is { Length: 40 } && revision.All(Uri.IsHexDigit);
@@ -92,11 +93,21 @@ public sealed partial class PublishedCatalog
         string revision, IEnumerable<Guid> appIds, bool includeNonVerified = false, string? trustedManifestPath = null)
     {
         var selectedIds = appIds.ToHashSet();
-        var catalog = trustedManifestPath == null
-            ? LoadSnapshot(snapshotDirectory, revision, null, selectedIds)
-            : LoadVerified(snapshotDirectory, revision, trustedManifestPath, null, selectedIds);
+        var catalog = LoadSelection(snapshotDirectory, revision, selectedIds, trustedManifestPath);
         return selectedIds.ToDictionary(id => id, id => catalog.GetApplication(id, includeNonVerified));
     }
+
+    /// <summary>Validates the complete snapshot and returns a catalog containing only the selected IDs.
+    /// Searches and application counts on the returned catalog are scoped to that selection.</summary>
+    public static PublishedCatalog LoadSelection(string snapshotDirectory, string revision,
+        IEnumerable<Guid> appIds, string? trustedManifestPath = null) =>
+        LoadSelection(snapshotDirectory, revision, appIds.ToHashSet(), trustedManifestPath);
+
+    private static PublishedCatalog LoadSelection(string snapshotDirectory, string revision,
+        HashSet<Guid> selectedIds, string? trustedManifestPath) =>
+        trustedManifestPath == null
+            ? LoadSnapshot(snapshotDirectory, revision, null, selectedIds)
+            : LoadVerified(snapshotDirectory, revision, trustedManifestPath, null, selectedIds);
 
     private static PublishedCatalog LoadVerified(string snapshotDirectory, string revision,
         string trustedManifestPath, string? publicScopeExportPath, HashSet<Guid>? selectedIds = null,
@@ -157,7 +168,7 @@ public sealed partial class PublishedCatalog
         var bytes = ReadBoundedBytes(Path.Combine(directory, file), MaxSnapshotBytes);
         if (hashes != null && !SHA256.HashData(bytes).AsSpan().SequenceEqual(hashes[file]))
             throw PinMismatch($"The digest of {file} does not match the trusted manifest. Restore that file from the pinned revision.");
-        return ParseBytes(bytes);
+        return ParseBytes(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
     }
 
     private static byte[] ReadBoundedBytes(string path, int maxBytes)
@@ -237,18 +248,81 @@ public sealed partial class PublishedCatalog
         if (!application.TryGetProperty("Records", out var records) || records.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Catalog application Records must be an object.");
 
+        if (evidence is JsonElement observation)
+        {
+            RequireObject(observation, "verification evidence");
+            RequireOptionalKind(observation, "EvidenceSource", JsonValueKind.String);
+            RequireOptionalKind(observation, "ObservedAtUtc", JsonValueKind.String);
+            RequireOptionalKind(observation, "OwnerOutsideTargetTenant", JsonValueKind.True, JsonValueKind.False);
+            RequireOptionalKind(observation, "Result", JsonValueKind.String);
+            RequireOptionalKind(observation, "GraphErrorCode", JsonValueKind.String);
+            RequireOptionalKind(observation, "ServicePrincipalType", JsonValueKind.String);
+        }
+
         foreach (var record in records.EnumerateObject())
         {
             if (record.Value.ValueKind != JsonValueKind.Object ||
                 !record.Value.TryGetProperty("Attributes", out var attributes) ||
                 attributes.ValueKind != JsonValueKind.Object)
                 throw new InvalidDataException("Catalog record Attributes must be an object.");
+            RequireOptionalKind(record.Value, "LastSeenAt", JsonValueKind.String);
+            ValidateAttributes(attributes);
         }
 
         if (seenIds != null && !seenIds.Add(id))
             throw new InvalidDataException("Duplicate catalog application ID.");
         if (selectedIds == null || selectedIds.Contains(id))
             entries.Add(id, new Entry(id, verified, records.Clone(), evidence?.Clone(), disposition, reason));
+    }
+
+    private static void ValidateAttributes(JsonElement attributes)
+    {
+        RequireOptionalKind(attributes, "SourceClaims", JsonValueKind.Array);
+        foreach (var claim in ArrayField(attributes, "SourceClaims"))
+        {
+            RequireObject(claim, "source claim");
+            RequireOptionalKind(claim, "SourceName", JsonValueKind.String);
+            RequireOptionalKind(claim, "Name", JsonValueKind.String);
+            RequireOptionalKind(claim, "Grants", JsonValueKind.Array);
+            foreach (var grant in ArrayField(claim, "Grants"))
+            {
+                RequireObject(grant, "grant");
+                RequireOptionalKind(grant, "ResourceId", JsonValueKind.String);
+                RequireOptionalKind(grant, "Scopes", JsonValueKind.Array);
+                foreach (var scope in ArrayField(grant, "Scopes"))
+                {
+                    if (scope.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                        throw new InvalidDataException("Invalid published catalog scope value.");
+                    _ = scope.GetString();
+                }
+            }
+        }
+
+        RequireOptionalKind(attributes, "MetadataConflicts", JsonValueKind.Array);
+        foreach (var conflict in ArrayField(attributes, "MetadataConflicts"))
+        {
+            RequireObject(conflict, "metadata conflict");
+            if (Field(conflict, "Field") is not { ValueKind: JsonValueKind.String } ||
+                Field(conflict, "Values") is not { ValueKind: JsonValueKind.Array })
+                throw new InvalidDataException("Invalid published catalog metadata conflict.");
+        }
+    }
+
+    private static void RequireObject(JsonElement element, string label)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException($"Invalid published catalog {label}.");
+    }
+
+    private static void RequireOptionalKind(JsonElement element, string field, JsonValueKind kind,
+        JsonValueKind alternative = JsonValueKind.Undefined)
+    {
+        if (Field(element, field) is not JsonElement value)
+            return;
+        if (value.ValueKind != kind && value.ValueKind != alternative)
+            throw new InvalidDataException($"Invalid published catalog {field}.");
+        if (kind == JsonValueKind.String)
+            _ = value.GetString();
     }
 
     private void OrderEntries()
@@ -305,13 +379,20 @@ public sealed partial class PublishedCatalog
         IEnumerable<Entry> candidates = partition;
         if (query.AppId is Guid id)
             candidates = entries.TryGetValue(id, out var entry) ? new[] { entry } : Array.Empty<Entry>();
+        else if (query.ResourceId is Guid resource &&
+            (resourceCandidates.IsValueCreated ||
+                (query.Name == null && Interlocked.Exchange(ref resourceSearchSeen, 1) != 0)) &&
+            resourceCandidates.Value is { } index)
+        {
+            candidates = index.TryGetValue(resource, out var bucket) ? bucket : Array.Empty<Entry>();
+            if (bucket is { Count: > 0 } && query.Name is string resourceName &&
+                nameCandidates.IsValueCreated && nameCandidates.Value is { } names)
+                candidates = bucket.Where(candidate => names.ById.TryGetValue(candidate.Id, out var values) &&
+                    MatchesAnyName(values, resourceName));
+        }
         else if (query.Name is string name && Interlocked.Exchange(ref nameSearchSeen, 1) != 0 &&
             nameCandidates.Value is { } named)
-            candidates = MatchNames(named, name, query.IncludeNonVerified);
-        else if (query.ResourceId is Guid resource && query.Name == null &&
-            Interlocked.Exchange(ref resourceSearchSeen, 1) != 0 &&
-            resourceCandidates.Value is { } index)
-            candidates = index.TryGetValue(resource, out var bucket) ? bucket : Array.Empty<Entry>();
+            candidates = MatchNames(named.Entries, name, query.IncludeNonVerified);
 
         foreach (var candidate in candidates)
         {
@@ -344,20 +425,22 @@ public sealed partial class PublishedCatalog
         // This only narrows candidates. The normal search still matches grants and name on one claim.
         foreach (var candidate in candidates)
         {
-            if (!candidate.Entry.Verified && !includeNonVerified)
-                continue;
-            foreach (var value in candidate.Names)
-            {
-                if (value.Contains(name, StringComparison.OrdinalIgnoreCase))
-                {
-                    yield return candidate.Entry;
-                    break;
-                }
-            }
+            if ((candidate.Entry.Verified || includeNonVerified) && MatchesAnyName(candidate.Names, name))
+                yield return candidate.Entry;
         }
     }
 
-    private List<NamedEntry>? BuildNameCandidates()
+    private static bool MatchesAnyName(string[] values, string name)
+    {
+        foreach (var value in values)
+        {
+            if (value.Contains(name, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private NameIndex? BuildNameCandidates()
     {
         var index = new List<NamedEntry>();
         var names = new List<string>();
@@ -393,7 +476,7 @@ public sealed partial class PublishedCatalog
             // Preserve the scan's behavior when a query would skip malformed metadata.
             return null;
         }
-        return index;
+        return new NameIndex(index, index.ToDictionary(row => row.Entry.Id, row => row.Names));
     }
 
     private Dictionary<Guid, List<Entry>>? BuildResourceCandidates()

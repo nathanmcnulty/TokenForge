@@ -15,8 +15,10 @@ The script stages the three pinned public files from local Git objects and
 uses a disposable directory and child environment. It compares CLI search
 counts and ordered AppId digests to the pinned fixture expectations, then
 checks MCP result IDs, counts, page order, continuation and projection
-fields against those CLI references. Each serial run starts one CLI exact
-lookup and one MCP server. By default, the server warms each supported case once,
+fields against those CLI references. It also checks that each tool result has
+matching decoded text and structured content. Each serial run starts one CLI
+exact lookup and one MCP server. By default, the server warms each supported case
+twice so the lazy name and resource indexes can build before measurement. It
 then measures exact lookup, name and resource/scope search, and full and
 compact browse pages at offsets 0 and 25. Compact support is required by
 default. Pass `--allow-missing-compact` for a historical server that does

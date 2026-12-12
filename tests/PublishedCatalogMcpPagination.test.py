@@ -102,15 +102,13 @@ def check_discovery(client, fixture):
 
 
 def check_projection(directory):
-    # LastSeenAt is read during evidence projection. A non-string value makes
-    # projection fail for that row, while the row still qualifies for counting.
     ids = [f"abcdef00-0000-0000-0000-{index:012d}" for index in range(1, 8)]
     projected = ids[2:4]
     resource = MCP["CATALOG"]["RESOURCE"]
     names = {ids[1]: "Unrelated", ids[2]: "Sample Édition", ids[4]: "Unrelated"}
     applications = {
         app_id: {"AppId": app_id, "Records": {"Fixture": {
-            "LastSeenAt": "2026-01-01T00:00:00Z" if app_id in projected else 0,
+            "LastSeenAt": "2026-01-01T00:00:00Z",
             "Attributes": {"SourceClaims": [{
                 "Name": names.get(app_id, "Sample"),
                 "Grants": [{"ResourceId": f" {resource.upper()} ", "Scopes": ["Read", "Prøfile.Read"]}],
@@ -143,11 +141,6 @@ def check_projection(directory):
                 empty = client.result("search_applications", dict(filters, offset=boundary, pageSize=2))
                 assert empty == {**page, "Offset": boundary, "NextOffset": None, "Applications": []}, empty
 
-            # The same marker fails when requested in the page.
-            assert "error" in client.call("search_applications", dict(filters, offset=0, pageSize=1))
-            assert "error" in client.call("search_applications", dict(filters, offset=count - 1, pageSize=1))
-
-            # Compact projection needs only match fields, even for a row within the page.
             compact = client.result("search_applications", dict(filters, projection="compact", pageSize=1))
             assert compact["Count"] == count and compact["NextOffset"] == 1
             first, = compact["Applications"]
@@ -159,7 +152,7 @@ def check_projection(directory):
         assert unicode_match["Applications"][0]["MatchedNames"] == ["Sample Édition"]
     print("Projection bounds passed for two-row pages and empty pages; off-page matches counted")
 
-    # Building candidate buckets must not surface metadata errors from an excluded partition.
+    # Malformed claims in the excluded partition still fail startup.
     nonverified_file = directory / "applications.non-verified.json"
     nonverified = json.loads(nonverified_file.read_bytes())
     other = MCP["CATALOG"]["OTHER"]
@@ -167,14 +160,12 @@ def check_projection(directory):
         "AppId": other, "Records": {"Fixture": {"Attributes": {"SourceClaims": [{"Name": 42, "Grants": {}}]}}},
     }}
     nonverified_file.write_text(json.dumps(nonverified), encoding="utf-8")
-    with catalog(directory) as (_, client):
-        for selector, count in (({"resourceId": resource}, len(ids)), ({"name": "sample"}, 5)):
-            filters = dict(selector, projection="compact")
-            first = client.result("search_applications", filters)
-            assert first["Count"] == count
-            assert client.result("search_applications", filters) == first
-            assert "error" in client.call("search_applications", dict(filters, includeNonVerified=True))
-            assert client.result("search_applications", filters) == first
+    process = subprocess.run(
+        [*sys.argv[1:], "catalog", "mcp", "--snapshot", str(directory), "--revision", REVISION],
+        input="", capture_output=True, text=True, timeout=10,
+    )
+    assert process.returncode == 1 and not process.stdout, process
+    assert json.loads(process.stderr)["Reason"] == "InvalidCatalogInput"
 
 
 def check_cli_pages(command, client):

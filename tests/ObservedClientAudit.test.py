@@ -54,6 +54,83 @@ class ObservedClientAuditTests(unittest.TestCase):
             self.assertEqual(result.stdout, b'')
         return result.stdout
 
+    def configuration(self, change=None):
+        name = 'reviewed-capture.json'
+        self.write(name, {'appId': CLIENT, 'signInAudience': 'AzureADMultipleOrgs', 'identifierUris': []})
+        source_digest = hashlib.sha256((self.repo / name).read_bytes()).hexdigest()
+        manifest = {
+            'format': 'TokenForgeReviewedConfigurationEvidence', 'schemaVersion': 1,
+            'catalogCommit': self.pin,
+            'sources': [{'file': name, 'sha256': source_digest, 'kind': 'approvedDirectoryReadback',
+                         'evidenceDate': '2026-01-01'}],
+            'claims': [{'appId': CLIENT, 'field': 'SignInAudience', 'value': 'AzureADMultipleOrgs',
+                        'sourceSha256': source_digest, 'locator': 'signInAudience'},
+                       {'appId': CLIENT, 'field': 'IdentifierUris', 'value': [],
+                        'sourceSha256': source_digest, 'locator': 'identifierUris'}],
+        }
+        if change:
+            change(manifest)
+        self.write('configuration.json', manifest)
+        path = self.repo / 'configuration.json'
+        return ('--reviewed-configuration', path,
+                '--reviewed-configuration-sha256', hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def test_reviewed_configuration_keeps_baseline_and_explicit_empty(self):
+        capture, digest = self.capture()
+        base = ('--microsoft-first-party-table', capture, '--microsoft-table-sha256', digest)
+        before = json.loads(self.run_audit(*base))
+        configuration = self.configuration()
+        raw = self.run_audit(*base, *configuration)
+        self.assertEqual(raw, self.run_audit(*configuration, *base))
+        after = json.loads(raw)
+        self.assertEqual(after['pairs'], before['pairs'])
+        client, = after['clients']
+        self.assertEqual(client['after']['SignInAudience']['status'], 'observed')
+        claim, = client['after']['SignInAudience']['claims']
+        self.assertEqual(claim['value'], 'AzureADMultipleOrgs')
+        self.assertEqual(claim['source']['evidenceDate'], '2026-01-01')
+        self.assertNotIn('url', claim['source'])
+        self.assertEqual(client['after']['IdentifierUris']['claims'][0]['value'], [])
+        coverage = after['coverage']['configurationEnrichment']
+        self.assertEqual(coverage['Ownership']['clientsNewlyKnown'], 0)
+        self.assertEqual(coverage['SignInAudience']['clientsNewlyKnown'], 1)
+        self.assertEqual(coverage['IdentifierUris']['clientsNewlyKnown'], 1)
+
+    def test_configuration_rejects_wrong_shapes_sources_and_subject(self):
+        for change in (
+                lambda data: data.update(catalogCommit='0' * 40),
+                lambda data: data.update(sources={}, claims={}),
+                lambda data: data['claims'][0].update(appId=EXCLUDED),
+                lambda data: data['claims'][0].update(value='common'),
+                lambda data: data['claims'][0].update(sourceSha256='0' * 64),
+                lambda data: data['sources'][0].update(evidenceDate='20260101'),
+                lambda data: data['sources'][0].update(kind='publicDocumentation', url='https://example.org:banana/e'),
+                lambda data: data['sources'][0].update(file='../reviewed-capture.json'),
+        ):
+            self.run_audit(*self.configuration(change), success=False)
+
+        def embed_app_id(manifest):
+            capture = self.repo / 'reviewed-capture.json'
+            capture.write_text(f'prefix{CLIENT}a', encoding='utf-8')
+            new_hash = hashlib.sha256(capture.read_bytes()).hexdigest()
+            manifest['sources'][0]['sha256'] = new_hash
+            for claim in manifest['claims']:
+                claim['sourceSha256'] = new_hash
+
+        self.run_audit(*self.configuration(embed_app_id), success=False)
+
+        def use_outside_cohort_app(manifest):
+            self.write('reviewed-capture.json', {'appId': EXCLUDED, 'signInAudience': 'AzureADMultipleOrgs'})
+            new_hash = hashlib.sha256((self.repo / 'reviewed-capture.json').read_bytes()).hexdigest()
+            manifest['sources'][0]['sha256'] = new_hash
+            for claim in manifest['claims']:
+                claim.update(appId=EXCLUDED, sourceSha256=new_hash)
+
+        self.run_audit(*self.configuration(use_outside_cohort_app), success=False)
+        args = self.configuration()
+        (self.repo / 'reviewed-capture.json').write_text('modified', encoding='utf-8')
+        self.run_audit(*args, success=False)
+
     def test_enrichment_preserves_sources_conflicts_and_observed_rows(self):
         capture, digest = self.capture()
         args = ('--microsoft-first-party-table', capture, '--microsoft-table-sha256', digest)

@@ -154,3 +154,46 @@ and call `get_scope_evidence` with the exact client `appId` and `resourceId`.
 Both interfaces return the same schema v2 lookup payload with an `Audit`
 object. Null audit fields indicate that the app or pair is outside the audit.
 An in-cohort pair with no supplied consent events has status `unknown`.
+
+### Add reviewed application configuration
+
+Use `--reviewed-configuration` and `--reviewed-configuration-sha256` with
+the audit command to add independently attributable, exact-AppId facts. The
+review manifest must use `format: TokenForgeReviewedConfigurationEvidence`,
+`schemaVersion: 1` and `catalogCommit` equal to the full audit commit. It has
+two arrays.
+
+- Each `sources` entry supplies `file`, `sha256` and `kind`. Put each UTF-8
+  capture beside the manifest. For `publicDocumentation` and
+  `publicDirectoryReadback` include the source `url`. For
+  `approvedDirectoryReadback`, retain only approved, minimized evidence and
+  omit the URL. Both readback kinds need an `evidenceDate` in `YYYY-MM-DD`
+  form. Use the publication date when a public readback supplies no exact
+  observation date and describe that basis in the review.
+- Each `claims` entry supplies `appId`, `field`, `value`, `sourceSha256` and
+  `locator`. The locator identifies the record, table row or section that the
+  reviewer checked. Confirm the source supports the exact app and field value,
+  and check its origin before counting it as independent evidence. The import
+  checks the pins, input shape and exact AppId presence in the capture. The
+  reviewer establishes whether the source actually supports the claim.
+
+Use the configured `SignInAudience` enum from a registration or an explicit
+directory readback. A successful personal-account sign-in can leave the exact
+enum unknown. `IdentifierUris` describes the application registration. A login
+hostname, tenant-local service principal name, or access token audience alone
+does not establish that property. A reviewed explicit empty URI array is an
+observed value. Omitted properties remain unknown if no other claim supplies
+them. Keep source dates on all historical readbacks.
+
+Pass the manifest and its reviewed digest alongside the baseline inputs in the
+audit recipe above. Inspect `.coverage.configurationEnrichment` for the change
+from that baseline, including new evidence, first known values, and conflicts.
+Use the same v3 manifest recipe to bind the updated audit for CLI and MCP.
+
+At `d897aae`, a second pass over 12 retained public captures added dated
+`SignInAudience` evidence for 20 clients and first ownership evidence for 15.
+The [2020 tenant reference](https://www.rickvanrousselt.com/blog/azure-default-service-principals-reference-table/)
+and [2024 Azure CLI readback](https://github.com/Azure/azure-cli/issues/28628#issuecomment-2019213567)
+provided the audience values. The first source's date is its publication date.
+No new registration-level identifier URIs or approved tenant consent events
+qualified. All 478 historical token observations and 276 pairs carried through.

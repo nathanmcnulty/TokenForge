@@ -2,6 +2,7 @@
 """Build a private, offline audit of the verified clients in a pinned scope ledger."""
 
 import argparse
+from datetime import date
 import hashlib
 from html.parser import HTMLParser
 from importlib import import_module
@@ -9,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from urllib.parse import urlsplit
 
 from tokenforge_offline_catalog import (
     OfflineCatalog, SUPPLEMENTAL_SCOPE_PATH, WEEKLY_SCOPE_PATH, app_id_is_canonical,
@@ -20,8 +22,12 @@ build_coverage = import_module('Measure-TokenForgeVerifiedCoverage').build_repor
 grant_replay = import_module('Replay-TokenForgeGrantConsentAudit')
 MICROSOFT_TABLE = 'https://learn.microsoft.com/en-us/power-platform/admin/apps-to-allow'
 MAX_TABLE_BYTES = 2 * 1024 * 1024
+MAX_CONFIGURATION_BYTES = 8 * 1024 * 1024
 FIELDS = ('Name', 'Ownership', 'SignInAudience', 'PublicClient', 'RedirectUris', 'IdentifierUris')
 METADATA_CLAIM_FIELDS = ('Name', 'PublicClient', 'RedirectUris', 'IdentifierUris')
+AUDIENCES = ('AzureADMyOrg', 'AzureADMultipleOrgs', 'AzureADandPersonalMicrosoftAccount',
+             'PersonalMicrosoftAccount')
+CAPTURE_APP_ID = re.compile(r'(?<![\w-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\w-])')
 
 
 class FirstPartyTable(HTMLParser):
@@ -79,8 +85,8 @@ def microsoft_apps(path, expected_sha256):
     return apps
 
 
-def add_claim(fields, field, value, source):
-    if value is None or value == '' or value == []:
+def add_claim(fields, field, value, source, *, explicit_empty=False):
+    if value is None or value == '' or (value == [] and not explicit_empty):
         return
     if field in ('RedirectUris', 'IdentifierUris'):
         if not isinstance(value, list) or not all(isinstance(uri, str) and uri for uri in value):
@@ -113,6 +119,84 @@ def count_fields(clients, phase):
     } for field in FIELDS}
 
 
+def pinned_configuration_bytes(path, digest):
+    if not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest) or not path.is_file():
+        raise ValueError('Configuration evidence requires a regular file and lowercase SHA-256')
+    with path.open('rb') as stream:
+        raw = stream.read(MAX_CONFIGURATION_BYTES + 1)
+    if len(raw) > MAX_CONFIGURATION_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError(f'Configuration evidence exceeds the limit or differs from its pin: {path.name}')
+    return raw.decode('utf-8')
+
+
+def read_configuration(path, digest, revision):
+    manifest = decode(pinned_configuration_bytes(path, digest))
+    if (manifest['format'] != 'TokenForgeReviewedConfigurationEvidence'
+            or type(manifest['schemaVersion']) is not int or manifest['schemaVersion'] != 1
+            or manifest['catalogCommit'] != revision
+            or not isinstance(manifest['sources'], list) or not isinstance(manifest['claims'], list)):
+        raise ValueError('Configuration review format or catalog pin is invalid')
+    by_source = {}
+    for item in manifest['claims']:
+        app_id, field, value = (item[key] for key in ('appId', 'field', 'value'))
+        location = item['locator']
+        if (not app_id_is_canonical(app_id) or field not in FIELDS
+                or not isinstance(location, str) or not location.strip()
+                or value is None or value == '' or (value == [] and field not in ('RedirectUris', 'IdentifierUris'))
+                or (field == 'SignInAudience' and value not in AUDIENCES)):
+            raise ValueError('Invalid reviewed configuration claim')
+        by_source.setdefault(item['sourceSha256'], []).append((app_id, field, value, location))
+
+    sources = {}
+    claims = {}
+    for item in manifest['sources']:
+        filename = item['file']
+        if (not isinstance(filename, str) or Path(filename).name != filename
+                or '\\' in filename or filename in ('.', '..')):
+            raise ValueError('Configuration captures must be beside the review manifest')
+        source_hash = item['sha256']
+        if source_hash in sources:
+            raise ValueError('Duplicate configuration capture digest')
+        capture_path = path.parent / filename
+        if capture_path.is_symlink():
+            raise ValueError('Configuration captures must be regular local files')
+        kind = item['kind']
+        source = {'kind': kind, 'sha256': source_hash}
+        if kind in ('publicDocumentation', 'publicDirectoryReadback'):
+            address = item['url']
+            url = urlsplit(address)
+            if (url.scheme != 'https' or not url.hostname or url.username is not None
+                    or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in address)
+                    or '\\' in url.netloc or url.netloc.endswith(':') or url.port == 0):
+                raise ValueError('Public configuration sources require an HTTPS URL')
+            source['url'] = address
+        elif kind != 'approvedDirectoryReadback' or 'url' in item:
+            raise ValueError('Invalid configuration source kind')
+        if kind.endswith('Readback') or 'evidenceDate' in item:
+            day = item['evidenceDate']
+            if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+                raise ValueError('Configuration evidence dates must have YYYY-MM-DD form')
+            source['evidenceDate'] = day
+        sources[source_hash] = source
+        rows = by_source.pop(source_hash, ())
+        raw = pinned_configuration_bytes(capture_path, source_hash).lower()
+        expected = {row[0] for row in rows}
+        for match in CAPTURE_APP_ID.finditer(raw):
+            expected.discard(match[0])
+            if not expected:
+                break
+        if expected:
+            raise ValueError('Exact AppId is missing from its reviewed capture')
+        for app_id, field, value, location in rows:
+            claims.setdefault(app_id, []).append((field, value, {**source, 'locator': location}))
+    if by_source:
+        raise ValueError('Reviewed configuration claims reference an unlisted capture')
+    return claims, {
+        'kind': 'reviewedConfigurationEvidence', 'sha256': digest,
+        'sources': [sources[key] for key in sorted(sources)],
+    }
+
+
 def read_consent(path):
     if not path.is_file():
         raise ValueError('The approved grant audit must be a regular file')
@@ -129,7 +213,8 @@ def read_consent(path):
     }
 
 
-def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None):
+def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
+                configuration=None, configuration_source=None):
     paths = sorted(path for path in regular_files(catalog)
                    if WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path))
     ledger = build_coverage(catalog, paths, ())
@@ -152,6 +237,8 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
 
     clients = []
     declared = {}
+    configuration = configuration or {}
+    configuration_baseline = []
     for app_id in sorted({key[0] for key in pairs}):
         fields = {field: [] for field in FIELDS}
         verification = evidence[app_id]
@@ -179,16 +266,20 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
         for name in sorted(additional_apps.get(app_id, ())):
             add_claim(fields, 'Name', name, additional_source)
             add_claim(fields, 'Ownership', 'Microsoft', additional_source)
+        if configuration_source:
+            configuration_baseline.append({'after': describe(fields)})
+        for field, value, source in configuration.get(app_id, ()):
+            add_claim(fields, field, value, source, explicit_empty=True)
         clients.append({'AppId': app_id, 'catalogVerification': verification,
                         'before': before, 'after': describe(fields)})
 
     before = count_fields(clients, 'before')
     after = count_fields(clients, 'after')
-    return {
+    report = {
         'format': 'TokenForgeObservedClientAudit', 'schemaVersion': 1,
         'catalog': ledger['catalog'],
         'scopeSources': scope['sources'],
-        'additionalSources': [source for source in (additional_source, consent_source) if source],
+        'additionalSources': [source for source in (additional_source, consent_source, configuration_source) if source],
         'clients': clients,
         'pairs': [{'AppId': app_id, 'ResourceId': resource_id,
                    'publishedPermissionClaims': declared.get((app_id, resource_id), []),
@@ -218,6 +309,20 @@ def build_audit(catalog, additional_apps, additional_source, consent=(), consent
         },
         'disclaimer': scope['disclaimer'],
     }
+    if configuration_source:
+        scoped_clients = {client['AppId'] for client in clients}
+        if outside := set(configuration) - scoped_clients:
+            raise ValueError(f'Reviewed configuration includes AppIds outside this cohort: {", ".join(sorted(outside))}')
+        prior = count_fields(configuration_baseline, 'after')
+        report['coverage']['configurationEnrichment'] = {
+            field: {'before': prior[field], 'after': after[field],
+                    'clientsWithNewEvidence': sum(
+                        client['after'][field]['claims'] != baseline['after'][field]['claims']
+                        for client, baseline in zip(clients, configuration_baseline)),
+                    'clientsNewlyKnown': prior[field]['unknown'] - after[field]['unknown']}
+            for field in FIELDS
+        }
+    return report
 
 
 def main():
@@ -228,9 +333,14 @@ def main():
     parser.add_argument('--microsoft-table-sha256')
     parser.add_argument('--approved-grant-audit', type=Path,
                         help='Local operator-approved, minimized schema v2 audit from one tenant')
+    parser.add_argument('--reviewed-configuration', type=Path,
+                        help='Local exact-AppId claim review referencing hash-pinned captures')
+    parser.add_argument('--reviewed-configuration-sha256')
     args = parser.parse_args()
     if bool(args.microsoft_first_party_table) != bool(args.microsoft_table_sha256):
         parser.error('Supply the Microsoft Learn capture and its independently recorded SHA-256 together')
+    if bool(args.reviewed_configuration) != bool(args.reviewed_configuration_sha256):
+        parser.error('Supply the reviewed configuration manifest and its independently recorded SHA-256 together')
     try:
         catalog = OfflineCatalog(args.catalog_repo, args.catalog_commit)
         apps = {}
@@ -240,7 +350,11 @@ def main():
             source = {'kind': 'microsoftFirstPartyTable', 'url': MICROSOFT_TABLE,
                       'sha256': args.microsoft_table_sha256}
         consent, consent_source = read_consent(args.approved_grant_audit) if args.approved_grant_audit else ((), None)
-        report = build_audit(catalog, apps, source, consent, consent_source)
+        configuration, configuration_source = ({}, None)
+        if args.reviewed_configuration:
+            configuration, configuration_source = read_configuration(
+                args.reviewed_configuration, args.reviewed_configuration_sha256, args.catalog_commit)
+        report = build_audit(catalog, apps, source, consent, consent_source, configuration, configuration_source)
         print(json.dumps(report, sort_keys=True, indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f'error: {exc}\n')

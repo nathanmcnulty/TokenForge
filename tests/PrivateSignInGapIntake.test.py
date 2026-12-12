@@ -88,7 +88,8 @@ class PrivateIntakeTests(unittest.TestCase):
             del captures['resources'][f.VERIFIED]
         evidence = {}
         conflicts = {}
-        receipt = f.delta.compare(self.nonverified, stamps, lambda: ledger, lambda name, _: captures[name],
+        receipt = f.delta.compare(self.nonverified, stamps, lambda: ledger,
+                                  lambda name, _: f.projection(captures[name]),
                                   evidence, conflicts)
         return {'format': 'TokenForgePublicCatalogDelta', 'schemaVersion': 1, 'baselineCommit': self.commit,
                 **receipt, 'claimChanges': f.delta.backlog_claim_changes(receipt, evidence),

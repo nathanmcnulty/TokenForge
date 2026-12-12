@@ -73,6 +73,44 @@ class AssemblyTests(unittest.TestCase):
         self.assertNotIn('synthetic-private', result.stdout)
         self.unchanged()
 
+    def test_in_memory_snapshot_uses_producer_row_limit(self):
+        driver = self.repo / 'snapshot.ps1'
+        driver.write_text("""
+param($Producer, $Repository, $Commit, $Start, $End, $App, [int]$Count)
+$rows = @(for ($i = 0; $i -lt $Count; $i++) {
+    @{ id = "fixture-$i"; createdDateTime = $Start; appId = $App; isInteractive = $true }
+})
+& $Producer -CatalogRepository $Repository -CatalogCommit $Commit -Since $Start -Until $End `
+    -SnapshotRows $rows -MaxInMemoryRows $Count
+""")
+        path = self.repo / 'snapshot.json'
+        for rows in (1_000, 1_001, 10_000):
+            with self.subTest(rows=rows):
+                producer = subprocess.run(
+                    ['pwsh', '-NoProfile', '-File', str(driver),
+                     str(ROOT/'scripts/Find-TokenForgeSignInCatalogGaps.ps1'), str(self.repo), self.commit,
+                     SINCE, MIDDLE, fixtures.NEW, str(rows)], capture_output=True, timeout=30)
+                self.assertEqual(producer.returncode, 0, producer.stderr.decode())
+                path.write_bytes(producer.stdout)
+                result = self.merge(path, end=MIDDLE)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                assembly = json.loads(result.stdout)
+                self.assertEqual(assembly['Inputs'][0]['UniqueEvents'], rows)
+                self.assertEqual(assembly['Candidates'][0]['Count'], rows)
+
+        document = json.loads(path.read_bytes())
+        document['Source'] = 'LocalPageReplay'
+        path.write_text(json.dumps(document))
+        result = self.merge(path, end=MIDDLE)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(result.stdout)
+        document['Source'] = 'InMemorySnapshot'
+        document['Windows'][0]['UniqueEvents'] = 100_001
+        path.write_text(json.dumps(document))
+        result = self.merge(path, end=MIDDLE)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(result.stdout)
+
     def test_multipage_window_complete_interrupted_and_replacement(self):
         first = {'id': 'synthetic-private-first', 'appId': fixtures.NEW, 'resourceId': fixtures.TARGET,
                  'createdDateTime': SINCE, 'isInteractive': True}

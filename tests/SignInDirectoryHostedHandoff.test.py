@@ -19,7 +19,7 @@ from candidate_metadata import principal_url
 from collect import CATALOG_COMMIT, GRAPH_EVENTS, REPOSITORY, REPOSITORY_ID, WORKFLOW_REF, handoff_identity, intervals, utc
 from coverage_gaps import receipt_span
 from directory_provisioning import DIRECTORY_PATH, valid_directory_link
-from handoff import open_envelope
+from handoff import MAX_PAYLOAD, open_envelope
 from report import OWNER_ID, body_for, validate_handoff
 import review_ci
 
@@ -501,6 +501,113 @@ with (patch.object(http.client.HTTPConnection, 'connect', side_effect=AssertionE
 
 
 class HandoffTimingFailureTests(unittest.TestCase):
+    def test_combined_cli_reports_capacity_refusal_before_enrichment(self):
+        entry = ROOT / 'examples' / 'signin-review' / 'review_ci.py'
+
+        def get(url):
+            self.assertNotIn('/servicePrincipals', url)
+            predicate = parse_qs(urlsplit(url).query)['$filter'][0]
+            if 'createdDateTime ge 2026-01-29' in predicate and "t eq 'interactiveUser'" in predicate:
+                return {'value': [{'createdDateTime': '2026-01-29T12:00:00Z',
+                                   'signInEventTypes': ['interactiveUser'], 'appId': ONLY_SIGNIN}]}
+            return {'value': []}
+
+        with TemporaryDirectory() as folder:
+            output = Path(folder) / 'github-output'
+            env = ENV | {'GITHUB_EVENT_NAME': 'schedule', 'GITHUB_OUTPUT': str(output),
+                         'GITHUB_STEP_SUMMARY': str(Path(folder) / 'summary')}
+            stdout = StringIO()
+            with (redirect_stdout(stdout), patch.dict(os.environ, env, clear=True),
+                  patch.object(sys, 'argv', [str(entry), 'collect-directory']),
+                  patch('collect.pinned_catalog_app_ids', return_value=set()),
+                  patch('collect.collection_end', return_value=END),
+                  patch('workload_http.graph_reader', return_value=get),
+                  patch('handoff.MAX_PAYLOAD', 100), patch('handoff.seal') as seal):
+                with self.assertRaises(SystemExit) as error:
+                    runpy.run_path(str(entry), run_name='__main__')
+            self.assertEqual(error.exception.code, review_ci.CAPACITY_MESSAGE)
+            self.assertFalse(output.exists())
+            seal.assert_not_called()
+        receipt = json.loads(stdout.getvalue().splitlines()[-1].removeprefix('Graph discovery handoff receipt '))
+        self.assertEqual(receipt['stages'].keys(), {'enrichment'})
+        enrichment = receipt['stages']['enrichment']
+        self.assertEqual(enrichment['status'], 'incomplete')
+        self.assertEqual(enrichment['candidateCount'], 1)
+        self.assertEqual(enrichment['lookupCount'], 0)
+        self.assertEqual(enrichment['guaranteedFitCount'], 0)
+
+    def test_handoff_capacity_preserves_fitting_cohorts_and_stops_on_proven_overflow(self):
+        end = END.replace(hour=4, minute=5, second=6)
+        envelope = json.loads(signins())
+        envelope.update(since=utc(next(iter(intervals(end, 30)))[0]), until=utc(end))
+        envelope['directoryCoverage'] = {
+            'status': 'requested-windows-terminal;retention-unknown',
+            'windows': [{'since': utc(start), 'until': utc(stop), 'unresolvedAppIdRows': 100000}
+                        for start, stop in intervals(end, 30)],
+        }
+        app_ids = [f'00000000-0000-4000-8000-{index:012x}' for index in range(1, 1001)]
+        label = ['sign-in and provisioning', 'multi-tenant and personal', 'verified publisher']
+
+        def expected(ids):
+            value = envelope | {'appIds': ids, 'labels': dict.fromkeys(ids, label)}
+            return json.dumps(value, separators=(',', ':')).encode()
+
+        first_size = len(expected(app_ids[:1]))
+        next_size = len(expected(app_ids[:2])) - first_size
+        capacity = 1 + (MAX_PAYLOAD - first_size) // next_size
+        fitting = app_ids[:capacity]
+        overflow = app_ids[:capacity + 1]
+        self.assertLess(capacity + 2, len(app_ids))
+        self.assertLessEqual(len(expected(fitting)), MAX_PAYLOAD)
+        self.assertGreater(len(expected(overflow)), MAX_PAYLOAD)
+
+        for extra, exclude in ((0, False), (2, True), (2, False)):
+            with self.subTest(extra=extra, exclude=exclude), TemporaryDirectory() as folder:
+                candidates = app_ids[:capacity + extra]
+                current = envelope | {'appIds': candidates}
+                urls = {principal_url(app): app for app in candidates}
+                excluded = set(candidates[capacity:]) if exclude else set()
+
+                def principal(url):
+                    app = urls[url]
+                    return {'appId': app, 'verifiedPublisher': {'verifiedPublisherId': '123'},
+                            'signInAudience': ('AzureADMyOrg' if app in excluded
+                                               else 'AzureADandPersonalMicrosoftAccount')}
+
+                def seal(raw, env, recipient, **options):
+                    validate_handoff(raw, env, **options)
+                    self.assertEqual(raw, expected(fitting))
+                    return b'sealed-fixture'
+
+                output = Path(folder) / 'github-output'
+                env = ENV | {'GITHUB_OUTPUT': str(output), 'TF_HANDOFF_RECIPIENT': 'fixture'}
+                get = Mock(side_effect=principal)
+                stages = {}
+                with patch.object(review_ci, 'seal', side_effect=seal) as encrypt:
+                    if extra and not exclude:
+                        with self.assertRaisesRegex(review_ci.HandoffCapacityExceeded, 'Candidate handoff exceeds its capacity'):
+                            review_ci.write_handoff(env, current, set(candidates), get, directory=True, stages=stages)
+                        self.assertEqual(stages.keys(), {'enrichment'})
+                        self.assertEqual(stages['enrichment']['status'], 'incomplete')
+                        self.assertEqual(stages['enrichment']['lookupCount'], capacity + 1)
+                        self.assertEqual(stages['enrichment']['retainedPayloadBytes'], len(expected(overflow)))
+                        encrypt.assert_not_called()
+                        self.assertFalse(output.exists())
+                        self.assertNotIn('labels', current)
+                    else:
+                        review_ci.write_handoff(env, current, set(candidates), get, directory=True, stages=stages)
+                        self.assertEqual(stages.keys(), {'enrichment', 'seal', 'write'})
+                        self.assertEqual(stages['enrichment']['status'], 'completed')
+                        self.assertEqual(stages['enrichment']['lookupCount'], len(candidates))
+                        self.assertEqual(stages['enrichment']['retainedPayloadBytes'], len(expected(fitting)))
+                        self.assertEqual(current['appIds'], fitting)
+                        self.assertEqual(output.read_bytes(), b'ciphertext=' + base64.b64encode(b'sealed-fixture') + b'\n')
+                    metrics = stages['enrichment']
+                    self.assertEqual(get.call_count, metrics['lookupCount'])
+                    self.assertEqual(metrics['candidateCount'], len(candidates))
+                    self.assertEqual(metrics['guaranteedFitCount'], capacity)
+                    self.assertEqual(metrics['payloadLimitBytes'], MAX_PAYLOAD)
+
     def test_seal_failure_preserves_coverage_and_omits_write_stage(self):
         with TemporaryDirectory() as folder:
             output = Path(folder) / 'github-output'

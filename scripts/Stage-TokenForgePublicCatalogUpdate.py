@@ -97,6 +97,11 @@ def promote(app_id, previous, receipts, when):
                 'Result': 'MicrosoftOwner', 'GraphErrorCode': None,
                 'OwnerOutsideTargetTenant': None, 'ServicePrincipalType': None,
                 'ReviewedEvidenceIds': sorted(receipts)}
+    if previous is not None:
+        previous_evidence = previous.get('Evidence') or {}
+        if previous_evidence.get('SignInAudience') and previous_evidence.get('AudienceReviewedEvidenceIds'):
+            evidence.update(SignInAudience=previous_evidence['SignInAudience'],
+                            AudienceReviewedEvidenceIds=previous_evidence['AudienceReviewedEvidenceIds'])
     return record, evidence
 
 
@@ -130,8 +135,10 @@ def apply_case(app_id, case, bindings, verified, excluded, ledger, when):
         else:
             evidence = excluded[app_id].get('Evidence') or {}
             index = 1
-        if evidence.get('SignInAudience') != audience:
-            evidence.update(SignInAudience=audience, AudienceReviewedEvidenceIds=sorted(audiences))
+        audience_ids = sorted(audiences)
+        if (evidence.get('SignInAudience') != audience or
+                evidence.get('AudienceReviewedEvidenceIds') != audience_ids):
+            evidence.update(SignInAudience=audience, AudienceReviewedEvidenceIds=audience_ids)
             if index == 1:
                 excluded[app_id]['Evidence'] = evidence
             changed.add(index)

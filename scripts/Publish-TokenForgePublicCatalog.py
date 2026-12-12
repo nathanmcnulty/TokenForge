@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 
-from tokenforge_offline_catalog import OfflineCatalog, decode
+from tokenforge_offline_catalog import OfflineCatalog, unique
 
 
 DATA_URL = 'https://github.com/nathanmcnulty/TokenForge.git'
@@ -18,6 +18,13 @@ CATALOG_FILES = (
     'applications.non-verified.json',
     'applications.verified-evidence.json',
 )
+CATALOG_CONTRACTS = (
+    ('TokenForgeApplicationMetadata', 2),
+    ('TokenForgeNonVerifiedApplications', 1),
+    ('TokenForgeVerifiedApplicationEvidence', 1),
+)
+MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024
+MAX_SNAPSHOT_DEPTH = 64
 
 
 def canonical_json(value):
@@ -25,30 +32,127 @@ def canonical_json(value):
                        allow_nan=False) + '\n').encode()
 
 
+def reject_json_constant(value):
+    raise ValueError(f'Invalid JSON constant: {value}')
+
+
+def validate_depth(value, depth=1):
+    if depth > MAX_SNAPSHOT_DEPTH:
+        raise ValueError('Catalog JSON exceeds the native reader depth limit')
+    children = value.values() if isinstance(value, dict) else value
+    for child in children:
+        if isinstance(child, (dict, list)):
+            validate_depth(child, depth + 1)
+
+
+def nullable_field(row, name, expected_type):
+    value = row.get(name)
+    if value is not None and type(value) is not expected_type:
+        raise ValueError(f'Invalid {name} field')
+    if isinstance(value, str):
+        value.encode('utf-8', errors='strict')
+    return value
+
+
+def validate_observation(observation, *, verified):
+    if not isinstance(observation, dict):
+        raise ValueError('Evidence must be an object')
+    for field in ('EvidenceSource', 'ObservedAtUtc'):
+        value = nullable_field(observation, field, str)
+        if verified and (value is None or not value.strip()):
+            raise ValueError(f'Verified evidence requires nonempty {field}')
+    nullable_field(observation, 'OwnerOutsideTargetTenant', bool)
+    for field in ('Result', 'GraphErrorCode', 'ServicePrincipalType'):
+        nullable_field(observation, field, str)
+
+
+def validate_application(app_id, application):
+    if not isinstance(application, dict):
+        raise ValueError('Catalog application must be an object')
+    record_id = application.get('AppId')
+    if not isinstance(record_id, str) or record_id.lower() != app_id:
+        raise ValueError('Catalog AppId mismatch')
+    records = application.get('Records')
+    if not isinstance(records, dict):
+        raise ValueError('Catalog application Records must be an object')
+    for record in records.values():
+        attributes = record.get('Attributes') if isinstance(record, dict) else None
+        if not isinstance(attributes, dict):
+            raise ValueError('Catalog record Attributes must be an object')
+        nullable_field(record, 'LastSeenAt', str)
+        for conflict in nullable_field(attributes, 'MetadataConflicts', list) or ():
+            if (not isinstance(conflict, dict) or not isinstance(conflict.get('Field'), str)
+                    or not isinstance(conflict.get('Values'), list)):
+                raise ValueError('Invalid MetadataConflicts entry')
+        for claim in nullable_field(attributes, 'SourceClaims', list) or ():
+            if not isinstance(claim, dict):
+                raise ValueError('SourceClaims entries must be objects')
+            nullable_field(claim, 'Name', str)
+            nullable_field(claim, 'SourceName', str)
+            for grant in nullable_field(claim, 'Grants', list) or ():
+                if not isinstance(grant, dict):
+                    raise ValueError('Grants entries must be objects')
+                nullable_field(grant, 'ResourceId', str)
+                for scope in nullable_field(grant, 'Scopes', list) or ():
+                    if scope is not None:
+                        if not isinstance(scope, str):
+                            raise ValueError('Scopes entries must be strings or null')
+                        scope.encode('utf-8', errors='strict')
+
+
+def validate_applications(applications, *, verified):
+    for app_id, row in applications.items():
+        try:
+            if verified:
+                validate_application(app_id, row)
+            else:
+                if not isinstance(row, dict):
+                    raise ValueError('Non-verified application must be an object')
+                validate_application(app_id, row.get('CatalogRecord'))
+                nullable_field(row, 'Disposition', str)
+                nullable_field(row, 'Reason', str)
+                observation = nullable_field(row, 'Evidence', dict)
+                if observation is not None:
+                    validate_observation(observation, verified=False)
+        except ValueError as exc:
+            raise ValueError(f'{app_id}: {exc}') from exc
+
+
 class PublicCatalogReview(OfflineCatalog):
     def snapshot(self):
         documents = []
         hashes = {}
-        for name in CATALOG_FILES:
+        for name, (format_name, version) in zip(CATALOG_FILES, CATALOG_CONTRACTS):
             entry = self._read('ls-tree', self.commit, '--', name).split()
             if len(entry) != 4 or entry[:2] != [b'100644', b'blob']:
                 raise ValueError(f'{name} must be a regular, non-executable file')
             content = self._read('cat-file', 'blob', self.commit + ':' + name)
-            document = decode(content)
-            if not isinstance(document, dict):
-                raise ValueError(f'{name} must contain a JSON object')
+            if len(content) > MAX_SNAPSHOT_BYTES:
+                raise ValueError(f'{name} exceeds the native reader size limit')
+            try:
+                document = json.loads(content.decode('utf-8-sig'), object_pairs_hook=unique,
+                                      parse_constant=reject_json_constant)
+            except (ValueError, RecursionError) as exc:
+                raise ValueError(f'{name} contains invalid catalog JSON') from exc
+            if (not isinstance(document, dict) or document.get('Format') != format_name
+                    or type(document.get('SchemaVersion')) is not int or document['SchemaVersion'] != version
+                    or not isinstance(document.get('Applications'), dict)):
+                raise ValueError(f'{name} has an unsupported catalog format')
+            validate_depth(document)
             documents.append(document)
             hashes[name] = hashlib.sha256(content).hexdigest()
 
-        verified = self.partition(True)['Applications']
-        non_verified = self.partition(False)['Applications']
-        evidence = self.verified_evidence()
+        verified, non_verified, evidence = (document['Applications'] for document in documents)
         self.app_ids(verified, non_verified)
-        if not isinstance(evidence, dict) or verified.keys() != evidence.keys():
+        if verified.keys() != evidence.keys():
             raise ValueError('Verified application IDs must exactly match verified evidence IDs')
-        if any(not isinstance(record, dict)
-               for records in (verified, non_verified, evidence) for record in records.values()):
-            raise ValueError('Catalog application and evidence records must be objects')
+        validate_applications(verified, verified=True)
+        validate_applications(non_verified, verified=False)
+        for app_id, observation in evidence.items():
+            try:
+                validate_observation(observation, verified=True)
+            except ValueError as exc:
+                raise ValueError(f'{app_id}: {exc}') from exc
         return documents, hashes
 
 

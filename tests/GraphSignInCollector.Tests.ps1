@@ -125,6 +125,11 @@ Describe 'Attended Graph beta sign-in collection' {
         $agg.Candidates.Identifier | Should -Contain $novel
         $last = (Get-Content (Join-Path $checkpoint $run.Windows[3].Receipt) -Raw | ConvertFrom-Json -AsHashtable -DateKind String).Aggregate
         $last.Windows[0].UniqueEvents | Should -Be 0
+        $global:TokenForgeSignInMock.Calls.Clear()
+        $resumed = Get-Run @{}
+        $resumed.CollectionComplete | Should -BeTrue
+        $resumed.Windows.Status | Should -Be @('Resumed','Resumed','Resumed','Resumed')
+        $global:TokenForgeSignInMock.Calls.Count | Should -Be 0
     }
 
     It 'retries the same address for a bounded Retry-After and does not inherit caller defaults' {
@@ -247,6 +252,47 @@ Describe 'Attended Graph beta sign-in collection' {
         Set-Content $file (ConvertTo-Json -InputObject $data -Depth 16)
         $global:TokenForgeSignInMock.Calls.Clear()
         (Get-Run $option).Windows[0].Status | Should -Be 'InvalidCheckpoint'
+        $global:TokenForgeSignInMock.Calls.Count | Should -Be 0
+    }
+
+    It 'rejects inconsistent completed checkpoint evidence and preserves the rejected checkpoint' {
+        $option=@{EventType=@('interactiveUser');Until=[DateTimeOffset]'2026-01-06T00:00:00Z'}
+        Add-Page @{value=@((New-Row 'synthetic-private-first' interactiveUser '2026-01-05T23:20:00Z'),
+            (New-Row 'synthetic-private-last' interactiveUser '2026-01-05T23:35:00Z'))}
+        $run = Get-Run $option
+        $run.CollectionComplete | Should -BeTrue
+        $file = Join-Path $checkpoint $run.Windows[0].Receipt
+        $original = Get-Content $file -Raw
+        $global:TokenForgeSignInMock.Calls.Clear()
+        foreach ($change in @(
+            { param($aggregate) $aggregate.Windows[0].Status = @('Complete') },
+            { param($aggregate) $aggregate.Windows[0].MalformedEvents = 1 },
+            { param($aggregate) $aggregate.Windows[0].DuplicateEvents = 999 },
+            { param($aggregate) $aggregate.Windows[0].UnusableAppIds = 1 },
+            { param($aggregate) $aggregate.Windows[0].UnusableGraphResourceIds = '0' },
+            { param($aggregate) $aggregate.Candidates = @($null) },
+            { param($aggregate) $aggregate.Candidates += $aggregate.Candidates[0] },
+            { param($aggregate) $aggregate.Candidates[0].Identifier = '11111111-1111-4111-8111-111111111111' },
+            { param($aggregate) $aggregate.Candidates[0].LastObservedAt = $aggregate.UntilExclusive },
+            { param($aggregate) $aggregate.Candidates[0].FirstObservedAt = '2026-01-05T23:40:00.0000000+00:00' },
+            { param($aggregate) $aggregate.Candidates[0].EventTypeCounts = @{nonInteractiveUser=2} },
+            { param($aggregate) $aggregate.Candidates[0].EventTypeCounts = @{interactiveUser=1} }
+        )) {
+            $receipt = ConvertFrom-Json -InputObject $original -AsHashtable -DateKind String
+            & $change $receipt.Aggregate
+            $changed = ConvertTo-Json -InputObject $receipt -Depth 16
+            Set-Content $file $changed -NoNewline
+            $invalid = Get-Run $option
+            $invalid.Windows[0].Status | Should -Be 'InvalidCheckpoint'
+            $invalid.CollectionComplete | Should -BeFalse
+            (Get-Content $file -Raw) | Should -BeExactly $changed
+        }
+        $duplicateKey = $original.Replace('"UniqueEvents": 2,','"UniqueEvents": 3, "UniqueEvents": 2,')
+        $duplicateKey | Should -Not -BeExactly $original
+        Set-Content $file $duplicateKey -NoNewline
+        $invalid = Get-Run $option
+        $invalid.Windows[0].Status | Should -Be 'InvalidCheckpoint'
+        $invalid.CollectionComplete | Should -BeFalse
         $global:TokenForgeSignInMock.Calls.Count | Should -Be 0
     }
 

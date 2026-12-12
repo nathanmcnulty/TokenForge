@@ -62,6 +62,23 @@ Describe 'Saved evidence candidate integrity and offline recovery' {
   $v=Read-TfCandidateJson "$($f.Options.OutputPath)/validation.json"
   $v.InFlightUnknownCells|Should -Be 1;$v.TerminalCells|Should -Be 0;$v.ScopeObservations|Should -Be 1
  }
+ It 'selects the last input attempt at equal times, even when an older attempt follows' {
+  $started=$f.Flows.Attempts[0].Clone()
+  $started.AttemptId='33333333-3333-4333-8333-333333333333'
+  $started.Outcome='Started'
+  $older=$f.Flows.Attempts[0].Clone()
+  $older.AttemptId='44444444-4444-4444-8444-444444444444'
+  $older.StartedAt='2025-12-31T23:55:00Z'
+  $older.ObservedAt=$older.StartedAt
+  $f.Flows.Attempts+=@($started,$older)
+  $hash=New-TfDiscoveryCandidate @options
+  $null=Assert-TfDiscoveryCandidate $f.Options.OutputPath $hash
+  $v=Read-TfCandidateJson "$($f.Options.OutputPath)/validation.json"
+  $v.InFlightUnknownCells|Should -Be 1
+  $v.TerminalCells|Should -Be 0
+  $v.FlowObservations|Should -Be 1
+  $v.ScopeObservations|Should -Be 2
+ }
  It 'preserves bounded failure classification without claiming successful cells (<Outcome>)' -ForEach @(
   @{Outcome='SessionPaused';Counter='PausedCells';Terminal=0},
   @{Outcome='RequestBlocked';Counter='RequestBlockedCells';Terminal=1},
@@ -91,6 +108,14 @@ Describe 'Saved evidence candidate integrity and offline recovery' {
  It 'rejects a namespace mismatch inside the selected cohort' {
   $f.Flows.Plans[$f.Hash].TenantFingerprint='9'*64
   {New-TfDiscoveryCandidate @options}|Should -Throw '*namespace*'
+  Test-Path $f.Options.OutputPath|Should -BeFalse
+ }
+ It 'rejects two selected matrices for the same frozen pair' {
+  $other=$f.Flows.Plans[$f.Hash].Clone()
+  $other.Cells=@(@{Protocol='OAuth2V2Pkce';Spa=$false;RedirectFingerprint=('9'*64)})
+  $otherHash=& (Get-Module TokenForge) {param($p) Get-TokenForgeFlowPlanHash $p} $other
+  $f.Flows.Plans[$otherHash]=$other
+  {New-TfDiscoveryCandidate @options}|Should -Throw '*Multiple flow matrices*'
   Test-Path $f.Options.OutputPath|Should -BeFalse
  }
  It 'rejects full-history corruption before creating a candidate' {

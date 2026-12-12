@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,6 +19,16 @@ publisher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publisher)
 
 APP_ID = '00000001-0000-0000-c000-000000000000'
+OTHER_APP_ID = '00000002-0000-0000-c000-000000000000'
+NATIVE = os.environ.get('TOKENFORGE_TEST_NATIVE')
+
+
+def application(app_id=APP_ID):
+    return {'AppId': app_id, 'Records': {'Discovery///': {'Attributes': {}}}}
+
+
+def excluded(app_id=APP_ID, disposition='Pending'):
+    return {'CatalogRecord': application(app_id), 'Disposition': disposition}
 
 
 class PublicCatalogPublication(unittest.TestCase):
@@ -57,7 +68,7 @@ class PublicCatalogPublication(unittest.TestCase):
         return self.git('rev-parse', 'HEAD')
 
     def candidate(self):
-        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: {'Disposition': 'Unverified'}})
+        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: excluded(disposition='Unverified')})
         commit = self.commit('Add a public candidate')
         receipt = publisher.review(self.repo, self.parent, commit)
         return commit, receipt
@@ -95,7 +106,7 @@ class PublicCatalogPublication(unittest.TestCase):
                     self.assertEqual(publisher.remote_tip(self.repo), self.parent)
 
     def test_rejects_extra_gitlink_when_git_ignores_submodules(self):
-        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: {'Disposition': 'Pending'}})
+        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: excluded()})
         self.git('add', '.')
         self.git('update-index', '--add', '--cacheinfo', f'160000,{self.parent},unreviewed-submodule')
         candidate = self.commit_index('Add a catalog entry and an unrelated gitlink')
@@ -110,7 +121,7 @@ class PublicCatalogPublication(unittest.TestCase):
         self.assertEqual(publisher.remote_tip(self.repo), self.parent)
         self.git('push', self.remote, f'{candidate}:{publisher.DATA_REF}')
         self.git('reset', '--hard', self.parent)
-        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: {'Disposition': 'Pending'}})
+        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: excluded()})
         competing = self.commit('A competing proposal')
         other_receipt = publisher.review(self.repo, self.parent, competing)
         with self.assertRaisesRegex(ValueError, 'Publication parent changed'):
@@ -120,7 +131,7 @@ class PublicCatalogPublication(unittest.TestCase):
     def test_lease_refuses_race_after_initial_read(self):
         candidate, receipt = self.candidate()
         self.git('reset', '--hard', self.parent)
-        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: {'Disposition': 'Pending'}})
+        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: excluded()})
         competing = self.commit('A competing proposal')
         original_tip = publisher.remote_tip
 
@@ -165,7 +176,7 @@ class PublicCatalogPublication(unittest.TestCase):
 
     def test_rejects_executable_catalog_file(self):
         path = publisher.CATALOG_FILES[1]
-        self.update(path, Applications={APP_ID: {'Disposition': 'Pending'}})
+        self.update(path, Applications={APP_ID: excluded()})
         (Path(self.repo) / path).chmod(0o755)
         with self.assertRaisesRegex(ValueError, 'regular, non-executable file'):
             publisher.review(self.repo, self.parent, self.commit('Change catalog mode'))
@@ -174,6 +185,90 @@ class PublicCatalogPublication(unittest.TestCase):
         self.update(publisher.CATALOG_FILES[0], UpdatedAt='2026-11-28')
         with self.assertRaisesRegex(ValueError, 'no semantic catalog changes'):
             publisher.review(self.repo, self.parent, self.commit('Touch the clock'))
+
+    def test_rejects_invalid_application_shape_before_approval(self):
+        fixtures = (
+            ({'Disposition': 'Pending'}, 'application must be an object'),
+            (excluded(OTHER_APP_ID), 'AppId mismatch'),
+            ({'CatalogRecord': {'AppId': APP_ID}}, 'Records must be an object'),
+            ({'CatalogRecord': {'AppId': APP_ID, 'Records': {'Discovery///': {}}}}, 'Attributes must be an object'),
+            (dict(excluded(), Evidence='unsupported'), 'Invalid Evidence field'),
+        )
+        for row, error in fixtures:
+            with self.subTest(error=error):
+                self.git('reset', '--hard', self.parent)
+                self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: row})
+                with self.assertRaisesRegex(ValueError, error):
+                    publisher.review(self.repo, self.parent, self.commit('Invalid application'))
+
+    def test_rejects_incomplete_verified_evidence(self):
+        self.update(publisher.CATALOG_FILES[0], Applications={APP_ID: application()})
+        self.update(publisher.CATALOG_FILES[2], Applications={APP_ID: {'EvidenceSource': 'fixture'}})
+        with self.assertRaisesRegex(ValueError, 'requires nonempty ObservedAtUtc'):
+            publisher.review(self.repo, self.parent, self.commit('Incomplete evidence'))
+
+    def test_rejects_malformed_fields_consumed_by_search(self):
+        fixtures = (
+            ({'LastSeenAt': False}, {}, 'Invalid LastSeenAt field'),
+            ({}, {'SourceClaims': {}}, 'Invalid SourceClaims field'),
+            ({}, {'SourceClaims': [False]}, 'SourceClaims entries'),
+            ({}, {'SourceClaims': [{'Name': 7}]}, 'Invalid Name field'),
+            ({}, {'SourceClaims': [{'Grants': [{'Scopes': [7]}]}]}, 'Scopes entries'),
+            ({}, {'MetadataConflicts': [{'Field': 'Name'}]}, 'Invalid MetadataConflicts entry'),
+        )
+        for fields, attributes, error in fixtures:
+            with self.subTest(error=error):
+                self.git('reset', '--hard', self.parent)
+                row = excluded()
+                row['CatalogRecord']['Records']['Discovery///'] = dict(fields, Attributes=attributes)
+                self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: row})
+                with self.assertRaisesRegex(ValueError, error):
+                    publisher.review(self.repo, self.parent, self.commit('Invalid metadata'))
+
+    def test_decodes_each_pinned_blob_once(self):
+        candidate, _ = self.candidate()
+        with patch.object(publisher.json, 'loads', wraps=json.loads) as decode:
+            publisher.review(self.repo, self.parent, candidate)
+        self.assertEqual(decode.call_count, 2 * len(publisher.CATALOG_FILES))
+
+    def test_rejects_json_outside_native_parser_limits(self):
+        path = publisher.CATALOG_FILES[1]
+        fixtures = (
+            (json.dumps({'Applications': {}}).encode('utf-16'), 'invalid catalog JSON'),
+            (b'{"Extra": NaN}', 'invalid catalog JSON'),
+            (json.dumps({'Format': 'TokenForgeNonVerifiedApplications', 'SchemaVersion': 1,
+                         'Applications': {}, 'Extra': json.loads('[' * 64 + 'null' + ']' * 64)}).encode(),
+             'native reader depth limit'),
+        )
+        for data, error in fixtures:
+            with self.subTest(error=error):
+                self.git('reset', '--hard', self.parent)
+                (Path(self.repo) / path).write_bytes(data)
+                with self.assertRaisesRegex(ValueError, error):
+                    publisher.review(self.repo, self.parent, self.commit('Incompatible JSON'))
+
+    @unittest.skipUnless(NATIVE, 'Set TOKENFORGE_TEST_NATIVE to a trusted Linux TokenForge binary')
+    def test_reviewed_candidate_loads_in_native_reader(self):
+        self.update(publisher.CATALOG_FILES[0], Applications={APP_ID: application()})
+        self.update(publisher.CATALOG_FILES[1], Applications={OTHER_APP_ID: excluded(OTHER_APP_ID)})
+        self.update(publisher.CATALOG_FILES[2], Applications={APP_ID: {
+            'EvidenceSource': 'Fixture lookup', 'ObservedAtUtc': '2026-12-11T00:00:00Z',
+        }})
+        candidate = self.commit('Add verified and non-verified applications')
+        receipt = json.loads(publisher.review(self.repo, self.parent, candidate))
+        snapshot = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        catalog = publisher.OfflineCatalog(self.repo, candidate)
+        for path in publisher.CATALOG_FILES:
+            raw = catalog._read('cat-file', 'blob', f'{candidate}:{path}')
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), receipt['sha256'][path])
+            (snapshot / path).write_bytes(raw)
+        result = subprocess.run([NATIVE, 'catalog', 'check', '--snapshot', snapshot, '--revision', candidate],
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+        checked = json.loads(result.stdout)
+        self.assertEqual(checked['CatalogRevision'], candidate)
+        self.assertEqual(checked['VerifiedApplicationCount'], 1)
+        self.assertEqual(checked['NonVerifiedApplicationCount'], 1)
 
 
 if __name__ == '__main__':

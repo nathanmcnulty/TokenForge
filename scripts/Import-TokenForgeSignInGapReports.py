@@ -19,14 +19,11 @@ entra = import_module('Merge-TokenForgeEntraSignInCsvReports')
 sentinel = import_module('Import-TokenForgeSentinelSignInAggregate')
 public_delta = import_module('Diff-TokenForgePublicCatalog')
 
-# At 100,000 rows, Entra emits at most one candidate and one resource per
-# row. The indented JSON entries cost at most 114 and 170 bytes respectively
-# including separators, putting the lists below 29 MB.
 # For Sentinel, each aggregate row expands to less than three times its
 # compact JSON size, even for a separate candidate with the longest table
 # name. The 8 MiB aggregate ceiling thus bounds the lists to 24 MiB.
-# 32 MiB covers either producer's lists and fixed report metadata.
-MAX_REPORT_BYTES = 32 * 1024 * 1024
+# The Entra receipt limit also covers the Sentinel lists and metadata.
+MAX_REPORT_BYTES = entra.MAX_FILE_BYTES
 MAX_DELTA_BYTES = 256 * 1024 * 1024
 
 SENTINEL_FORMAT = 'TokenForgeSentinelSignInGapReport'

@@ -25,7 +25,9 @@ REPORT_FIELDS = {'Format', 'SchemaVersion', 'CatalogCommit', 'Since', 'UntilExcl
 COUNT_FIELDS = {'CsvRows', 'RowsInWindow', 'UpperBoundaryRowsSkipped', 'RowsOutsideWindow',
                 'MalformedDates', 'UnusableApplicationIds', 'UnusableResourceIds'}
 NO_FILE_STATES = ('Incomplete', 'Unavailable')
-MAX_FILE_BYTES = 8 * 1024 * 1024
+# At the portal row cap, the producer emits up to 100,000 candidates and
+# 100,000 resources, whose indented entries together fit within 29 MB.
+MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_BATCH_BYTES = 64 * 1024 * 1024
 MAX_REPORTS = 128
 

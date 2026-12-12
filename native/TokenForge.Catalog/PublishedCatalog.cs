@@ -386,12 +386,11 @@ public sealed partial class PublishedCatalog
         {
             candidates = index.TryGetValue(resource, out var bucket) ? bucket : Array.Empty<Entry>();
             if (bucket is { Count: > 0 } && query.Name is string resourceName &&
-                nameCandidates.IsValueCreated && nameCandidates.Value is { } names)
+                FindNameIndex() is { } names)
                 candidates = bucket.Where(candidate => names.ById.TryGetValue(candidate.Id, out var values) &&
                     MatchesAnyName(values, resourceName));
         }
-        else if (query.Name is string name && Interlocked.Exchange(ref nameSearchSeen, 1) != 0 &&
-            nameCandidates.Value is { } named)
+        else if (query.Name is string name && FindNameIndex() is { } named)
             candidates = MatchNames(named.Entries, name, query.IncludeNonVerified);
 
         foreach (var candidate in candidates)
@@ -419,6 +418,9 @@ public sealed partial class PublishedCatalog
         }
         return (count, matches);
     }
+
+    private NameIndex? FindNameIndex() =>
+        Interlocked.Exchange(ref nameSearchSeen, 1) != 0 ? nameCandidates.Value : null;
 
     private static IEnumerable<Entry> MatchNames(List<NamedEntry> candidates, string name, bool includeNonVerified)
     {

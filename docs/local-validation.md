@@ -22,6 +22,22 @@ The `Changes` preset runs the synthetic typed change-report fixtures and native/
 
 The `Admin` preset runs the Goal 3 strict-policy, synthetic acquisition, evidence conversion, named-tool health, private packet, and native consumer parity checks. It needs a matching Linux package and Pester 6.2.0. Run `pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Admin -NativeExecutable /path/to/linux-x64/tokenforge`. All fixtures are offline; see [administrator workflows](goal3-admin-workflows.md).
 
+### Offline review and handoff source fixtures
+
+Use Linux with Python 3.10 or later, local Git, and GNU coreutils (`sha256sum`). The runner uses the Python standard library and local fixtures. It requires no installed TokenForge package, native TokenForge executable, PowerShell, network access, dependency installation, or build. The commands below assume the checkout root. From another working directory, pass the script's absolute path.
+
+```bash
+python3 scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Review
+python3 scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Handoff
+```
+
+- `Review` runs `tests/OfflineCatalogReview.test.py` and `tests/CatalogMetadataCoverage.test.py`.
+- `Handoff` runs `tests/OfflineReviewKit.test.py` and `tests/EvidenceArchiveVerification.test.py`.
+
+The runner clears caller Git overrides, disables Git system and global config, templates, transports, and terminal prompts, and leaves fixtures free to set their own Git environment for deliberate probes. It also clears `TOKENFORGE_REVIEW_TEST_BINARY` and `TOKENFORGE_REVIEW_TEST_MODULE`. For the optional installed integration checks, invoke `tests/OfflineCatalogReview.test.py` directly with the applicable installed paths. The PowerShell `OfflineCatalog` preset validates an installed native package.
+
+After a selected preset finishes, stdout contains one JSON summary with the preset, selected files, status, and unittest counts. Skips are counted separately. Setup and collection errors, test failures and errors, unexpected successes, and runs with no completed tests exit nonzero. Unittest diagnostics and fixture output go to stderr.
+
 ### Offline release readiness
 
 `-Preset ReleaseReadiness -NativeExecutable /absolute/matching/linux-x64/tokenforge` checks release-source mocks, exact archive receipts, offline publication recovery planning, manual-only workflow/quarantined-writer policy and native SQLite snapshot boundaries. It requires Pester 6.2.0 and an existing matching package; it does not build, install, authenticate or run Actions. `scripts/Test-TokenForgeOfflinePackage.ps1` is the separate Pester-free extracted-package synthetic operator walkthrough; run it in a fresh PowerShell process with a new private workspace. Neither proves live or hosted readiness.

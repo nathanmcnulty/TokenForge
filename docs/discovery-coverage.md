@@ -291,3 +291,24 @@ stale observations, unknown fields, then known fields with no observation
 date. A publication date never advances the observation date. Older untyped dates
 are still visible in claims. Read `observationDateAdvanced` to measure freshness
 and `currentLatestPublicationDate` to see the latest typed publication.
+
+## Pinned ROADtools source parity
+
+Use `Compare-TokenForgeRoadtoolsCatalog.py` to compare retained ROADtools bytes with source claims in a trusted local TokenForge catalog commit. The report reads the ROADtools URL, revision and SHA-256 from the commit's nonverified `Upstream` stamp and verifies the capture before parsing it. The capture can have any filename. The report reads local files and Git objects and requires no credentials, network access or upstream checkout.
+
+```bash
+python3 scripts/Compare-TokenForgeRoadtoolsCatalog.py \
+  --catalog-repo /path/to/local/TokenForge \
+  --catalog-commit d897aaee88f294969514a137b374a8b9f281eae4 \
+  --roadtools-capture /path/to/retained/roadtools.json
+```
+
+- `sourceParity` covers both catalog partitions. It compares exact client/resource pairs, case-sensitive named scope tuples, the source-attributed `Name`, `PublicClient`, `Foci` and `RedirectUris` fields, and resource ID/identifier URI pairs from ROADtools `PublishedResource` claims. URI arrays are compared as case-sensitive sets. Distinct retained values remain visible as differences. An explicit empty scope list establishes pair presence even with zero named scope tuples. A missing scopes field is tracked separately. GUIDs are normalized to lowercase, duplicate normalized raw client or per-client resource keys are rejected, and the zero client placeholder is ignored.
+- `verifiedObservationOverlap` restricts comparisons to pairs whose client and resource are both in the verified partition. It uses the committed public scope exports and counts distinct pairs and scope tuples separately from observation records. Signature validation is reported as marked in those exports. The overlap describes published observations in this catalog snapshot. Source parity measures agreement with a derived import and provides no independent corroboration. Observations are session- and tenant-dependent.
+- Add `--app-id <client-guid>` for differences involving one exact client. Add `--resource-id <resource-guid>` to inspect one exact pair even when its sources agree. The detail includes pair presence, scope counts and sampled differences, plus metadata differences and identifier URI differences for the selected identifier. The report returns at most 25 pair rows and 25 entries per difference list, with totals for the full selection. Differences are reported in JSON with a successful exit. Input or pin failures return a nonzero exit.
+
+For the catalog pin above, ROADtools revision `3b975e832aa543d6d1b2466a3a5be0bd9e01d304` matched all 12,637 pairs, 18,969 named scope tuples, 506 apps for each metadata field and 3,734 resource ID/identifier URI pairs. The verified-endpoint subset contained 12,600 raw pairs and 18,912 raw tuples. The public observations overlapped 2,214 of those tuples, with 16,698 raw-only and 585 observed-only. The inventory included 478 observation records with both endpoints verified, zero marked signature validated.
+
+App detail includes a verified pair with source evidence and no observation even when both sides have zero named scopes. Named scope entries that are empty or whitespace-only cause input refusal. Explicit empty scope arrays remain valid.
+
+Each side of an app metadata difference reports `total` distinct variants, a `truncated` flag, and up to 25 variants in `values`. Each `RedirectUris` variant is itself an object with `total` distinct URIs, a `truncated` flag, and the first 25 URIs in ordinal order in `values`. Comparison uses the full sets.

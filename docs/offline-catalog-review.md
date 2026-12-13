@@ -687,8 +687,8 @@ uncompressed object data, and limits the pack file to 512 MiB.
 Set `catalog_pack_sha256` and `chain_sha256` from the independent record
 and `bundle_tree` to the exported directory. Verify the pack before passing
 it to Git. The following Bash commands initialize an isolated bare SHA-1
-repository, index the pack, and run the existing replay command. The fresh
-repository can be removed after replay. Keep the exported evidence private.
+repository, index the pack, and run the existing replay command. The recipe
+removes its temporary repository on exit. Keep the exported evidence private.
 
 ```bash
 (
@@ -705,6 +705,7 @@ repository can be removed after replay. Keep the exported evidence private.
     }
     umask 077
     catalog_import=$(mktemp -d)
+    trap 'status=$?; rm -rf -- "$catalog_import" || :; exit "$status"' EXIT
     isolated git init --quiet --bare --object-format=sha1 --template= "$catalog_import"
     isolated git -C "$catalog_import" index-pack --stdin --fsck-objects \
         < "$bundle_tree/catalog.pack" > /dev/null

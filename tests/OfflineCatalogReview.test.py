@@ -61,9 +61,9 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             '--catalog-repo', self.repo, '--catalog-commit', self.pin,
         ], timeout=20))
 
-    def run_command(self, *arguments, ok=True):
+    def run_command(self, *arguments, ok=True, env=None):
         process = subprocess.run([sys.executable, '-B', SCRIPT, *arguments],
-                                 cwd=self.repo, capture_output=True, timeout=25)
+                                 cwd=self.repo, env=env, capture_output=True, timeout=25)
         self.assertEqual(process.returncode, 0 if ok else 1, process.stderr.decode())
         if ok:
             return json.loads(process.stdout)
@@ -212,8 +212,13 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(summary['catalogPackSha256'], digest(pack))
         self.assertEqual(pack.stat().st_mode & 0o777, 0o600)
         self.git('config', 'pack.compression', '0')
+        other_repo = self.repo / 'other.git'
+        self.git('init', '-q', '--bare', other_repo)
+        broken_global = self.repo / 'broken.gitconfig'
+        broken_global.write_text('[unterminated\n')
+        inherited_git = dict(os.environ, GIT_DIR=str(other_repo), GIT_CONFIG_GLOBAL=str(broken_global))
         duplicate = self.repo / 'duplicate'
-        self.assertEqual(self.run_command(*export, duplicate), summary)
+        self.assertEqual(self.run_command(*export, duplicate, env=inherited_git), summary)
         self.assertEqual((duplicate / pack.name).read_bytes(), pack.read_bytes())
         self.run_command(*export, output, ok=False)
         self.assertEqual(digest(pack), summary['catalogPackSha256'])
@@ -224,17 +229,32 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         recipe = recipe.split('```', 1)[0]
         imports = self.repo / 'imports'
         imports.mkdir()
+        keep = imports / 'keep'
+        keep.mkdir()
         env = dict(os.environ, bundle_tree=str(output), chain_sha256=summary['manifestSha256'],
                    TMPDIR=str(imports), catalog_pack_sha256='0' * 64)
         wrong = subprocess.run(['bash', '-c', recipe], cwd=FILES, env=env, capture_output=True, timeout=25)
         self.assertEqual(wrong.returncode, 1)
         self.assertIn(b'Catalog pack SHA-256 does not match', wrong.stderr)
-        self.assertEqual(list(imports.iterdir()), [])
+        self.assertEqual(list(imports.iterdir()), [keep])
         env['catalog_pack_sha256'] = summary['catalogPackSha256']
+        wrong_chain = subprocess.run(['bash', '-c', recipe], cwd=FILES, capture_output=True, timeout=25,
+                                     env={**env, 'chain_sha256': '0' * 64})
+        self.assertEqual(wrong_chain.returncode, 1)
+        self.assertIn(b'Chain manifest: Evidence digest does not match', wrong_chain.stderr)
+        self.assertEqual(wrong_chain.stdout, b'')
+        self.assertEqual(list(imports.iterdir()), [keep])
         replay = subprocess.run(['bash', '-c', recipe], cwd=FILES, env=env, capture_output=True, timeout=25)
         self.assertEqual(replay.returncode, 0, replay.stderr.decode())
         self.assertEqual(replay.stdout, original)
-        imported, = imports.iterdir()
+        self.assertEqual(list(imports.iterdir()), [keep])
+
+        # Import separately to inspect the exact objects after testing recipe cleanup.
+        imported = self.repo / 'inspect.git'
+        self.git('init', '-q', '--bare', '--object-format=sha1', '--template=', imported)
+        with pack.open('rb') as source:
+            subprocess.run(['git', '-C', imported, 'index-pack', '--stdin', '--fsck-objects'],
+                           stdin=source, stdout=subprocess.DEVNULL, check=True, timeout=10)
 
         def imported_git(*args):
             return subprocess.check_output(['git', '-C', imported, *args], timeout=10).decode().splitlines()

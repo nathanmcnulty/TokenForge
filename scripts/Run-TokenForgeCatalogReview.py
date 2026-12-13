@@ -405,7 +405,7 @@ def replay_bundle(args):
     return replay_audit(args.catalog_repo, args.bundle, args.bundle_sha256, receipt)
 
 
-def replay_audit(repo, root, pin, receipt):
+def replay_audit(repo, root, pin, receipt, *, git_env=None):
     files = receipt['files']
     plan = decode(file_bytes(root / 'plan.json', MAX_RECEIPT, files['plan.json']))
     validate_plan(plan)
@@ -423,7 +423,7 @@ def replay_audit(repo, root, pin, receipt):
         raise ReviewInputError('The bundle contains inputs that are not referenced by the plan')
     baseline_pin = files['baseline.json']
     baseline = decode(file_bytes(root / 'baseline.json', MAX_FILE, baseline_pin))
-    catalog = OfflineCatalog(repo, receipt['catalogCommit'])
+    catalog = OfflineCatalog(repo, receipt['catalogCommit'], git_env=git_env)
     current = build_current(catalog, paths, baseline, baseline_pin,
                             include_grant_only_pairs=plan.get('includeGrantOnlyPairs', False))
     audit_pin = digest(encoded(current))
@@ -546,7 +546,7 @@ class CaseProgress:
         return {'total': len(ranked), 'limit': self.limit, 'cases': rows}
 
 
-def replay_chain(catalog_repo, rounds, *, case_progress=False):
+def replay_chain(catalog_repo, rounds, *, case_progress=False, git_env=None):
     verifier = AuditVerifier(reuse_evidence=True)
     progress = CaseProgress() if case_progress else None
     previous_pin, previous, previous_date, cases = None, None, None, []
@@ -573,7 +573,7 @@ def replay_chain(catalog_repo, rounds, *, case_progress=False):
         else:
             if previous is not None and files['baseline.json'] != previous['files']['audit.json']:
                 raise ReviewInputError('A prepared round must use the preceding audit as its baseline')
-            replay_audit(catalog_repo, root, pin, receipt)
+            replay_audit(catalog_repo, root, pin, receipt, git_env=git_env)
             comparison = decode(file_bytes(root / 'comparison.json', MAX_FILE, files['comparison.json']))
             cases = case_manifest(comparison, audit, cases)
         case_pin = digest(encoded(cases))
@@ -628,14 +628,18 @@ def stream_catalog_git(git, env, command, limit, consume, *, stdin=subprocess.DE
                 process.kill()
 
 
-def write_catalog_pack(repo, commits, target):
-    git = ['git', '--no-replace-objects', '-c', 'protocol.allow=never', '-C', str(repo)]
+def isolated_catalog_git_environment():
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_LAZY_FETCH='1',
                GIT_ALLOW_PROTOCOL='', GIT_TERMINAL_PROMPT='0')
+    return env
+
+
+def write_catalog_pack(repo, commits, target, *, git_env):
+    git = ['git', '--no-replace-objects', '-c', 'protocol.allow=never', '-C', str(repo)]
 
     def read(*command, data=None):
-        result = subprocess.run([*git, *command], env=env, input=data, capture_output=True, timeout=30)
+        result = subprocess.run([*git, *command], env=git_env, input=data, capture_output=True, timeout=30)
         if result.returncode:
             raise ReviewInputError('Catalog pack requires readable local Git objects')
         return result.stdout
@@ -647,7 +651,7 @@ def write_catalog_pack(repo, commits, target):
     for commit in commits:
         objects.update((commit.encode('ascii'), read('rev-parse', f'{commit}^{{tree}}').strip()))
         listing = bytearray()
-        stream_catalog_git(git, env, ('ls-tree', '-r', '-t', '-z', '--full-tree', commit),
+        stream_catalog_git(git, git_env, ('ls-tree', '-r', '-t', '-z', '--full-tree', commit),
                            MAX_TREE_LIST_BYTES, listing.extend)
         for entry in listing.split(b'\0')[:-1]:
             metadata, raw_path = entry.split(b'\t', 1)
@@ -683,8 +687,8 @@ def write_catalog_pack(repo, commits, target):
             checksum.update(chunk)
 
         # An explicit object list avoids traversing commit parents or tree entries.
-        stream_catalog_git(git, env, ('pack-objects', '--stdout', '--window=0', '--threads=1',
-                                     '--compression=6', '--no-reuse-object', '--no-reuse-delta'),
+        stream_catalog_git(git, git_env, ('pack-objects', '--stdout', '--window=0', '--threads=1',
+                                         '--compression=6', '--no-reuse-object', '--no-reuse-delta'),
                            MAX_PACK_BYTES, write, stdin=source)
     return checksum.hexdigest()
 
@@ -702,7 +706,8 @@ def export_chain(catalog_repo, rounds, output, *, include_catalog=False):
         raise ReviewInputError('Chain export manifest exceeds its size limit')
 
     def pack(stage):
-        replay = replay_chain(catalog_repo, rounds)
+        git_env = isolated_catalog_git_environment() if include_catalog else None
+        replay = replay_chain(catalog_repo, rounds, git_env=git_env)
         for (root, pin), entry in zip(rounds, entries):
             export_directory(root)
             target = stage / entry['path']
@@ -724,7 +729,8 @@ def export_chain(catalog_repo, rounds, output, *, include_catalog=False):
                    'catalogCommits': commits}
         if include_catalog:
             summary['catalogPack'] = 'catalog.pack'
-            summary['catalogPackSha256'] = write_catalog_pack(catalog_repo, commits, stage / 'catalog.pack')
+            summary['catalogPackSha256'] = write_catalog_pack(catalog_repo, commits, stage / 'catalog.pack',
+                                                             git_env=git_env)
         return summary
 
     return output_transaction(output, pack)

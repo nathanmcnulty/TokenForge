@@ -79,14 +79,14 @@ def review_source_paths():
 
 def fictional_workflow(kit, work):
     """Run all three rounds and compare local and pack replay receipts."""
-    def run(script, *args, stdout=subprocess.PIPE):
+    def run(script, *args, stdout=subprocess.PIPE, git_overrides=None):
         return subprocess.run(
             [sys.executable, '-s', '-B', str(kit / script), *args],
-            env=local_env(work), cwd=work, timeout=45, stdout=stdout, stderr=subprocess.PIPE,
+            env=local_env(work) | (git_overrides or {}), cwd=work, timeout=45, stdout=stdout, stderr=subprocess.PIPE,
         )
 
-    def cli(script, *args):
-        process = run(script, *args)
+    def cli(script, *args, git_overrides=None):
+        process = run(script, *args, git_overrides=git_overrides)
         if process.returncode:
             raise AssertionError(process.stderr.decode())
         return process.stdout
@@ -152,6 +152,12 @@ def fictional_workflow(kit, work):
     reject_draft(*repo, *candidate_selection, '--accepted-on', '2026-01-03', *options[2:])
     reject_draft(*repo, *candidate_selection[:-1], '0' * 64, *options)
     reject_draft(*repo, *candidate_selection, *options, '--unexpected', reason)
+    for misplaced in ('--rebase', '--unexpected'):
+        sentinel = 'PrivateReasonSentinel'
+        process = run(AUDIENCE, misplaced, 'draft-acceptance', *repo, *candidate_selection,
+                      *options, '--mistyped-reason', sentinel)
+        if process.returncode != 2 or process.stdout or sentinel.encode() in process.stderr:
+            raise AssertionError('Malformed draft invocations must redact the private reason')
     if Path('/dev/full').exists():
         with open('/dev/full', 'wb') as full:
             reject_draft(*repo, *candidate_selection, *options, stdout=full)
@@ -212,15 +218,35 @@ def fictional_workflow(kit, work):
     advanced = json.loads(cli(REVIEW, 'prepare', *repo, '--plan', plan_path, '--plan-sha256', pin(plan_path),
                               '--previous', 'prepared', '--previous-sha256', prepared_pin, '--output', 'advanced'))
     carry = ['--review-bundle', 'advanced', '--review-bundle-sha256', advanced['bundleSha256']]
-    draft_path.write_bytes(cli(AUDIENCE, 'draft-acceptance', *repo, *carry, *previous,
-                               '--rebase', '--accepted-on', '2026-01-05'))
+    carry_context = [*repo, *carry, *previous, '--rebase']
+    draft_args = ['draft-acceptance', *carry_context, '--accepted-on', '2026-01-05']
+    draft_path.write_bytes(cli(AUDIENCE, *draft_args))
     if json.loads(draft_path.read_bytes())['decisions'] != []:
         raise AssertionError('Carry-only drafting must not select observations')
-    rebased = json.loads(cli(AUDIENCE, 'stage', *repo, *carry, *previous, '--rebase',
-                             '--acceptance', draft_path, '--acceptance-sha256', pin(draft_path),
-                             '--output', 'rebased'))
+    stage_args = ['stage', *carry_context, '--acceptance', draft_path, '--acceptance-sha256', pin(draft_path)]
+    rebased_raw = cli(AUDIENCE, *stage_args, '--output', 'rebased')
+    rebased = json.loads(rebased_raw)
     if rebased['parentCommit'] != new_commit or rebased['changedApps'] != 1:
         raise AssertionError('The carry-only draft must stage onto the new public pin')
+    external_objects = work / 'external-objects'
+    external_objects.mkdir()
+    source_git = catalog / '.git'
+    source_state = git('show-ref'), git('count-objects', '-v')
+    inherited_dir = {'GIT_DIR': str(source_git)}
+    if cli(AUDIENCE, *draft_args, git_overrides=inherited_dir) != draft_path.read_bytes():
+        raise AssertionError('Inherited GIT_DIR must not affect the draft')
+    if source_state != (git('show-ref'), git('count-objects', '-v')):
+        raise AssertionError('A draft must not import objects into the source catalog')
+    inherited_storage = inherited_dir | {
+        'GIT_OBJECT_DIRECTORY': str(external_objects),
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES': str(source_git / 'objects'),
+    }
+    if cli(AUDIENCE, *draft_args, git_overrides=inherited_storage) != draft_path.read_bytes():
+        raise AssertionError('Inherited object storage must not affect the draft')
+    if cli(AUDIENCE, *stage_args, '--output', 'rebased-isolated', git_overrides=inherited_storage) != rebased_raw:
+        raise AssertionError('Inherited object storage must not affect candidate bytes')
+    if source_state != (git('show-ref'), git('count-objects', '-v')) or any(external_objects.iterdir()):
+        raise AssertionError('Candidate operations must leave source and external Git storage untouched')
     reject_draft(*repo, *carry, *previous[:-1], '0' * 64, '--rebase', '--accepted-on', '2026-01-05')
     reject_draft(*repo, *carry, '--rebase', '--accepted-on', '2026-01-05')
     (work / 'exported').rename(work / 'moved')

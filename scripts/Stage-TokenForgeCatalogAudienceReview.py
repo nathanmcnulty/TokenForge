@@ -115,17 +115,19 @@ def candidate_documents(context, selected, acceptance_sha, day):
 
 def isolated_git(root, base):
     repository = root / 'objects.git'
-    subprocess.run(['git', 'init', '--bare', '--quiet', repository], capture_output=True, check=True, timeout=15)
+    subprocess.run(['git', 'init', '--bare', '--quiet', '--object-format=sha1', '--template=', repository],
+                   env=base.environment, capture_output=True, check=True, timeout=15)
     path = base._read('rev-parse', '--path-format=absolute', '--git-path', 'objects').strip()
     if not path.startswith(b'/') or b'\n' in path:
         raise ERROR('Could not locate the pinned parent object database')
     (repository / 'objects/info/alternates').write_bytes(path + b'\n')
-    return OfflineCatalog(repository, base.commit), repository
+    return OfflineCatalog(repository, base.commit, git_env=base.environment), repository
 
 
 def inputs(args):
     receipt, current, cases = rounds.verify_bundle(args.review_bundle, args.review_bundle_sha256)
-    base = OfflineCatalog(args.catalog_repo, receipt['catalogCommit'])
+    base = OfflineCatalog(args.catalog_repo, receipt['catalogCommit'],
+                          git_env=rounds.isolated_catalog_git_environment())
     for name in CATALOG_PATHS:
         if read_blob(base, name)[1]['sha256'] != receipt['files'][f'snapshot/{name}']:
             raise ERROR('The review snapshot differs from the pinned Git parent')
@@ -184,7 +186,7 @@ def import_candidate(root, outer, git, repository):
     references = git._read('bundle', 'unbundle', str(bundle.resolve())).decode().splitlines()
     if references != [f'{revision} {REF}']:
         raise ERROR('The Git bundle must contain exactly the private candidate reference')
-    candidate = OfflineCatalog(repository, revision)
+    candidate = OfflineCatalog(repository, revision, git_env=git.environment)
     if candidate._read('rev-list', '--parents', '-n', '1', revision).decode().strip() != f'{revision} {outer["parentCommit"]}':
         raise ERROR('The candidate does not have exactly the recorded parent')
     for name in CATALOG_PATHS:
@@ -278,8 +280,8 @@ def candidate_parent(args, source, round_receipt, current, scratch_parent):
             if git._read('merge-base', old_commit, source.commit).decode().strip() != old_commit:
                 raise ERROR('The new public catalog must descend from the prior pin')
             cohort = {client['AppId'] for client in current['clients']}
-            carried, assessments = assess_carry(OfflineCatalog(repository, old_commit), git, evidence,
-                                                 prior_audience, cohort)
+            old_public = OfflineCatalog(repository, old_commit, git_env=git.environment)
+            carried, assessments = assess_carry(old_public, git, evidence, prior_audience, cohort)
             parent = git
         yield CandidateParent(git, repository, parent, prior_audience, rollback, carried, assessments)
 
@@ -359,7 +361,7 @@ def stage(args, output):
         git_write(context.git, 'bundle', 'create', str((output / 'candidate.bundle').resolve()),
                   REF, f'^{base.commit}', data=None)
         (output / 'candidate.bundle').chmod(0o600)
-        candidate = OfflineCatalog(context.repository, revision)
+        candidate = OfflineCatalog(context.repository, revision, git_env=context.git.environment)
         snapshot = output / 'snapshot'
         snapshot.mkdir(mode=0o700)
         hashes = {}
@@ -426,7 +428,7 @@ class DraftArgumentParser(argparse.ArgumentParser):
 
 def main():
     # argparse can include raw argv in an error. Keep draft reasons private even on a syntax error.
-    parser_type = DraftArgumentParser if sys.argv[1:2] == ['draft-acceptance'] else argparse.ArgumentParser
+    parser_type = DraftArgumentParser if 'draft-acceptance' in sys.argv[1:] else argparse.ArgumentParser
     parser = parser_type(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     for mode in ('stage', 'verify', 'preflight', 'draft-acceptance'):

@@ -18,9 +18,9 @@ Git contains the tools, synthetic fixtures, and runbook.
    to the main files, and remaining evidence gaps. Keep the payload tree
    stable from sealing through promotion. Run the manifest writer below
    and save the manifest digest separately from the staging directory.
-4. Verify staging using the separately recorded digest. After successful
-   verification, move staging to a fresh final bundle name so existing
-   references still resolve to the same bytes.
+4. Run the promotion command below with the separately recorded digest and
+   a fresh final bundle basename. It verifies staging and atomically renames
+   it to that sibling name.
 5. Replay an applicable report using the archived inputs. Add the exact
    locator and the pinned SHA-256 of `SHA256SUMS` to `evidence/index.md` in
    TokenForge memory. Record the replay result and any verified backup
@@ -30,9 +30,9 @@ Git contains the tools, synthetic fixtures, and runbook.
 ```bash
 python3 scripts/New-TokenForgeEvidenceManifest.py "$staging_directory" || exit 1
 # Record manifest_sha256 from the JSON receipt separately.
-# Set pinned_manifest_sha256 to that recorded digest before running the verifier.
-python3 scripts/Verify-TokenForgeEvidenceArchive.py "$staging_directory" \
-    --manifest-sha256 "$pinned_manifest_sha256" || exit 1
+# Set pinned_manifest_sha256 to that recorded digest before promotion.
+python3 scripts/Promote-TokenForgeEvidenceArchive.py "$staging_directory" \
+    --manifest-sha256 "$pinned_manifest_sha256" --name "$bundle_name" || exit 1
 ```
 
 The writer requires Linux, Python 3.10 or later, a staging directory with
@@ -47,6 +47,20 @@ one component at a time. The writer installs the completed `SHA256SUMS`
 at mode `0600` and fails if it already exists. The writer emits the same
 JSON receipt fields as the verifier. Failures exit nonzero with empty stdout
 and a path-free diagnostic on stderr.
+
+Promotion requires Linux with Python 3.10 or later and filesystem support
+for `renameat2(RENAME_NOREPLACE)`. It opens the private staging directory
+through symlink-free ancestors and uses the same opened parent for both
+rename operands. The rename preserves permissions and fails if any entry,
+including a symlink, occupies the final name. Failed verification or rename
+leaves staging in place. The command prints a JSON receipt with
+`manifest_sha256` and `name` after a successful rename.
+
+Keep the staging contents, its directory entry, and the parent path stable
+through promotion. The command checks the source entry's identity just
+before rename. That check and the rename are separate operations, so the
+atomic destination protection does not protect against malicious same-user
+changes to the source or its contents.
 
 Keep tenant evidence and reports derived from it inside the private archive.
 Use minimized records with the exact fields needed for review. Tokens,

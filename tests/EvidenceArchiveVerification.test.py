@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/Verify-TokenForgeEvidenceArchive.py"
 SEAL_SCRIPT = SCRIPT.with_name("New-TokenForgeEvidenceManifest.py")
+PROMOTE_SCRIPT = SCRIPT.with_name("Promote-TokenForgeEvidenceArchive.py")
 PAYLOAD = b"synthetic evidence"
 
 
@@ -202,6 +203,137 @@ class ArchiveVerificationTest(unittest.TestCase):
         with patch.object(module["archive"], "MANIFEST_LIMIT", len(expected)):
             module["seal"](str(self.root))
         self.assertEqual(self.manifest.read_bytes(), expected)
+
+    def staged(self):
+        (self.root / "private-name").write_bytes(PAYLOAD)
+        result = self.seal()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["manifest_sha256"]
+
+    def promote(self, pin, name="final", root=None):
+        return subprocess.run(
+            [sys.executable, str(PROMOTE_SCRIPT), str(root or self.root),
+             "--manifest-sha256", pin, "--name", name],
+            capture_output=True, timeout=5, check=False,
+        )
+
+    def load_promoter(self):
+        with patch.object(sys, "path", [str(PROMOTE_SCRIPT.parent), *sys.path]):
+            return runpy.run_path(str(PROMOTE_SCRIPT))
+
+    def test_promote_preserves_directory_and_pinned_bytes(self):
+        pin = self.staged()
+        original = self.root.stat()
+        manifest = self.manifest.read_bytes()
+        result = self.promote(pin.upper())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(json.loads(result.stdout), {"manifest_sha256": pin, "name": "final"})
+        final = self.root.with_name("final")
+        self.assertFalse(self.root.exists())
+        self.assertTrue(os.path.samestat(original, final.stat()))
+        self.assertEqual(final.stat().st_mode, original.st_mode)
+        self.assertEqual((final / "SHA256SUMS").read_bytes(), manifest)
+        self.assertEqual((final / "private-name").read_bytes(), PAYLOAD)
+        self.assertEqual(self.invoke(pin, root=final).returncode, 0)
+
+    def test_promote_rejects_bad_pin_and_tampering(self):
+        pin = self.staged()
+        self.assert_failure(self.promote("0" * 64), b"does not match")
+        self.assertEqual((self.root / "private-name").read_bytes(), PAYLOAD)
+        (self.root / "private-name").write_bytes(b"changed")
+        self.assert_failure(self.promote(pin), b"checksum mismatch")
+        self.assertEqual((self.root / "private-name").read_bytes(), b"changed")
+        self.assertEqual(list(self.root.parent.iterdir()), [self.root])
+
+    def test_promote_requires_private_real_stage_and_fresh_basename(self):
+        pin = self.staged()
+        for name in ("", ".", "..", "some/final", "/final", self.root.name):
+            with self.subTest(name=name):
+                self.assert_failure(self.promote(pin, name), b"fresh sibling basename")
+        alias = self.root.with_name("alias")
+        alias.symlink_to(self.root, target_is_directory=True)
+        parent_alias = self.root.with_name("parent-alias")
+        parent_alias.symlink_to(self.root.parent, target_is_directory=True)
+        for path in (alias, parent_alias / self.root.name):
+            self.assert_failure(self.promote(pin, root=path), b"could not read")
+        self.root.chmod(0o755)
+        self.assert_failure(self.promote(pin), b"permissions must be private")
+        self.assertCountEqual(self.root.parent.iterdir(), [self.root, alias, parent_alias])
+
+    def test_promote_preserves_existing_destination_entries(self):
+        pin = self.staged()
+        final = self.root.with_name("final")
+        for create in (final.mkdir, lambda: final.write_bytes(b"winner"),
+                       lambda: final.symlink_to("missing")):
+            create()
+            original = final.lstat()
+            self.assert_failure(self.promote(pin), b"destination already exists")
+            self.assertTrue(os.path.samestat(original, final.lstat()))
+            self.assertTrue(self.manifest.is_file())
+            if final.is_dir():
+                final.rmdir()
+            else:
+                final.unlink()
+
+    def test_promote_destination_race(self):
+        pin = self.staged()
+        module = self.load_promoter()
+        promote = module["promote"]
+        final = self.root.with_name("final")
+
+        def competing_rename(parent, source, name):
+            final.write_bytes(b"winner")
+            module["rename_noreplace"](parent, source, name)
+
+        with patch.dict(promote.__globals__, rename_noreplace=competing_rename):
+            with self.assertRaises(FileExistsError):
+                promote(str(self.root), pin, final.name)
+        self.assertEqual(final.read_bytes(), b"winner")
+        self.assertTrue(self.manifest.is_file())
+
+    def test_promote_rejects_replaced_source_after_verification(self):
+        pin = self.staged()
+        module = self.load_promoter()
+        archive = module["archive"]
+        verify = archive.verify_open_directory
+        original = self.root.with_name("original")
+
+        def replace_source(directory, pin):
+            result = verify(directory, pin)
+            self.root.rename(original)
+            self.root.mkdir(mode=0o700)
+            return result
+
+        with patch.object(archive, "verify_open_directory", replace_source):
+            with self.assertRaisesRegex(archive.VerificationError, "identity changed"):
+                module["promote"](str(self.root), pin, "final")
+        self.assertTrue((original / "SHA256SUMS").is_file())
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertFalse(self.root.with_name("final").exists())
+
+    def test_promote_stays_anchored_to_open_parent(self):
+        parent = self.root.with_name("parent")
+        parent.mkdir()
+        self.root = self.root.rename(parent / self.root.name)
+        self.manifest = self.root / "SHA256SUMS"
+        pin = self.staged()
+        module = self.load_promoter()
+        archive = module["archive"]
+        verify = archive.verify_open_directory
+        moved_parent = parent.with_name("moved-parent")
+
+        def move_parent(directory, pin):
+            parent.rename(moved_parent)
+            parent.mkdir()
+            self.root.mkdir(mode=0o700)
+            return verify(directory, pin)
+
+        with patch.object(archive, "verify_open_directory", move_parent):
+            module["promote"](str(self.root), pin, "final")
+        self.assertEqual(list(parent.iterdir()), [self.root])
+        self.assertEqual((moved_parent / "final" / "private-name").read_bytes(), PAYLOAD)
+        self.assertFalse((moved_parent / self.root.name).exists())
 
     def test_gnu_generated_text_and_binary_records(self):
         (self.root / "nested").mkdir()

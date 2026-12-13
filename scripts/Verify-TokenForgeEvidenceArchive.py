@@ -2,7 +2,7 @@
 """Verify a restored evidence directory against an independently pinned manifest."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -82,8 +82,8 @@ def parse_manifest(data):
     return entries
 
 
-def verify_directory(directory, prefix, remaining, manifest_identity):
-    total = 0
+def payload_files(directory, prefix=b""):
+    """Yield a borrowed parent descriptor, filename and relative path."""
     with os.scandir(directory) as children:
         for entry in children:
             name = os.fsencode(entry.name)
@@ -94,29 +94,40 @@ def verify_directory(directory, prefix, remaining, manifest_identity):
             if stat.S_ISDIR(metadata.st_mode):
                 child = os.open(name, DIRECTORY_FLAGS, dir_fd=directory)
                 try:
-                    total += verify_directory(child, path + b"/", remaining, manifest_identity)
+                    yield from payload_files(child, path + b"/")
                 finally:
                     os.close(child)
                 continue
             if not stat.S_ISREG(metadata.st_mode):
                 raise VerificationError("archive contains a nonregular entry")
+            yield directory, name, path
+
+
+def file_digest(stream, size):
+    digest = hashlib.sha256()
+    unread = size
+    while unread:
+        chunk = stream.read(min(CHUNK_SIZE, unread))
+        if not chunk:
+            raise VerificationError("evidence file size changed during verification")
+        unread -= len(chunk)
+        digest.update(chunk)
+    if os.fstat(stream.fileno()).st_size != size:
+        raise VerificationError("evidence file size changed during verification")
+    return digest.hexdigest().encode("ascii")
+
+
+def verify_directory(directory, remaining, manifest_identity):
+    total = 0
+    with closing(payload_files(directory)) as files:
+        for parent, name, path in files:
             expected = remaining.pop(path, None)
             if expected is None:
                 raise VerificationError("archive contains an unlisted file")
-            with regular_file(directory, name) as (stream, opened):
+            with regular_file(parent, name) as (stream, opened):
                 if (opened.st_dev, opened.st_ino) == manifest_identity:
                     raise VerificationError("manifest lists an alias of itself")
-                digest = hashlib.sha256()
-                unread = opened.st_size
-                while unread:
-                    chunk = stream.read(min(CHUNK_SIZE, unread))
-                    if not chunk:
-                        raise VerificationError("evidence file size changed during verification")
-                    unread -= len(chunk)
-                    digest.update(chunk)
-                if os.fstat(stream.fileno()).st_size != opened.st_size:
-                    raise VerificationError("evidence file size changed during verification")
-                if digest.hexdigest().encode("ascii") != expected:
+                if file_digest(stream, opened.st_size) != expected:
                     raise VerificationError("evidence file checksum mismatch")
                 total += opened.st_size
     return total
@@ -136,7 +147,7 @@ def verify(path, pin):
         remaining = parse_manifest(data)
         file_count = len(remaining)
         manifest_identity = (manifest_metadata.st_dev, manifest_metadata.st_ino)
-        bytes_verified = verify_directory(directory, b"", remaining, manifest_identity)
+        bytes_verified = verify_directory(directory, remaining, manifest_identity)
         if remaining:
             raise VerificationError("archive is missing a listed file")
     return {"manifest_sha256": pin, "file_count": file_count, "bytes_verified": bytes_verified}

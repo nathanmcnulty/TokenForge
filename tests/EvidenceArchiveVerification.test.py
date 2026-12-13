@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/Verify-TokenForgeEvidenceArchive.py"
+SEAL_SCRIPT = SCRIPT.with_name("New-TokenForgeEvidenceManifest.py")
 PAYLOAD = b"synthetic evidence"
 
 
@@ -26,7 +27,7 @@ class ArchiveVerificationTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name) / "private-archive"
-        self.root.mkdir()
+        self.root.mkdir(mode=0o700)
         self.manifest = self.root / "SHA256SUMS"
 
     def invoke(self, pin, root=None, extra=()):
@@ -45,6 +46,162 @@ class ArchiveVerificationTest(unittest.TestCase):
         self.assertIn(reason, result.stderr)
         for private in (b"private-archive", b"private-name", PAYLOAD):
             self.assertNotIn(private, result.stderr)
+
+    def seal(self, root=None, extra=()):
+        return subprocess.run(
+            [sys.executable, str(SEAL_SCRIPT), str(root or self.root), *extra],
+            capture_output=True, timeout=5, check=False,
+        )
+
+    def assert_sealed(self, result, expected, count, size):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(self.manifest.read_bytes(), expected)
+        self.assertEqual(self.manifest.stat().st_mode & 0o777, 0o600)
+        pin = hashlib.sha256(expected).hexdigest()
+        receipt = {"manifest_sha256": pin, "file_count": count, "bytes_verified": size}
+        self.assertEqual(json.loads(result.stdout), receipt)
+        verified = self.invoke(pin)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(json.loads(verified.stdout), receipt)
+
+    def test_seal_gnu_byte_parity_and_round_trip(self):
+        (self.root / "nested").mkdir()
+        (self.root / "empty-directory").mkdir()
+        names = [b"./nested/ \tname ", b"./back\\slash\nlf\rcr\xff",
+                 b"./backz", b"./back\n", b"./-option", b"./nested/SHA256SUMS"]
+        for name in names:
+            with open(os.fsencode(self.root) + b"/" + name, "wb") as stream:
+                stream.write(PAYLOAD)
+        os.link(self.root / "-option", self.root / "hardlink")
+        names.append(b"./hardlink")
+        expected = subprocess.check_output(
+            [b"sha256sum", b"--text", b"--", *sorted(names)], cwd=self.root,
+        )
+        self.assert_sealed(self.seal(), expected, len(names), len(PAYLOAD) * len(names))
+
+    def test_seal_empty_inventory(self):
+        (self.root / "empty-directory").mkdir()
+        self.assert_sealed(self.seal(), b"", 0, 0)
+
+    def test_seal_rejects_nonregular_entries_and_symlink_components(self):
+        entry = self.root / "private-name"
+        entry.symlink_to(self.root, target_is_directory=True)
+        self.assert_failure(self.seal(), b"nonregular")
+        entry.unlink()
+        os.mkfifo(entry)
+        self.assert_failure(self.seal(), b"nonregular")
+        alias = self.root.parent / "alias"
+        alias.symlink_to(self.root.parent, target_is_directory=True)
+        self.assert_failure(self.seal(root=alias / self.root.name), b"could not read")
+        self.assert_failure(self.seal(root=alias), b"could not read")
+        self.assert_failure(self.seal(extra=("private-name",)), b"invalid arguments")
+        self.assertEqual(list(self.root.iterdir()), [entry])
+
+    def test_seal_requires_private_staging(self):
+        self.root.chmod(0o755)
+        self.assert_failure(self.seal(), b"permissions must be private")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_seal_preserves_existing_manifest_entries(self):
+        self.manifest.write_bytes(PAYLOAD)
+        identity = self.manifest.stat().st_ino
+        self.assert_failure(self.seal(), b"already exists")
+        self.assertEqual(self.manifest.read_bytes(), PAYLOAD)
+        self.assertEqual(self.manifest.stat().st_ino, identity)
+        self.manifest.unlink()
+        self.manifest.symlink_to("private-name")
+        self.assert_failure(self.seal(), b"already exists")
+        self.assertEqual(os.readlink(self.manifest), "private-name")
+        self.manifest.unlink()
+        self.manifest.mkdir()
+        self.assert_failure(self.seal(), b"already exists")
+        self.assertEqual(list(self.root.iterdir()), [self.manifest])
+        self.assertTrue(self.manifest.is_dir())
+
+    def load_sealer(self):
+        with patch.object(sys, "path", [str(SEAL_SCRIPT.parent), *sys.path]):
+            return runpy.run_path(str(SEAL_SCRIPT))
+
+    def test_seal_linux_pathname_boundary_and_historic_verification(self):
+        components = ["d" * 255] * 15
+        nested = self.root.joinpath(*components)
+        nested.mkdir(parents=True)
+        directory = os.open(nested, os.O_RDONLY | os.O_DIRECTORY)
+        short_name = b"n" * 252 + b"\n"
+        long_name = short_name + b"n"
+        prefix = os.fsencode("./" + "/".join(components) + "/")
+        try:
+            with os.fdopen(os.open(short_name, os.O_WRONLY | os.O_CREAT, 0o600,
+                                   dir_fd=directory), "wb") as stream:
+                stream.write(PAYLOAD)
+            self.assertEqual(len(prefix + short_name) + 1, 4096)
+            expected = b"\\" + record(prefix + short_name.replace(b"\n", b"\\n"))
+            self.assert_sealed(self.seal(), expected, 1, len(PAYLOAD))
+            checked = subprocess.run(
+                ["sha256sum", "--check", "--status", "SHA256SUMS"],
+                cwd=self.root, capture_output=True, timeout=5, check=False,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.manifest.unlink()
+
+            os.rename(short_name, long_name, src_dir_fd=directory, dst_dir_fd=directory)
+            self.assert_failure(self.seal(), b"Linux GNU checksum limit")
+            self.assertFalse(self.manifest.exists())
+            historic = b"\\" + record(prefix + long_name.replace(b"\n", b"\\n"))
+            verified = self.pinned(historic)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+        finally:
+            os.close(directory)
+
+    def test_seal_closes_unnamed_descriptor_when_fdopen_fails(self):
+        module = self.load_sealer()
+        with patch.object(os, "fdopen", side_effect=OSError("stream unavailable")) as fdopen:
+            with self.assertRaisesRegex(OSError, "stream unavailable"):
+                module["seal"](str(self.root))
+        fdopen.assert_called_once()
+        fd = fdopen.call_args.args[0]
+        fdopen.assert_called_once_with(fd, "wb", closefd=False)
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_seal_atomic_collision_and_unnamed_file_cleanup(self):
+        module = self.load_sealer()
+        entry = self.root / "private-name"
+        entry.write_bytes(PAYLOAD)
+        real_link = os.link
+        temporary_fds = []
+
+        def competing_link(source, destination, **kwargs):
+            # Inject the winner at publication, after staging and before linkat.
+            self.assertEqual(list(self.root.iterdir()), [entry])
+            temporary_fds.append(int(source.rsplit("/", 1)[1]))
+            self.assertEqual(Path(source).read_bytes(), record(b"./private-name"))
+            self.manifest.write_bytes(b"winner")
+            real_link(source, destination, **kwargs)
+
+        with patch.object(os, "link", side_effect=competing_link):
+            with self.assertRaisesRegex(module["archive"].VerificationError, "already exists"):
+                module["seal"](str(self.root))
+        self.assertEqual(self.manifest.read_bytes(), b"winner")
+        self.assertCountEqual(self.root.iterdir(), [entry, self.manifest])
+        self.assertEqual(len(temporary_fds), 1)
+        with self.assertRaises(OSError):
+            os.fstat(temporary_fds[0])
+
+    def test_seal_manifest_size_boundary_counts_encoded_bytes(self):
+        module = self.load_sealer()
+        entry = self.root / "private-name\n"
+        entry.write_bytes(PAYLOAD)
+        expected = b"\\" + record(b"./private-name\\n")
+        with patch.object(module["archive"], "MANIFEST_LIMIT", len(expected) - 1):
+            with self.assertRaisesRegex(module["archive"].VerificationError, "16 MiB"):
+                module["seal"](str(self.root))
+        self.assertEqual(list(self.root.iterdir()), [entry])
+        with patch.object(module["archive"], "MANIFEST_LIMIT", len(expected)):
+            module["seal"](str(self.root))
+        self.assertEqual(self.manifest.read_bytes(), expected)
 
     def test_gnu_generated_text_and_binary_records(self):
         (self.root / "nested").mkdir()

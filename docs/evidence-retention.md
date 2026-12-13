@@ -15,26 +15,38 @@ Git contains the tools, synthetic fixtures, and runbook.
    tenant evidence, and which are synthetic. Store the original observation
    date separately from the source publication date where both are known.
 3. Write `INDEX.json` with the full catalog and tool commits, relative paths
-   to the main files, and remaining evidence gaps. Generate `SHA256SUMS` from
-   all regular files except the checksum file itself. Verify it from the
-   bundle root before moving staging to the final name. Use a fresh bundle
-   for a later run so existing references still resolve to the same bytes.
-4. Replay an applicable report using the archived inputs. Add the exact
-   locator and the SHA-256 of `SHA256SUMS` to `evidence/index.md` in TokenForge
-   memory. Record the replay result and any verified backup location before
-   closing the work. Workspace `.cache` paths are scratch space.
+   to the main files, and remaining evidence gaps. Keep the payload tree
+   stable from sealing through promotion. Run the manifest writer below
+   and save the manifest digest separately from the staging directory.
+4. Verify staging using the separately recorded digest. After successful
+   verification, move staging to a fresh final bundle name so existing
+   references still resolve to the same bytes.
+5. Replay an applicable report using the archived inputs. Add the exact
+   locator and the pinned SHA-256 of `SHA256SUMS` to `evidence/index.md` in
+   TokenForge memory. Record the replay result and any verified backup
+   location before closing the work. Workspace `.cache` paths are scratch
+   space.
 
 ```bash
-set -o pipefail
-cd "$staging_directory" || exit 1
-find . -type f ! -path './SHA256SUMS' -print0 |
-    LC_ALL=C sort -z | xargs -0 -r sha256sum -- > SHA256SUMS || exit 1
-sha256sum SHA256SUMS
+python3 scripts/New-TokenForgeEvidenceManifest.py "$staging_directory" || exit 1
+# Record manifest_sha256 from the JSON receipt separately.
+# Set pinned_manifest_sha256 to that recorded digest before running the verifier.
+python3 scripts/Verify-TokenForgeEvidenceArchive.py "$staging_directory" \
+    --manifest-sha256 "$pinned_manifest_sha256" || exit 1
 ```
 
-Use the verifier below with the digest measured at staging to check the
-bundle before promotion. Retain that digest in the evidence index for later
-independent verification.
+The writer requires Linux, Python 3.10 or later, a staging directory with
+no group or other permissions, and a filesystem that supports linking
+`O_TMPFILE` files through `/proc/self/fd`. It seals the complete regular-file
+inventory in raw-byte filename order using GNU text records with `./`
+paths. Including the `./` prefix and terminating NUL, each unescaped path
+must fit within Linux's 4096-byte pathname syscall limit so GNU
+`sha256sum -c` can open it from the bundle root. The verifier still accepts
+longer paths in independently pinned historic manifests because it opens
+one component at a time. The writer installs the completed `SHA256SUMS`
+at mode `0600` and fails if it already exists. The writer emits the same
+JSON receipt fields as the verifier. Failures exit nonzero with empty stdout
+and a path-free diagnostic on stderr.
 
 Keep tenant evidence and reports derived from it inside the private archive.
 Use minimized records with the exact fields needed for review. Tokens,
@@ -67,8 +79,7 @@ Manifests are limited to 16 MiB. The verifier accepts GNU `sha256sum` text
 and binary records with either bare relative paths or a single leading
 `./`. It preserves filename bytes, including leading and trailing
 whitespace and non-UTF-8 bytes, and decodes GNU backslash, newline, and
-carriage return escapes. Each record must end in LF. Use the untagged,
-newline-delimited format shown above. Tagged, NUL-delimited, blank,
+carriage return escapes. Each record must end in LF. Tagged, NUL-delimited, blank,
 unterminated, and noncanonical escaped records are rejected.
 
 Keep the restored tree stable during verification. On success, stdout

@@ -16,7 +16,7 @@ import runpy
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 FILES = Path(__file__).resolve().parents[1]
@@ -906,12 +906,25 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
             module = runpy.run_path(str(SCRIPT))
         audit = module['audit_tool']
+        runner = module['replay_chain'].__globals__
+        read_bytes = Mock(wraps=runner['file_bytes'])
         with patch.object(audit, '_build_token_inventory_with_catalog',
-                          wraps=audit._build_token_inventory_with_catalog) as build:
+                          wraps=audit._build_token_inventory_with_catalog) as build, \
+                patch.dict(runner, file_bytes=read_bytes):
             same_commit = module['replay_chain'](self.repo, rounds[:3])
             self.assertEqual(build.call_count, 1)
             self.assertNotEqual(same_commit['rounds'][0]['auditSha256'],
                                 same_commit['rounds'][2]['auditSha256'])
+            inputs = {'plan.json', 'baseline.json', 'comparison.json'}
+            reads = [call.args for call in read_bytes.call_args_list if call.args[0].name in inputs]
+            self.assertCountEqual(
+                reads,
+                [(root / name, runner['MAX_RECEIPT'] if name == 'plan.json' else runner['MAX_FILE'],
+                  digest(root / name))
+                 for root, names in ((first[0], inputs), (reviewed[0], {'plan.json'}),
+                                     (second[0], inputs - {'baseline.json'}))
+                 for name in names],
+            )
             build.reset_mock()
             result = module['replay_chain'](self.repo, rounds)
             self.assertEqual([call.args[0].commit for call in build.call_args_list],

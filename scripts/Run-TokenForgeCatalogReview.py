@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import date
 import errno
 import hashlib
@@ -378,7 +379,24 @@ class AuditVerifier:
         return audit, compare_tool.audit_index(audit)
 
 
+@dataclass(frozen=True)
+class _VerifiedRound:
+    """Parsed inputs for immediate use by one round. Consumers treat the JSON as read-only."""
+
+    receipt: dict
+    audit: dict
+    cases: list
+    plan: dict
+    baseline: dict | None
+    comparison: dict | None
+
+
 def verify_bundle(root, expected, *, audit_verifier=None):
+    verified = _verify_bundle(root, expected, audit_verifier=audit_verifier, plan_limit=MAX_FILE)
+    return verified.receipt, verified.audit, verified.cases
+
+
+def _verify_bundle(root, expected, *, audit_verifier=None, plan_limit):
     if root.is_symlink() or not root.is_dir():
         raise ReviewInputError('Expected a local review bundle directory')
     raw = file_bytes(root / 'BUNDLE.json', MAX_RECEIPT, expected)
@@ -395,8 +413,8 @@ def verify_bundle(root, expected, *, audit_verifier=None):
     if not expected_paths <= files.keys() or any(
             name not in allowable and not (name.startswith('inputs/') and FILENAME.fullmatch(name[7:])) for name in files):
         raise ReviewInputError('Review bundle is missing required outputs')
-    def read(key):
-        return decode(file_bytes(root / key, MAX_FILE, files[key]))
+    def read(key, limit=MAX_FILE):
+        return decode(file_bytes(root / key, limit, files[key]))
 
     verifier = audit_verifier if audit_verifier is not None else AuditVerifier()
     current, current_index = verifier.read(root / 'audit.json', files['audit.json'])
@@ -413,7 +431,7 @@ def verify_bundle(root, expected, *, audit_verifier=None):
         raise ReviewInputError('Review case counts disagree with the bundle')
     if len({row['caseId'] for row in cases}) != len(cases):
         raise ReviewInputError('Duplicate review case identity')
-    plan = read('plan.json')
+    plan = read('plan.json', plan_limit)
     include_grant_only = plan.get('includeGrantOnlyPairs', False)
     if type(include_grant_only) is not bool or current['schemaVersion'] != (2 if include_grant_only else 1):
         raise ReviewInputError('The review plan and private audit schema disagree')
@@ -423,6 +441,7 @@ def verify_bundle(root, expected, *, audit_verifier=None):
     # Inventory has already hashed every file in this round. Reuse the
     # comparison and its active case evidence only for the pinned predecessor.
     evidence = stable_evidence(files) if verifier.reuse_evidence else None
+    baseline = comparison = None
     if (receipt['decisionSha256'] is not None
             and verifier.evidence_key == (receipt['previousBundleSha256'], receipt['catalogCommit'], evidence)):
         expected_cases = verifier.expected_cases
@@ -444,21 +463,22 @@ def verify_bundle(root, expected, *, audit_verifier=None):
     if verifier.reuse_evidence:
         verifier.evidence_key = (expected, receipt['catalogCommit'], evidence)
         verifier.expected_cases = expected_cases
-    return receipt, current, cases
+    return _VerifiedRound(receipt, current, cases, plan, baseline, comparison)
 
 
 def replay_bundle(args):
-    receipt, _, _ = verify_bundle(args.bundle, args.bundle_sha256)
-    return replay_audit(args.catalog_repo, args.bundle, args.bundle_sha256, receipt)
+    verified = _verify_bundle(args.bundle, args.bundle_sha256, plan_limit=MAX_RECEIPT)
+    return _replay_audit(args.catalog_repo, args.bundle, args.bundle_sha256, verified.receipt, verified=verified)
 
 
 def replay_audit(repo, root, pin, receipt, *, git_env=None):
     return _replay_audit(repo, root, pin, receipt, git_env=git_env)
 
 
-def _replay_audit(repo, root, pin, receipt, *, git_env=None, load_inventory=None):
+def _replay_audit(repo, root, pin, receipt, *, git_env=None, load_inventory=None, verified=None):
     files = receipt['files']
-    plan = decode(file_bytes(root / 'plan.json', MAX_RECEIPT, files['plan.json']))
+    plan = (decode(file_bytes(root / 'plan.json', MAX_RECEIPT, files['plan.json']))
+            if verified is None else verified.plan)
     validate_plan(plan)
     inputs = {}
 
@@ -473,7 +493,8 @@ def _replay_audit(repo, root, pin, receipt, *, git_env=None, load_inventory=None
     if inputs.keys() != {name for name in files if name.startswith('inputs/')}:
         raise ReviewInputError('The bundle contains inputs that are not referenced by the plan')
     baseline_pin = files['baseline.json']
-    baseline = decode(file_bytes(root / 'baseline.json', MAX_FILE, baseline_pin))
+    baseline = (decode(file_bytes(root / 'baseline.json', MAX_FILE, baseline_pin))
+                if verified is None else verified.baseline)
     catalog = OfflineCatalog(repo, receipt['catalogCommit'], git_env=git_env)
     current = build_current(catalog, paths, baseline, baseline_pin,
                             include_grant_only_pairs=plan.get('includeGrantOnlyPairs', False),
@@ -798,14 +819,14 @@ def replay_chain_reports(catalog_repo, rounds, names, *, case_history=None, meta
     case_rounds = []
     for locator, pin in rounds:
         root = Path(locator)
-        receipt, audit, _ = verify_bundle(root, pin, audit_verifier=verifier)
+        verified = _verify_bundle(root, pin, audit_verifier=verifier, plan_limit=MAX_RECEIPT)
+        receipt, audit = verified.receipt, verified.audit
         files = receipt['files']
         if receipt['previousBundleSha256'] != previous_pin:
             raise ReviewInputError('Each replay round must directly follow its supplied predecessor')
         if previous is None:
             seed_audit_pin = files['baseline.json']
-        plan = decode(file_bytes(root / 'plan.json', MAX_RECEIPT, files['plan.json']))
-        as_of = plain_date(plan['asOf'])
+        as_of = plain_date(verified.plan['asOf'])
         if previous_date is not None and as_of < previous_date:
             raise ReviewInputError('A follow-up round cannot predate the previous round')
         decision_pin = receipt['decisionSha256']
@@ -820,9 +841,9 @@ def replay_chain_reports(catalog_repo, rounds, names, *, case_history=None, meta
         else:
             if previous is not None and files['baseline.json'] != previous['files']['audit.json']:
                 raise ReviewInputError('A prepared round must use the preceding audit as its baseline')
-            _replay_audit(catalog_repo, root, pin, receipt, git_env=git_env, load_inventory=load_inventory)
-            comparison = decode(file_bytes(root / 'comparison.json', MAX_FILE, files['comparison.json']))
-            cases = case_manifest(comparison, audit, cases)
+            _replay_audit(catalog_repo, root, pin, receipt, git_env=git_env, load_inventory=load_inventory,
+                          verified=verified)
+            cases = case_manifest(verified.comparison, audit, cases)
         case_pin = digest(encoded(cases))
         if case_pin != files['cases.json']:
             raise ReviewInputError('Review cases and history do not reproduce from the supplied chain')
@@ -848,11 +869,12 @@ def replay_chain_reports(catalog_repo, rounds, names, *, case_history=None, meta
                 row['decidedOn'] = decisions['decidedOn']
             results['metadata-history.json'].append(row)
         if review_metrics:
-            metrics = (prepared_review_metrics(audit, comparison, as_of) if decision_pin is None
+            metrics = (prepared_review_metrics(audit, verified.comparison, as_of) if decision_pin is None
                        else decision_review_metrics(preceding_cases, decisions))
             results['review-metrics.json'].append(dated | metrics)
             if decision_pin is not None:
                 del preceding_cases
+        del verified
         previous_pin, previous, previous_date = pin, receipt, as_of
     reports = {name: {'format': CHAIN_REPORT_FORMATS[name], 'schemaVersion': 1,
                       'seedAuditSha256': seed_audit_pin, 'rounds': rows}

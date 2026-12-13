@@ -71,6 +71,33 @@ container and object path in private memory and verify the uploaded bytes
 against the same manifest. The local directory and memory index are the
 current default.
 
+## Restore from a locally mounted archive
+
+On Linux with Python 3.10 or later, use the path to the locally mounted
+bundle and the manifest digest independently recorded in `evidence/index.md`.
+Choose a fresh destination under an existing, trusted parent outside the
+source archive.
+
+```bash
+python3 scripts/Restore-TokenForgeEvidenceArchive.py "$mounted_archive_directory" \
+    "$fresh_output_directory" --manifest-sha256 "$indexed_manifest_sha256"
+```
+
+Keep the source tree and caller-supplied paths stable during restore. The
+restore uses the verifier's manifest formats and inventory checks. It hashes
+payload bytes as it copies them into a private scratch directory under the
+output parent. After successful verification it publishes the copy with
+`renameat2(RENAME_NOREPLACE)`, which the destination filesystem must support.
+An existing destination entry, including one created during the copy, causes
+the restore to fail and the scratch copy to be removed.
+
+The copy preserves exact `SHA256SUMS` bytes and all listed file paths and
+contents. Its directories use mode `0700` and files use mode `0600`. Empty
+directories and source metadata such as timestamps, permissions, and
+hard-link relationships are outside the checksum contract. Success emits
+the same JSON receipt as verification. Failures exit nonzero with empty
+stdout and a path-free diagnostic on stderr.
+
 ## Verify a restored bundle
 
 On Linux with Python 3.10 or later, find the bundle's previously recorded

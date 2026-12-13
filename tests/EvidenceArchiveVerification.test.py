@@ -16,6 +16,7 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/Verify-TokenForgeEvidenceArchive.py"
 SEAL_SCRIPT = SCRIPT.with_name("New-TokenForgeEvidenceManifest.py")
 PROMOTE_SCRIPT = SCRIPT.with_name("Promote-TokenForgeEvidenceArchive.py")
+RESTORE_SCRIPT = SCRIPT.with_name("Restore-TokenForgeEvidenceArchive.py")
 PAYLOAD = b"synthetic evidence"
 
 
@@ -356,6 +357,156 @@ class ArchiveVerificationTest(unittest.TestCase):
                     "file_count": len(names),
                     "bytes_verified": len(PAYLOAD) * len(names),
                 })
+
+    def restore_archive(self, pin, output=None, source=None, umask=0o077):
+        return subprocess.run(
+            [sys.executable, str(RESTORE_SCRIPT), str(source or self.root),
+             str(output or self.root.with_name("restored")), "--manifest-sha256", pin],
+            capture_output=True, timeout=5, check=False, umask=umask,
+        )
+
+    def test_restore_exact_bytes_permissions_and_verify_parity(self):
+        (self.root / "nested").mkdir()
+        (self.root / "empty-directory").mkdir()
+        text_name = b"nested/ \tname "
+        binary_name = b"./back\\slash\nlf\rcr\xff"
+        names = {text_name: b"", binary_name: PAYLOAD * 100_000}
+        for name, content in names.items():
+            with open(os.fsencode(self.root) + b"/" + name, "wb") as stream:
+                stream.write(content)
+        data = b"".join(
+            subprocess.check_output([b"sha256sum", mode, b"--", name], cwd=self.root)
+            for mode, name in ((b"--text", text_name), (b"--binary", binary_name))
+        )
+        self.manifest.write_bytes(data)
+        self.manifest.chmod(0o644)
+        pin = hashlib.sha256(data).hexdigest()
+        output = self.root.with_name("restored")
+        restored = self.restore_archive(pin.upper(), umask=0o777)
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertEqual(restored.stderr, b"")
+        verified = self.invoke(pin, root=output)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(json.loads(restored.stdout), json.loads(verified.stdout))
+        self.assertEqual((output / "SHA256SUMS").read_bytes(), data)
+        self.assertEqual(self.manifest.read_bytes(), data)
+        self.assertEqual(self.manifest.stat().st_mode & 0o7777, 0o644)
+        self.assertTrue((self.root / "empty-directory").is_dir())
+        self.assertFalse((output / "empty-directory").exists())
+        for directory in (output, output / "nested"):
+            self.assertEqual(directory.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual((output / "SHA256SUMS").stat().st_mode & 0o7777, 0o600)
+        for name, content in names.items():
+            source_path = os.fsencode(self.root) + b"/" + name
+            output_path = os.fsencode(output) + b"/" + name
+            with open(output_path, "rb") as copied, open(source_path, "rb") as source:
+                self.assertEqual(copied.read(), content)
+                self.assertEqual(source.read(), content)
+                self.assertFalse(os.path.samestat(os.fstat(copied.fileno()), os.fstat(source.fileno())))
+                self.assertEqual(os.fstat(copied.fileno()).st_mode & 0o7777, 0o600)
+        self.assertCountEqual(self.root.parent.iterdir(), [self.root, output])
+
+    def test_restore_descriptor_relative_long_path(self):
+        components = [b"x" * 250] * 17
+        directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for name in components:
+                os.mkdir(name, dir_fd=directory)
+                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            with open(b"private-name", "wb",
+                      opener=lambda name, flags: os.open(name, flags, dir_fd=directory)) as stream:
+                stream.write(PAYLOAD)
+        finally:
+            os.close(directory)
+        data = record(b"/".join([*components, b"private-name"]))
+        self.manifest.write_bytes(data)
+        pin = hashlib.sha256(data).hexdigest()
+        result = self.restore_archive(pin)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verified = self.invoke(pin, root=self.root.with_name("restored"))
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(result.stdout, verified.stdout)
+
+    def test_restore_refusals_leave_source_and_remove_scratch(self):
+        payload = self.root / "private-name"
+        data = record(b"private-name")
+        self.manifest.write_bytes(data)
+        pin = hashlib.sha256(data).hexdigest()
+        payload.write_bytes(b"changed")
+        self.assert_failure(self.restore_archive("0" * 64), b"does not match")
+        self.assert_failure(self.restore_archive(pin), b"checksum mismatch")
+        self.assertEqual(payload.read_bytes(), b"changed")
+        payload.unlink()
+        self.assert_failure(self.restore_archive(pin), b"missing a listed file")
+        payload.symlink_to(self.manifest)
+        self.assert_failure(self.restore_archive(pin), b"nonregular")
+        payload.unlink()
+        os.mkfifo(payload)
+        self.assert_failure(self.restore_archive(pin), b"nonregular")
+        payload.unlink()
+        os.link(self.manifest, payload)
+        self.assert_failure(self.restore_archive(pin), b"alias of itself")
+        self.assertTrue(payload.samefile(self.manifest))
+        self.assertEqual(self.manifest.read_bytes(), data)
+        self.assertCountEqual(self.root.parent.iterdir(), [self.root])
+
+    def test_restore_output_parent_validation_and_existing_entries(self):
+        self.manifest.write_bytes(b"")
+        pin = hashlib.sha256(b"").hexdigest()
+        child = self.root / "child"
+        child.mkdir()
+        unused = self.root.with_name("unused")
+        unused.mkdir()
+        before = (self.root.stat(), child.stat())
+        for output in (self.root / "restored", child / "restored",
+                       unused / ".." / self.root.name / "restored"):
+            self.assert_failure(self.restore_archive(pin, output=output), b"outside the source")
+        for path, metadata in zip((self.root, child), before):
+            self.assertEqual(path.stat().st_mtime_ns, metadata.st_mtime_ns)
+            self.assertEqual(path.stat().st_ctime_ns, metadata.st_ctime_ns)
+        self.assertCountEqual(self.root.iterdir(), [self.manifest, child])
+        self.assertEqual(list(child.iterdir()), [])
+        alias = self.root.with_name("alias")
+        alias.symlink_to(child, target_is_directory=True)
+        self.assert_failure(self.restore_archive(pin, output=alias / "restored"), b"could not")
+        final = self.root.with_name("restored")
+        for create in (final.mkdir, lambda: final.write_bytes(b"winner"),
+                       lambda: final.symlink_to("missing")):
+            create()
+            before = final.lstat()
+            self.assert_failure(self.restore_archive(pin), b"already exists")
+            self.assertTrue(os.path.samestat(before, final.lstat()))
+            if final.is_dir():
+                final.rmdir()
+            else:
+                final.unlink()
+        self.assertCountEqual(self.root.parent.iterdir(), [self.root, alias, unused])
+
+    def test_restore_destination_race_cleans_populated_stage(self):
+        directory = self.root / "nested"
+        directory.mkdir()
+        (directory / "private-name").write_bytes(PAYLOAD)
+        data = record(b"nested/private-name")
+        self.manifest.write_bytes(data)
+        pin = hashlib.sha256(data).hexdigest()
+        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(RESTORE_SCRIPT))
+        promotion = module["promotion"]
+        rename = promotion.rename_noreplace
+        final = self.root.with_name("restored")
+
+        def competing_rename(parent, source, name):
+            final.write_bytes(b"winner")
+            rename(parent, source, name)
+
+        with patch.object(promotion, "rename_noreplace", competing_rename):
+            with self.assertRaises(FileExistsError):
+                module["restore"](str(self.root), pin, str(final))
+        self.assertEqual(final.read_bytes(), b"winner")
+        self.assertEqual((directory / "private-name").read_bytes(), PAYLOAD)
+        self.assertCountEqual(self.root.parent.iterdir(), [self.root, final])
 
     def test_pin_checked_before_manifest_parsing(self):
         self.manifest.write_bytes(b"private-name invalid manifest\n")

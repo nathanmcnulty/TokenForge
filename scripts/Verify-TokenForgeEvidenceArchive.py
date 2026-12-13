@@ -2,7 +2,7 @@
 """Verify a restored evidence directory against an independently pinned manifest."""
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -82,8 +82,10 @@ def parse_manifest(data):
     return entries
 
 
-def payload_files(directory, prefix=b""):
+def payload_files(directory, prefix=b"", excluded_directory=None):
     """Yield a borrowed parent descriptor, filename and relative path."""
+    if excluded_directory is not None and os.path.samestat(os.fstat(directory), excluded_directory):
+        raise VerificationError("output directory must be outside the source archive")
     with os.scandir(directory) as children:
         for entry in children:
             name = os.fsencode(entry.name)
@@ -94,7 +96,7 @@ def payload_files(directory, prefix=b""):
             if stat.S_ISDIR(metadata.st_mode):
                 child = os.open(name, DIRECTORY_FLAGS, dir_fd=directory)
                 try:
-                    yield from payload_files(child, path + b"/")
+                    yield from payload_files(child, path + b"/", excluded_directory)
                 finally:
                     os.close(child)
                 continue
@@ -103,7 +105,7 @@ def payload_files(directory, prefix=b""):
             yield directory, name, path
 
 
-def file_digest(stream, size):
+def file_digest(stream, size, copy=None):
     digest = hashlib.sha256()
     unread = size
     while unread:
@@ -111,15 +113,17 @@ def file_digest(stream, size):
         if not chunk:
             raise VerificationError("evidence file size changed during verification")
         unread -= len(chunk)
+        if copy is not None:
+            copy.write(chunk)
         digest.update(chunk)
     if os.fstat(stream.fileno()).st_size != size:
         raise VerificationError("evidence file size changed during verification")
     return digest.hexdigest().encode("ascii")
 
 
-def verify_directory(directory, remaining, manifest_identity):
+def verify_directory(directory, remaining, manifest_identity, open_copy=None, excluded_directory=None):
     total = 0
-    with closing(payload_files(directory)) as files:
+    with closing(payload_files(directory, excluded_directory=excluded_directory)) as files:
         for parent, name, path in files:
             expected = remaining.pop(path, None)
             if expected is None:
@@ -127,8 +131,9 @@ def verify_directory(directory, remaining, manifest_identity):
             with regular_file(parent, name) as (stream, opened):
                 if (opened.st_dev, opened.st_ino) == manifest_identity:
                     raise VerificationError("manifest lists an alias of itself")
-                if file_digest(stream, opened.st_size) != expected:
-                    raise VerificationError("evidence file checksum mismatch")
+                with (open_copy(path) if open_copy else nullcontext()) as copy:
+                    if file_digest(stream, opened.st_size, copy) != expected:
+                        raise VerificationError("evidence file checksum mismatch")
                 total += opened.st_size
     return total
 
@@ -139,7 +144,7 @@ def normalize_pin(pin):
     return pin.lower()
 
 
-def verify_open_directory(directory, pin):
+def verify_open_directory(directory, pin, *, open_copy=None, excluded_directory=None):
     """Verify through a borrowed directory descriptor with a normalized pin."""
     with regular_file(directory, MANIFEST) as (stream, manifest_metadata):
         data = stream.read(MANIFEST_LIMIT + 1)
@@ -150,9 +155,12 @@ def verify_open_directory(directory, pin):
     remaining = parse_manifest(data)
     file_count = len(remaining)
     manifest_identity = (manifest_metadata.st_dev, manifest_metadata.st_ino)
-    bytes_verified = verify_directory(directory, remaining, manifest_identity)
+    bytes_verified = verify_directory(directory, remaining, manifest_identity, open_copy, excluded_directory)
     if remaining:
         raise VerificationError("archive is missing a listed file")
+    if open_copy is not None:
+        with open_copy(MANIFEST) as copy:
+            copy.write(data)
     return {"manifest_sha256": pin, "file_count": file_count, "bytes_verified": bytes_verified}
 
 

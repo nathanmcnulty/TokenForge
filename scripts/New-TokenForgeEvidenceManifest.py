@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seal a private Linux evidence staging directory with a GNU SHA-256 manifest."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import errno
 import hashlib
 from importlib import import_module
@@ -88,9 +88,42 @@ def require_identity(directory, name, expected):
         raise archive.VerificationError("temporary manifest entry changed")
 
 
+@contextmanager
+def cleanup_guard(cleanup, *args):
+    failed = False
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        try:
+            cleanup(*args)
+        except (OSError, archive.VerificationError):
+            if not failed:
+                raise
+
+
+@contextmanager
+def owned_entry(directory, name, remove, fd=None):
+    identity = None
+
+    def remove_owned_entry():
+        # If the first metadata read failed, rely on exclusive creation and
+        # the stable, trusted parent. Directory removal still requires emptiness.
+        if identity is not None:
+            require_identity(directory, name, identity)
+        remove(name, dir_fd=directory)
+
+    with cleanup_guard(remove_owned_entry):
+        identity = (os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    if fd is None else os.fstat(fd))
+        yield identity
+
+
 def publish_named(directory, records):
     parent = os.open(b"..", archive.DIRECTORY_FLAGS, dir_fd=directory)
-    try:
+    with cleanup_guard(os.close, parent):
         stage_stat = os.fstat(directory)
         parent_stat = os.fstat(parent)
         if os.path.samestat(stage_stat, parent_stat) or parent_stat.st_dev != stage_stat.st_dev:
@@ -101,10 +134,9 @@ def publish_named(directory, records):
 
         scratch = ".tokenforge-manifest-" + secrets.token_hex(16)
         os.mkdir(scratch, mode=0o700, dir_fd=parent)
-        scratch_stat = os.stat(scratch, dir_fd=parent, follow_symlinks=False)
-        try:
+        with owned_entry(parent, scratch, os.rmdir) as scratch_stat:
             temporary = os.open(scratch, archive.DIRECTORY_FLAGS, dir_fd=parent)
-            try:
+            with cleanup_guard(os.close, temporary):
                 if not os.path.samestat(os.fstat(temporary), scratch_stat):
                     raise archive.VerificationError("temporary manifest directory changed")
                 name = b"manifest"
@@ -112,27 +144,14 @@ def publish_named(directory, records):
                     name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                     0o600, dir_fd=temporary,
                 )
-                try:
-                    file_stat = os.fstat(fd)
-                    try:
+                with cleanup_guard(os.close, fd):
+                    with owned_entry(temporary, name, os.unlink, fd) as file_stat:
                         digest = write_manifest(fd, records)
                         require_identity(temporary, name, file_stat)
                         link_manifest(
                             name, directory, src_dir_fd=temporary, follow_symlinks=False,
                         )
                         return digest
-                    finally:
-                        require_identity(temporary, name, file_stat)
-                        os.unlink(name, dir_fd=temporary)
-                finally:
-                    os.close(fd)
-            finally:
-                os.close(temporary)
-        finally:
-            require_identity(parent, scratch, scratch_stat)
-            os.rmdir(scratch, dir_fd=parent)
-    finally:
-        os.close(parent)
 
 
 def seal(path):

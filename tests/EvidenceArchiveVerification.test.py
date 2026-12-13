@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import sys
 import tempfile
@@ -217,6 +218,55 @@ class ArchiveVerificationTest(unittest.TestCase):
             os.umask(previous)
         self.assertFalse(self.manifest.exists())
         self.assertCountEqual(self.root.parent.iterdir(), siblings)
+
+    def test_seal_fallback_cleans_entries_when_initial_identity_read_fails(self):
+        module = self.load_sealer()
+        siblings = list(self.root.parent.iterdir())
+        real_stat = os.stat
+        real_fstat = os.fstat
+        real_rmdir = os.rmdir
+        original = OSError(errno.EIO, "scratch identity unavailable")
+
+        for operation in ("stat", "fstat"):
+            for cleanup_error in (False, True):
+                with self.subTest(operation=operation, cleanup_error=cleanup_error):
+                    failed_reads = []
+
+                    def stat_entry(path, *args, **kwargs):
+                        if operation == "stat" and isinstance(path, str) and path.startswith(".tokenforge-manifest-"):
+                            failed_reads.append(path)
+                            raise original
+                        return real_stat(path, *args, **kwargs)
+
+                    def fstat_entry(fd):
+                        metadata = real_fstat(fd)
+                        if operation == "fstat" and stat.S_ISREG(metadata.st_mode):
+                            failed_reads.append(fd)
+                            raise original
+                        return metadata
+
+                    def rmdir_entry(path, *, dir_fd):
+                        real_rmdir(path, dir_fd=dir_fd)
+                        if cleanup_error:
+                            raise OSError(errno.EPERM, "cleanup error")
+
+                    with self.mock_unnamed_open(errno.EOPNOTSUPP), \
+                            patch.object(os, "stat", side_effect=stat_entry), \
+                            patch.object(os, "fstat", side_effect=fstat_entry), \
+                            patch.object(os, "rmdir", side_effect=rmdir_entry) as rmdir, \
+                            patch.object(os, "link") as link:
+                        with self.assertRaises(OSError) as failure:
+                            module["seal"](str(self.root))
+                        self.assertIs(failure.exception, original)
+                        rmdir.assert_called_once()
+                        link.assert_not_called()
+                    self.assertEqual(len(failed_reads), 1)
+                    if operation == "fstat":
+                        with self.assertRaises(OSError) as closed:
+                            real_fstat(failed_reads[0])
+                        self.assertEqual(closed.exception.errno, errno.EBADF)
+                    self.assertFalse(self.manifest.exists())
+                    self.assertCountEqual(self.root.parent.iterdir(), siblings)
 
     def test_seal_empty_inventory(self):
         (self.root / "empty-directory").mkdir()

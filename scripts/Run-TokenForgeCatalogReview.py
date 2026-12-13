@@ -615,7 +615,81 @@ class MetadataHistory:
         }
 
 
-def replay_chain(catalog_repo, rounds, *, case_progress=False, metadata_app=None, metadata_field=None, git_env=None):
+def dated_age_bucket(day, as_of, stale_days):
+    age = (as_of - date.fromisoformat(day)).days
+    if age < 0:
+        return 'future'
+    return 'stale' if age >= stale_days else 'withinThreshold'
+
+
+def prepared_review_metrics(audit, comparison, as_of):
+    stale_days = comparison['reviewQueue']['staleAfterDays']
+    coverage, cohort = audit['coverage'], comparison['cohort']
+    fields = {}
+    for field in audit_tool.FIELDS:
+        observation = dict.fromkeys(('withinThreshold', 'stale', 'future', 'publicationOnly',
+                                     'unclassifiedDate', 'undatedEvidence', 'noEvidence'), 0)
+        publication = dict.fromkeys(('withinThreshold', 'stale', 'future', 'noPublicationDate'), 0)
+        for client in audit['clients']:
+            claims = client['after'][field]['claims']
+            observed = compare_tool.latest_date(claims, 'observation')
+            published = compare_tool.latest_date(claims, 'publication')
+            if observed:
+                bucket = dated_age_bucket(observed, as_of, stale_days)
+            elif published:
+                bucket = 'publicationOnly'
+            elif compare_tool.latest_date(claims):
+                bucket = 'unclassifiedDate'
+            else:
+                bucket = 'undatedEvidence' if claims else 'noEvidence'
+            observation[bucket] += 1
+            publication[dated_age_bucket(published, as_of, stale_days) if published else 'noPublicationDate'] += 1
+
+        compared = comparison['configurationCoverage'][field]
+        changes = comparison['configurationChanges'][field]
+        fields[field] = {
+            'statusCounts': coverage['fields'][field]['after'],
+            'sharedClientTransitions': {
+                'newlyDocumented': compared['newlyDocumented'],
+                'lostEvidence': compared['becameUnknown'],
+                'valuesChanged': compared['valuesChanged'],
+                'enteredConflict': sum(row['baselineStatus'] != 'conflicting'
+                                       and row['currentStatus'] == 'conflicting' for row in changes),
+                'resolvedConflict': sum(row['baselineStatus'] == 'conflicting'
+                                        and row['currentStatus'] == 'observed' for row in changes),
+                'conflictEvidenceLost': sum(row['baselineStatus'] == 'conflicting'
+                                            and row['currentStatus'] == 'unknown' for row in changes),
+            },
+            'latestObservationAge': observation,
+            'latestPublicationAge': publication,
+        }
+    return {
+        'kind': 'prepared', 'staleAfterDays': stale_days, 'auditedApps': coverage['clients'],
+        'baselineAuditSha256': comparison['baseline']['auditSha256'],
+        'comparisonCohort': {'shared': cohort['sharedClients'], 'entered': len(cohort['enteredClients']),
+                             'left': len(cohort['exitedClients'])},
+        'fields': fields,
+    }
+
+
+def decision_review_metrics(cases, decisions):
+    states = {row['caseId']: row['state'] for row in cases}
+    movements = {}
+    reaffirmed = 0
+    for row in decisions['decisions']:
+        old, new = states[row['caseId']], row['state']
+        if old == new:
+            reaffirmed += 1
+        else:
+            destinations = movements.setdefault(old, {})
+            destinations[new] = destinations.get(new, 0) + 1
+    return {'kind': 'decision', 'decidedOn': decisions['decidedOn'],
+            'reviewerActions': len(decisions['decisions']), 'reviewerStateTransitions': movements,
+            'reaffirmed': reaffirmed}
+
+
+def replay_chain(catalog_repo, rounds, *, case_progress=False, metadata_app=None, metadata_field=None,
+                 review_metrics=False, git_env=None):
     catalog_repo = Path(catalog_repo).absolute()
     git_env = dict(os.environ if git_env is None else git_env)
     inventory_commit, catalog_inventory = None, None
@@ -651,6 +725,8 @@ def replay_chain(catalog_repo, rounds, *, case_progress=False, metadata_app=None
             if previous is None or stable_evidence(files) != stable_evidence(previous['files']):
                 raise ReviewInputError('A decision round must preserve the preceding round evidence files')
             decisions = decode(file_bytes(root / 'review-decisions.json', MAX_RECEIPT, decision_pin))
+            if review_metrics:
+                preceding_cases = cases
             cases = apply_review_decisions(cases, decisions, previous_pin, as_of)
         else:
             if previous is not None and files['baseline.json'] != previous['files']['audit.json']:
@@ -675,6 +751,12 @@ def replay_chain(catalog_repo, rounds, *, case_progress=False, metadata_app=None
                                evidenceTransitions=transitions)
             if not prepared:
                 results[-1]['decidedOn'] = decisions['decidedOn']
+        if review_metrics:
+            metrics = (prepared_review_metrics(audit, comparison, as_of) if decision_pin is None
+                       else decision_review_metrics(preceding_cases, decisions))
+            results[-1].update(metrics, asOf=as_of.isoformat(), planSha256=files['plan.json'])
+            if decision_pin is not None:
+                del preceding_cases
         previous_pin, previous, previous_date = pin, receipt, as_of
     if progress is not None:
         return {'format': 'TokenForgeCatalogReviewChainCaseProgress', 'schemaVersion': 1,
@@ -684,6 +766,9 @@ def replay_chain(catalog_repo, rounds, *, case_progress=False, metadata_app=None
         return {'format': 'TokenForgeCatalogReviewChainMetadataHistory', 'schemaVersion': 1,
                 'seedAuditSha256': seed_audit_pin, 'appId': metadata_app, 'field': metadata_field,
                 'rounds': results}
+    if review_metrics:
+        return {'format': 'TokenForgeCatalogReviewChainMetrics', 'schemaVersion': 1,
+                'seedAuditSha256': seed_audit_pin, 'rounds': results}
     return {'format': 'TokenForgeCatalogReviewChainReplay', 'schemaVersion': 1,
             'seedAuditSha256': seed_audit_pin, 'rounds': results}
 
@@ -1065,6 +1150,7 @@ def main():
     mode.add_argument('--case-progress', action='store_true',
                       help='Report case movement and ranked unresolved evidence after full replay')
     mode.add_argument('--metadata-app', metavar='APP_ID', help='Report the exact verified metadata history of an app')
+    mode.add_argument('--review-metrics', action='store_true', help='Report aggregate metrics after full local replay')
     chain.add_argument('--metadata-field', choices=audit_tool.FIELDS, help='Limit metadata history to one field')
     export = commands.add_parser('export-chain', help='Pack a fully replayed chain into a new private directory')
     add_chain_inputs(export)
@@ -1103,6 +1189,8 @@ def main():
             target.add_argument('--limit', type=int)
     args = parser.parse_args()
     if args.command == 'replay-chain':
+        if args.review_metrics and (args.metadata_field is not None or args.catalog_pack is not None):
+            chain.error('--review-metrics is incompatible with --metadata-field and --catalog-pack')
         if (args.catalog_pack is None) != (args.catalog_pack_sha256 is None):
             chain.error('Supply --catalog-pack with --catalog-pack-sha256')
         if args.metadata_app is not None and not app_id_is_canonical(args.metadata_app):
@@ -1148,7 +1236,7 @@ def main():
                 summary = export_chain(args.catalog_repo, rounds, args.output, include_catalog=args.include_catalog)
             else:
                 mode_options = dict(case_progress=args.case_progress, metadata_app=args.metadata_app,
-                                    metadata_field=args.metadata_field)
+                                    metadata_field=args.metadata_field, review_metrics=args.review_metrics)
                 if args.catalog_pack is None:
                     summary = replay_chain(args.catalog_repo or Path('.'), rounds, **mode_options)
                 else:

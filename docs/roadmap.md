@@ -18,8 +18,9 @@ interfaces. The gate covers manifest refusal, pagination, private-audit evidence
 and operator recovery. Publication and other platforms have their own gates.
 
 Review new retained evidence monthly when available. After three reviews,
-compare resolved fields, conflicts, evidence age and time spent before
-deciding whether a recurring live refresh is justified.
+use [aggregate review metrics](offline-catalog-review.md#aggregate-review-metrics)
+to compare resolved fields, conflicts, and evidence age. Track actual time
+spent separately before deciding whether a recurring live refresh is justified.
 
 ## Shipped on main
 

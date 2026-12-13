@@ -696,8 +696,9 @@ python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
 ```
 
 You can also supply ordered `--round PATH SHA256` pairs in place of the
-manifest flags. Both locator forms support `--case-progress` and
-`--metadata-app` (with optional `--metadata-field`). Supply either the two
+manifest flags. Both locator forms support `--case-progress`,
+`--metadata-app` (with optional `--metadata-field`), and `--review-metrics`.
+Supply either the two
 pack flags or `--catalog-repo`. With neither, replay uses the current
 directory as the catalog repository. A pack next to the manifest is only
 used when explicitly supplied with its independent pin.
@@ -763,6 +764,53 @@ intact. `observedDays` is the calendar difference between `observedSince`
 and the latest prepared plan date. These dates and counts describe retained
 chain observations and leave gaps between prepared rounds unobserved.
 Keep the ranked case IDs and evidence hashes in the private evidence archive.
+
+### Aggregate review metrics
+
+Run this report during the monthly offline review using a local catalog
+repository and the complete pinned chain. The manifest and ordered
+`--round PATH SHA256` forms produce identical JSON. Use `--review-metrics`
+on its own as a report mode. It is incompatible with `--case-progress`,
+`--metadata-app`, `--metadata-field`, and `--catalog-pack`.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
+  --catalog-repo "$catalog_repo" \
+  --chain-manifest "$manifest" --chain-manifest-sha256 "$manifest_sha256" \
+  --review-metrics
+```
+
+`TokenForgeCatalogReviewChainMetrics` v1 emits a report only after the
+entire chain verifies. Each prepared round includes its exact pins, plan
+`asOf` and `staleAfterDays`, and the audited app denominator. Each field's
+`statusCounts` partitions that denominator into observed (one distinct
+value), unknown, and conflicting. The first comparison uses the seed audit.
+Later comparisons use the preceding prepared audit, including when review
+decisions intervene.
+
+Use `comparisonCohort` to see shared apps and entries and exits. Only
+shared apps contribute to field transitions. Newly documented and lost
+evidence mark moves out of and into unknown, respectively. Changed values
+mean the distinct value set changed while evidence was present on both
+sides. Conflict entry and resolution can overlap with those transitions.
+Resolution leaves one supported value. `conflictEvidenceLost` records
+conflicts that became unknown.
+
+Each age distribution counts every audited app once per field. The latest
+explicitly typed observation and publication dates are evaluated
+independently against `asOf`. Future dates form their own bucket and ages
+at or above `staleAfterDays` are stale. Fields without dated observations
+are counted as publication-only, dated without a classified date kind,
+undated evidence, or no evidence. Publication age has its own
+`noPublicationDate` bucket. A newer publication leaves the observation
+age unchanged.
+
+Decision rounds report reviewer action totals, state transitions and
+reaffirmations. The sealed `decidedOn` may be later than the evidence
+`asOf`. Decision rows carry the audit pin and omit evidence age and field
+transitions. Keep the aggregate report in the private evidence archive.
+Its counts describe the pinned offline evidence. Track actual review time
+externally.
 
 ### Exact verified app metadata history
 

@@ -16,6 +16,7 @@ archive = inventory.archive
 WHOLE_SHA256 = re.compile(r"(?<!\w)[0-9a-fA-F]{64}(?!\w)")
 HEADING = re.compile(r"^ {0,3}#{1,6}(?=$|[ \t])(.*)$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+LIST_PREFIX = re.compile(r"^ *(?:(?:[-+*]|[0-9]{1,9}[.)]) +)+")
 CODE_SPAN = re.compile(r"`([^`]+)`")
 ABSOLUTE_LOCATOR = re.compile(r"(?<![^\s|(<])(/[^\s|)`>]+)(?=$|[\s|)>])")
 
@@ -24,13 +25,21 @@ def section_context(lines):
     headings = {}
     fenced_lines = set()
     opener = ""
+    content_indent = 0
     for number, line in enumerate(lines, 1):
-        fence = FENCE.match(line)
+        expanded = line.expandtabs(4)
         if opener:
             fenced_lines.add(number)
-            if (fence and fence[1].startswith(opener) and not fence[2].strip(" \t")):
-                opener = ""
-        elif fence and (fence[1][0] == "~" or "`" not in fence[2]):
+            if expanded[:content_indent].count(" ") == content_indent:
+                fence = FENCE.match(expanded[content_indent:])
+                if fence and fence[1].startswith(opener) and not fence[2].strip(" "):
+                    opener = ""
+            continue
+
+        prefix = LIST_PREFIX.match(expanded)
+        content_indent = prefix.end() if prefix else 0
+        fence = FENCE.match(expanded[content_indent:])
+        if fence and (fence[1][0] == "~" or "`" not in fence[2]):
             opener = fence[1]
             fenced_lines.add(number)
         else:

@@ -973,6 +973,26 @@ class EvidenceInventoryTest(unittest.TestCase):
         data = f"## Review\n````\n```\n/storage/{name}\n{digest}\n".encode()
         self.assert_failure(self.draft(data, (name, "5")), b"archive name must appear")
 
+    def test_draft_ignores_fences_inside_list_items(self):
+        digest = "a" * 64
+        for prefix, indent, marker in (
+            ("- ", "  ", "```"),
+            ("  12. ", "      ", "```"),
+            ("  + * ", "      ", "~~~"),
+            ("  1) ", "     ", "~~~"),
+        ):
+            with self.subTest(prefix=prefix, marker=marker):
+                data = (
+                    f"{prefix}{marker}markdown\n{indent}## alpha\n{indent}{marker}\n"
+                    f"{digest}\n\n## beta\n{digest}\n"
+                ).encode()
+                self.assert_failure(self.draft(data, ("alpha", "4")), b"archive name must appear")
+                result = self.draft(data, ("beta", "7"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["archives"], [
+                    {"name": "beta", "manifestSha256": digest, "indexLine": 7},
+                ])
+
     def test_draft_rejects_fragmented_bare_locators(self):
         digest = "a" * 64
         data = f"Locator: /storage/al`other`pha\t{digest}\n".encode()

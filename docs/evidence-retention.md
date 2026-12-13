@@ -169,9 +169,12 @@ An absolute locator can also appear as an unquoted whitespace-delimited
 path in prose. A locator can end at the archive directory or at its
 `INDEX.json` or `SHA256SUMS` file. The command checks the selected line and
 up to two lines on each side, stopping at Markdown ATX section boundaries,
-including empty headings. Fenced code is skipped when checking headings
-and archive names or locators. The section's opening heading can also
-contain the name or locator. If
+including empty headings. Heading and locator checks skip backtick and
+tilde fences at the start of a line (with up to three leading spaces) or
+after bullet markers (`-`, `+`, `*`) or ordered markers (such as `1.` or
+`1)`), including indented and nested lists. A list fence closes with a
+matching fence aligned to the list item content, with up to three extra
+spaces. The section's opening heading can also contain the name or locator. If
 the context mentions several archives, the reviewer supplies the intended
 name and digest line explicitly. Duplicate archive names are rejected.
 

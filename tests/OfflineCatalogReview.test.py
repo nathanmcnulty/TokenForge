@@ -245,6 +245,11 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                           'rounds': [{'path': locator, 'sha256': pin} for locator, pin in rounds]})
         return self.repo / path
 
+    def verify_chain_report_cli(self, directory, pin, **kwargs):
+        return self.replay_chain_cli('--report-directory', directory, '--manifest-sha256', pin,
+                                     command='verify-chain-report', local_repo=False,
+                                     env=dict(os.environ, PATH=''), **kwargs)
+
     def test_report_chain_matches_standalone_and_relocated_pack_bytes(self):
         first = self.prepare('prepared', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),
                                                   self.readback('2026-12-10', 'AzureADMultipleOrgs')))
@@ -298,6 +303,18 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                          {*expected, manifest.name} - {'metadata-history.json'})
         for name in ('replay.json', 'case-progress.json', 'review-metrics.json'):
             self.assertEqual((standard / name).read_bytes(), expected[name])
+        for directory in (alternate, standard):
+            relocated = directory.rename(scratch / directory.name)
+            pin = digest(relocated / 'manifest.json')
+            report_manifest = json.loads((relocated / 'manifest.json').read_bytes())
+            self.assertEqual(json.loads(self.verify_chain_report_cli(relocated, pin)), {
+                'manifest': 'manifest.json', 'manifestSha256': pin,
+                'files': report_manifest['files'], 'roundCount': 2, 'rounds': report_manifest['rounds'],
+            })
+            self.assertEqual(digest(relocated / 'manifest.json'), pin)
+            self.assertEqual({p.name: digest(p) for p in relocated.iterdir() if p.name != 'manifest.json'},
+                             report_manifest['files'])
+            relocated.rename(directory)
         self.replay_chain_cli(*command, command='report-chain', status=1, error=b'already exists')
         self.assertEqual((standard / 'replay.json').read_bytes(), expected['replay.json'])
 
@@ -343,6 +360,66 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 self.replay_chain_cli('--output', failed, *flags, *extra, command='report-chain',
                                       status=2, error=error)
                 self.assertFalse(failed.exists())
+
+    def test_verify_chain_report_rejects_invalid_pins_manifests_and_entries(self):
+        first, receipt = self.prepare('prepared', self.plan())
+        output = self.repo / 'reports'
+        self.replay_chain_cli('--output', output, '--round', first, receipt['bundleSha256'],
+                              command='report-chain')
+        manifest = output / 'manifest.json'
+        raw = manifest.read_bytes()
+        pin = digest(manifest)
+
+        def reject(expected_pin=pin, error=b'', directory=output):
+            self.verify_chain_report_cli(directory, expected_pin, status=1, error=error)
+
+        reject('0' * 64, b'independent pin')
+        reject('invalid', b'exact manifest SHA-256')
+        manifest.write_bytes(raw + b'\n')
+        reject(error=b'independent pin')
+        self.verify_chain_report_cli(output, digest(manifest))
+        for malformed in (b'\xff', raw.replace(b'"schemaVersion":1', b'"schemaVersion":1,"schemaVersion":1'),
+                          raw.replace(b'"schemaVersion":1', b'"schemaVersion":true'),
+                          raw.replace(b'"replay.json"', b'"../replay.json"'),
+                          raw.replace(b'"replay.json"', b'"other.json"'),
+                          raw.replace(b'"bundleSha256"', b'"wrongKey"'),
+                          raw.replace(self.pin.encode(), b'BAD')):
+            with self.subTest(malformed=malformed):
+                self.assertNotEqual(malformed, raw)
+                manifest.write_bytes(malformed)
+                reject(digest(manifest))
+        manifest.write_bytes(raw)
+
+        report = output / 'review-metrics.json'
+        original = report.read_bytes()
+        report.write_bytes(original + b' ')
+        reject(error=b'independent pin')
+        report.unlink()
+        reject(error=b'missing')
+        target = self.repo / 'metrics-copy'
+        target.write_bytes(original)
+        report.symlink_to(target)
+        reject(error=b'non-regular')
+        report.unlink()
+        os.mkfifo(report)
+        reject(error=b'non-regular')
+        report.unlink()
+        report.write_bytes(original)
+        extra = output / 'metadata-history.json'
+        extra.write_text('{}')
+        reject(error=b'unexpected')
+        extra.unlink()
+        alias = self.repo / 'alias'
+        alias.symlink_to(output, target_is_directory=True)
+        reject(directory=alias)
+        parent_alias = self.repo / 'parent-alias'
+        parent_alias.symlink_to(self.repo, target_is_directory=True)
+        reject(directory=parent_alias / output.name)
+        manifest.unlink()
+        target = self.repo / 'manifest-copy'
+        target.write_bytes(raw)
+        manifest.symlink_to(target)
+        reject()
 
     def test_export_chain_relocates_exact_private_files_and_replays_both_locators(self):
         first = self.prepare('z-first', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),
@@ -577,10 +654,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         open_evidence = module['open_evidence']
         output = self.repo / 'blocked'
 
-        def unreadable_during_copy(path, limit):
+        def unreadable_during_copy(path, limit, **kwargs):
             if path == second / 'cases.json' and list(self.repo.glob('.tokenforge-review-*/round/round-0001')):
                 raise OSError('injected copy read failure')
-            return open_evidence(path, limit)
+            return open_evidence(path, limit, **kwargs)
 
         with patch.dict(export_chain.__globals__, open_evidence=unreadable_during_copy):
             with self.assertRaisesRegex(OSError, 'injected copy read failure'):
@@ -2406,7 +2483,7 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
             with self.assertRaisesRegex(error, 'bounded regular file'):
                 file_digest(second, 10)
         # The reader also enforces its limit after opening the file.
-        with patch.dict(file_digest.__globals__, open_evidence=lambda *_: io.BytesIO(b'0123456789')):
+        with patch.dict(file_digest.__globals__, open_evidence=lambda *_, **__: io.BytesIO(b'0123456789')):
             with self.assertRaisesRegex(error, 'exceeds its size limit'):
                 file_digest(first, 9)
         second.unlink()
@@ -2453,8 +2530,8 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
             for contents, message in ((b'abcdefghijk', 'exceeds its size limit'),
                                       (b'abcdefghi', 'independent pin'),
                                       (b'abcdefghix', 'independent pin')):
-                def open_changed(path, limit):
-                    return io.BytesIO(contents) if path == second else open_evidence(path, limit)
+                def open_changed(path, limit, **kwargs):
+                    return io.BytesIO(contents) if path == second else open_evidence(path, limit, **kwargs)
 
                 with patch.dict(copy_inputs.__globals__, open_evidence=open_changed):
                     with self.assertRaisesRegex(error, message):

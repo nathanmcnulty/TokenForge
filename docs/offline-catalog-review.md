@@ -902,6 +902,29 @@ directory. The same chain and report options produce the same bytes after
 relocation. Verification or write failures leave the destination absent,
 and an existing destination is preserved.
 
+### Verify a standalone report bundle
+
+Obtain the expected manifest SHA-256 through a trusted channel independent
+of the report directory. Verify the original or relocated directory with
+the catalog review script.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py verify-chain-report \
+  --report-directory "$report_directory" --manifest-sha256 "$manifest_sha256"
+```
+
+This read-only command requires no Git, catalog, source rounds, or
+authentication. It checks the exact manifest bytes and its v1 structure,
+requires exactly the manifest-listed regular files, and streams each report
+through SHA-256. Use a stable directory with no symlinks in its path or
+entries. On success, stdout contains only the manifest filename and pin,
+the report filenames and pins, and the ordered round pins and count.
+Verification failures leave stdout empty.
+
+The trusted manifest establishes the expected report bytes. Upstream
+source replay remains the role of `replay-chain`. Verification gives no
+assurance about access rights, and it treats report contents as opaque bytes.
+
 ### Exact verified app metadata history
 
 Add `--metadata-app APP_ID` to either replay-chain locator form. Use a

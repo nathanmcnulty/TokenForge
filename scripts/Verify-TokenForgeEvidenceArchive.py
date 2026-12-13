@@ -133,24 +133,33 @@ def verify_directory(directory, remaining, manifest_identity):
     return total
 
 
-def verify(path, pin):
+def normalize_pin(pin):
     if re.fullmatch(r"[0-9a-fA-F]{64}", pin) is None:
         raise VerificationError("expected manifest SHA-256 must have 64 hex digits")
-    pin = pin.lower()
-    with archive_root(path) as directory:
-        with regular_file(directory, MANIFEST) as (stream, manifest_metadata):
-            data = stream.read(MANIFEST_LIMIT + 1)
-        if len(data) > MANIFEST_LIMIT:
-            raise VerificationError("manifest exceeds the 16 MiB limit")
-        if hashlib.sha256(data).hexdigest() != pin:
-            raise VerificationError("manifest SHA-256 does not match the supplied pin")
-        remaining = parse_manifest(data)
-        file_count = len(remaining)
-        manifest_identity = (manifest_metadata.st_dev, manifest_metadata.st_ino)
-        bytes_verified = verify_directory(directory, remaining, manifest_identity)
-        if remaining:
-            raise VerificationError("archive is missing a listed file")
+    return pin.lower()
+
+
+def verify_open_directory(directory, pin):
+    """Verify through a borrowed directory descriptor with a normalized pin."""
+    with regular_file(directory, MANIFEST) as (stream, manifest_metadata):
+        data = stream.read(MANIFEST_LIMIT + 1)
+    if len(data) > MANIFEST_LIMIT:
+        raise VerificationError("manifest exceeds the 16 MiB limit")
+    if hashlib.sha256(data).hexdigest() != pin:
+        raise VerificationError("manifest SHA-256 does not match the supplied pin")
+    remaining = parse_manifest(data)
+    file_count = len(remaining)
+    manifest_identity = (manifest_metadata.st_dev, manifest_metadata.st_ino)
+    bytes_verified = verify_directory(directory, remaining, manifest_identity)
+    if remaining:
+        raise VerificationError("archive is missing a listed file")
     return {"manifest_sha256": pin, "file_count": file_count, "bytes_verified": bytes_verified}
+
+
+def verify(path, pin):
+    pin = normalize_pin(pin)
+    with archive_root(path) as directory:
+        return verify_open_directory(directory, pin)
 
 
 class ArgumentParser(argparse.ArgumentParser):

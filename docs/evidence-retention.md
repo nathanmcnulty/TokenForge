@@ -137,6 +137,50 @@ exits nonzero with empty stdout and a path-free diagnostic on stderr.
 Verification covers the pinned manifest and file inventory and bytes.
 An application report replay is a separate step.
 
+## Draft an inventory from a pinned index export
+
+On Linux with Python 3.10 or later, use a local UTF-8 export of the private
+index and its independently recorded SHA-256. Set the archive names and
+digest line numbers from your review of that export. Use a fresh private
+output path for the draft.
+
+```bash
+umask 077
+python3 scripts/New-TokenForgeEvidenceInventory.py \
+    --index "$index_export" --index-sha256 "$recorded_index_sha256" \
+    --archive "$first_archive_name" "$first_digest_line" \
+    --archive "$second_archive_name" "$second_digest_line" "$second_manifest_sha256" \
+    > "$snapshot_path" || exit 1
+sha256sum -- "$snapshot_path"
+```
+
+The export must be a regular file reached without symlinks and at most
+1 MiB. Its pin covers the exact bytes, including any UTF-8 BOM and line
+endings. Lines are one-based, include frontmatter and blank lines, and
+recognize LF, CRLF, and CR. A selected line must contain a whole 64-digit
+hex digest bounded by non-word characters or line edges. Repeated copies
+of the same digest count once, ignoring case. When several distinct digests
+appear, supply the intended manifest digest as the third argument. An
+explicit digest must appear on that line.
+
+The case-sensitive archive basename must appear as a whole tab- or
+pipe-delimited field, backtick-delimited value, or filesystem locator.
+An absolute locator can also appear as an unquoted whitespace-delimited
+path in prose. A locator can end at the archive directory or at its
+`INDEX.json` or `SHA256SUMS` file. The command checks the selected line and
+up to two lines on each side, stopping at Markdown ATX section boundaries.
+The section's opening heading can also contain the name or locator. If
+the context mentions several archives, the reviewer supplies the intended
+name and digest line explicitly. Duplicate archive names are rejected.
+
+The command emits only the v1 JSON to stdout, with rows in request order.
+Both `sourceIndexChecksum` and `sourceIndexSha256` record the verified
+raw export SHA-256. The provenance label defaults to `evidence/index.md`
+and can be set with `--source-index LABEL`. Review the draft and record
+its SHA-256 separately for verification. The export SHA-256 pins the
+source bytes, each manifest SHA-256 pins an archive's `SHA256SUMS`, and
+the snapshot SHA-256 pins the reviewed JSON.
+
 ## Verify an inventory from a frozen index snapshot
 
 On Linux with Python 3.10 or later, pass the existing local archive root,

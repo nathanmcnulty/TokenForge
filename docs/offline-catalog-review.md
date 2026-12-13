@@ -768,10 +768,10 @@ Keep the ranked case IDs and evidence hashes in the private evidence archive.
 ### Aggregate review metrics
 
 Run this report during the monthly offline review using a local catalog
-repository and the complete pinned chain. The manifest and ordered
-`--round PATH SHA256` forms produce identical JSON. Use `--review-metrics`
+repository or pinned catalog pack and the complete pinned chain. The manifest
+and ordered `--round PATH SHA256` forms produce identical JSON. Use `--review-metrics`
 on its own as a report mode. It is incompatible with `--case-progress`,
-`--metadata-app`, `--metadata-field`, and `--catalog-pack`.
+`--metadata-app`, and `--metadata-field`.
 
 ```bash
 python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
@@ -786,7 +786,8 @@ entire chain verifies. Each prepared round includes its exact pins, plan
 `statusCounts` partitions that denominator into observed (one distinct
 value), unknown, and conflicting. The first comparison uses the seed audit.
 Later comparisons use the preceding prepared audit, including when review
-decisions intervene.
+decisions intervene. For monthly comparisons, count prepared rounds with
+the same `asOf` as one sample, even when evidence changes between them.
 
 Use `comparisonCohort` to see shared apps and entries and exits. Only
 shared apps contribute to field transitions. Newly documented and lost
@@ -809,8 +810,8 @@ Decision rounds report reviewer action totals, state transitions and
 reaffirmations. The sealed `decidedOn` may be later than the evidence
 `asOf`. Decision rows carry the audit pin and omit evidence age and field
 transitions. Keep the aggregate report in the private evidence archive.
-Its counts describe the pinned offline evidence. Track actual review time
-externally.
+Its counts describe the pinned offline evidence. Track wall-clock reviewer
+effort externally.
 
 ### Exact verified app metadata history
 

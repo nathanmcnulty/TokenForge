@@ -1189,8 +1189,8 @@ def main():
             target.add_argument('--limit', type=int)
     args = parser.parse_args()
     if args.command == 'replay-chain':
-        if args.review_metrics and (args.metadata_field is not None or args.catalog_pack is not None):
-            chain.error('--review-metrics is incompatible with --metadata-field and --catalog-pack')
+        if args.review_metrics and args.metadata_field is not None:
+            chain.error('--review-metrics is incompatible with --metadata-field')
         if (args.catalog_pack is None) != (args.catalog_pack_sha256 is None):
             chain.error('Supply --catalog-pack with --catalog-pack-sha256')
         if args.metadata_app is not None and not app_id_is_canonical(args.metadata_app):

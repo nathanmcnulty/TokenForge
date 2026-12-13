@@ -236,7 +236,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         manifest_flags = ('--chain-manifest', manifest, '--chain-manifest-sha256', summary['manifestSha256'])
         self.assertEqual(self.replay_chain_cli(*manifest_flags, local_repo=False), original)
         env = dict(inherited_git, TMPDIR=str(scratch))
-        for mode in ((), ('--case-progress',), ('--metadata-app', APP),
+        for mode in ((), ('--case-progress',), ('--review-metrics',), ('--metadata-app', APP),
                      ('--metadata-app', APP, '--metadata-field', 'SignInAudience')):
             expected_receipt = self.replay_chain_cli(*mode, *flags)
             for locator in (flags, manifest_flags):
@@ -850,6 +850,9 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         leaving = scope['UNKNOWN']
         catalog = json.loads((self.repo / 'applications.json').read_bytes())
         catalog['Applications'][leaving] = {}
+        claims = catalog['Applications'][APP]['Records']['Discovery///']['Attributes']['SourceClaims']
+        claims.append({'Location': 'https://example.org/other-source', 'Evidence': 'PublishedFixture',
+                       'RedirectUris': ['https://example.org/other-callback']})
         self.write('applications.json', catalog)
         self.write_evidence(APP, RESOURCE, leaving)
         evidence_path = self.repo / 'applications.verified-evidence.json'
@@ -860,7 +863,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.write(scope['FIRST'], chunk(row(), row(leaving)))
         self.commit()
 
-        def reviewed_config(plan_path, field, value, day):
+        def reviewed_config(plan_path, field, value, day, *, date_kind='publication'):
             capture = self.repo / 'publication.json'
             self.write(capture.name, {'appId': APP})
             config = self.repo / 'reviewed-config.json'
@@ -869,7 +872,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 'catalogCommit': self.pin,
                 'sources': [{'file': capture.name, 'sha256': digest(capture), 'kind': 'publicDocumentation',
                              'url': 'https://example.org/private-publication-fixture',
-                             'evidenceDate': day, 'evidenceDateKind': 'publication'}],
+                             'evidenceDate': day} | ({'evidenceDateKind': date_kind} if date_kind else {})],
                 'claims': [{'appId': APP, 'field': field, 'value': value,
                             'sourceSha256': digest(capture), 'locator': 'private-locator-fixture'}],
             })
@@ -879,14 +882,16 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             return plan_path
 
         plan = self.plan(self.readback('2025-12-12', 'AzureADMultipleOrgs'),
+                         self.readback('2026-12-10', identifier_uris=['api://private-fixture']),
                          self.readback('2026-12-20', identifier_uris=['api://private-fixture']),
                          self.readback('2026-12-12', 'AzureADMyOrg') | {'appId': leaving},
                          self.readback('2026-12-12', 'AzureADMultipleOrgs') | {'appId': leaving})
         first = self.prepare('first-metrics', reviewed_config(plan, 'SignInAudience', 'AzureADMultipleOrgs', '2026-12-19'))
 
-        claim, = catalog['Applications'][APP]['Records']['Discovery///']['Attributes']['SourceClaims']
+        claim, _ = claims
         claim['Name'] = 'Replacement private fixture'
-        del claim['RedirectUris']
+        for source_claim in claims:
+            del source_claim['RedirectUris']
         self.write('applications.json', catalog)
         self.write_evidence(APP, RESOURCE, leaving)
         self.write(scope['FIRST'], chunk(row(), row(RESOURCE, APP)))
@@ -903,8 +908,12 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                                       'state': 'open', 'reason': 'Private reaffirmation fixture'})
         self.write(decision.name, document)
         reviewed = self.review(second, 'reviewed-metrics', decision)
+        plan = self.plan(as_of='2026-12-14')
+        third = self.prepare('third-metrics',
+                             reviewed_config(plan, 'Ownership', 'Legacy fixture', '2026-12-09', date_kind=None),
+                             reviewed)
 
-        rounds = [(root, receipt['bundleSha256']) for root, receipt in (first, second, reviewed)]
+        rounds = [(root, receipt['bundleSha256']) for root, receipt in (first, second, reviewed, third)]
         flags = [arg for root, pin in rounds for arg in ('--round', root, pin)]
         manifest = self.write_chain_manifest('metrics.json', *((root.name, pin) for root, pin in rounds))
         mode = '--review-metrics'
@@ -913,14 +922,14 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             mode, '--chain-manifest', manifest, '--chain-manifest-sha256', digest(manifest)))
         report = json.loads(raw)
         self.assertEqual(report['format'], 'TokenForgeCatalogReviewChainMetrics')
-        start, updated, review = report['rounds']
+        start, updated, review, final = report['rounds']
         self.assertEqual(start['baselineAuditSha256'], report['seedAuditSha256'])
         self.assertEqual(updated['baselineAuditSha256'], start['auditSha256'])
         self.assertEqual(updated['comparisonCohort'], {'shared': 1, 'entered': 1, 'left': 1})
         for entry, (root, pin) in zip(report['rounds'], rounds, strict=True):
             self.assertEqual(entry['bundleSha256'], pin)
             self.assertEqual(entry['planSha256'], digest(root / 'plan.json'))
-        for entry in (start, updated):
+        for entry in (start, updated, final):
             self.assertEqual((entry['auditedApps'], entry['staleAfterDays']), (2, 365))
             for field in entry['fields'].values():
                 for key in ('statusCounts', 'latestObservationAge', 'latestPublicationAge'):
@@ -931,12 +940,16 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(initial['SignInAudience']['latestObservationAge']['withinThreshold'], 1)
         self.assertEqual(initial['SignInAudience']['latestPublicationAge']['future'], 1)
         self.assertEqual(initial['IdentifierUris']['latestObservationAge']['future'], 1)
+        self.assertEqual(initial['IdentifierUris']['latestObservationAge']['withinThreshold'], 0)
         self.assertEqual(initial['IdentifierUris']['latestObservationAge']['noEvidence'], 1)
         self.assertEqual(initial['Name']['latestObservationAge']['undatedEvidence'], 1)
         self.assertEqual(initial['IdentifierUris']['sharedClientTransitions']['newlyDocumented'], 1)
         self.assertEqual(changed['SignInAudience']['sharedClientTransitions']['resolvedConflict'], 1)
+        self.assertEqual(changed['SignInAudience']['sharedClientTransitions']['conflictEvidenceLost'], 0)
         self.assertEqual(changed['Name']['sharedClientTransitions']['valuesChanged'], 1)
         self.assertEqual(changed['RedirectUris']['sharedClientTransitions']['lostEvidence'], 1)
+        self.assertEqual(changed['RedirectUris']['sharedClientTransitions']['conflictEvidenceLost'], 1)
+        self.assertEqual(changed['RedirectUris']['sharedClientTransitions']['resolvedConflict'], 0)
         self.assertEqual(changed['PublicClient']['sharedClientTransitions']['enteredConflict'], 1)
         self.assertEqual(changed['PublicClient']['latestObservationAge']['publicationOnly'], 1)
         self.assertEqual(changed['PublicClient']['latestPublicationAge']['withinThreshold'], 1)
@@ -947,14 +960,21 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(review['reaffirmed'], 1)
         self.assertEqual(review['reviewerStateTransitions'], {'open': {'acknowledged': 1}})
         self.assertFalse(review.keys() & {'fields', 'auditedApps', 'comparisonCohort', 'staleAfterDays'})
+        self.assertEqual((final['kind'], final['asOf']), ('prepared', '2026-12-14'))
+        self.assertEqual(final['baselineAuditSha256'], updated['auditSha256'])
+        self.assertEqual(final['comparisonCohort'], {'shared': 2, 'entered': 0, 'left': 0})
+        ownership = final['fields']['Ownership']
+        self.assertEqual(ownership['sharedClientTransitions']['newlyDocumented'], 1)
+        self.assertEqual(ownership['latestObservationAge']['unclassifiedDate'], 1)
+        self.assertEqual(ownership['latestObservationAge']['undatedEvidence'], 0)
+        self.assertEqual(ownership['latestPublicationAge']['noPublicationDate'], 2)
         for private in (APP, RESOURCE, leaving, 'AzureAD', 'Replacement private fixture', 'https://',
                         'private-locator-fixture', 'Private reaffirmation fixture', str(self.repo),
-                        '2025-12-12', '2026-12-19', '2026-12-20'):
+                        'Legacy fixture', '2025-12-12', '2026-12-09', '2026-12-19', '2026-12-20'):
             self.assertNotIn(private.encode(), raw)
 
         self.replay_chain_cli(mode, *flags[:-1], '0' * 64, status=1, error=b'digest does not match')
-        for bad in (('--case-progress',), ('--metadata-app', APP), ('--metadata-field', 'Name'),
-                    ('--catalog-pack', 'unused.pack', '--catalog-pack-sha256', '0' * 64)):
+        for bad in (('--case-progress',), ('--metadata-app', APP), ('--metadata-field', 'Name')):
             with self.subTest(bad=bad):
                 self.replay_chain_cli(mode, *bad, *flags, status=2, local_repo=False)
 

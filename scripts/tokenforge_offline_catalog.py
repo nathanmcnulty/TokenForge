@@ -34,12 +34,13 @@ def app_id_is_canonical(value):
 
 
 class OfflineCatalog:
-    def __init__(self, repo, commit):
+    def __init__(self, repo, commit, *, git_env=None):
         if not re.fullmatch(r'[0-9a-f]{40}', commit):
             raise ValueError('Use the full published catalog commit ID')
         self.commit = commit
         self.git = ['git', '--no-replace-objects', '-c', 'protocol.allow=never', '-C', str(repo)]
-        self.environment = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}
+        self.environment = {**(os.environ if git_env is None else git_env),
+                            'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0'}
         if self._read('cat-file', '-t', commit).strip() != b'commit':
             raise ValueError('The pinned catalog object must be a Git commit')
 

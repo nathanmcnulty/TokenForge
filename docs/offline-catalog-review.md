@@ -623,9 +623,9 @@ must be outside every source round. Source and destination directory paths
 must use real directories, and directories and files in the export use
 modes `0700` and `0600` under a standard umask.
 
-The export contains `chain.json` and numbered round directories, each
-with its original `BUNDLE.json` and every file that receipt lists.
-The catalog repository is supplied separately for replay. The JSON
+By default, the export contains `chain.json` and numbered round directories,
+each with its original `BUNDLE.json` and every file that receipt lists.
+Replay uses a separately supplied catalog repository. The JSON
 summary on stdout lists the relative manifest name, its SHA-256, ordered
 round pins and catalog commits. Save the manifest SHA-256 separately as
 an independent pin and keep the exported evidence private.
@@ -662,11 +662,66 @@ python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
 ```
 
 You can move or copy the whole tree without editing the manifest or
-regenerating any sealed files. Keep access to a local catalog repository
-with the pinned commits. Both input forms produce identical receipt bytes
+regenerating any sealed files. Both input forms produce identical receipt bytes
 for the same chain. Invalid evidence exits with status 1, and invalid
 flag combinations exit with status 2. Both emit a diagnostic on stderr
 and leave stdout empty.
+
+### Include the catalog for offline replay
+
+Add `--include-catalog` to `export-chain` to write a private `catalog.pack`
+alongside the same chain manifest and sealed rounds. Record the extra
+`catalogPackSha256` from the export summary in a separate trusted record
+along with `manifestSha256`.
+
+The pack contains the exact pinned SHA-1 commits, the trees replay uses
+to enumerate paths, the catalog partitions and verified evidence, and the
+regular weekly and supplemental scope exports used by chain replay.
+Git trees retain unrelated path names, modes and object IDs, and commit
+objects retain metadata and parent IDs. The export omits unrelated blob
+content and carries no refs, ancestor history beyond the pinned commits,
+or working tree. It is intended for replay by exact commit ID.
+The exporter limits the selection to 25,000 objects and 512 MiB of
+uncompressed object data, and limits the pack file to 512 MiB.
+
+Set `catalog_pack_sha256` and `chain_sha256` from the independent record
+and `bundle_tree` to the exported directory. Verify the pack before passing
+it to Git. The following Bash commands initialize an isolated bare SHA-1
+repository, index the pack, and run the existing replay command. The recipe
+removes its temporary repository on exit. Keep the exported evidence private.
+
+```bash
+(
+    set -eu
+    actual=$(sha256sum < "$bundle_tree/catalog.pack")
+    if [ "$actual" != "$catalog_pack_sha256  -" ]; then
+        echo 'Catalog pack SHA-256 does not match its independent pin' >&2
+        exit 1
+    fi
+
+    isolated() {
+        env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$@"
+    }
+    umask 077
+    catalog_import=$(mktemp -d)
+    trap 'status=$?; rm -rf -- "$catalog_import" || :; exit "$status"' EXIT
+    isolated git init --quiet --bare --object-format=sha1 --template= "$catalog_import"
+    isolated git -C "$catalog_import" index-pack --stdin --fsck-objects \
+        < "$bundle_tree/catalog.pack" > /dev/null
+    isolated python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
+        --catalog-repo "$catalog_import" \
+        --chain-manifest "$bundle_tree/chain.json" \
+        --chain-manifest-sha256 "$chain_sha256"
+)
+```
+
+The pack deliberately has missing links to omitted objects. Use the
+`index-pack` options shown above, which check the included objects while
+allowing those links. Full repository connectivity checks would report
+the omissions.
+
+### Case progress
 
 Add `--case-progress` to either input form for a private
 `TokenForgeCatalogReviewChainCaseProgress` v1 JSON report. Replay verifies the

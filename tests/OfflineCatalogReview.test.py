@@ -754,6 +754,119 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         path.write_bytes(path.read_bytes() + b'\n')
         self.replay_chain_cli('--case-progress', *flags, status=1, error=b'files differ')
 
+    def test_exact_metadata_history_over_verified_chain(self):
+        path = self.plan(self.readback('2026-12-10', 'AzureADMultipleOrgs'))
+        plan = json.loads(path.read_bytes())
+        capture = self.repo / 'publication.json'
+        self.write(capture.name, {'appId': APP})
+        config = self.repo / 'reviewed-config.json'
+        self.write(config.name, {
+            'format': 'TokenForgeReviewedConfigurationEvidence', 'schemaVersion': 1,
+            'catalogCommit': self.pin,
+            'sources': [{'file': capture.name, 'sha256': digest(capture), 'kind': 'publicDocumentation',
+                         'url': 'https://example.org/private-publication-fixture',
+                         'evidenceDate': '2026-12-11', 'evidenceDateKind': 'publication'}],
+            'claims': [{'appId': APP, 'field': 'SignInAudience', 'value': 'AzureADMyOrg',
+                        'sourceSha256': digest(capture), 'locator': 'private-locator-fixture'}],
+        })
+        plan['inputs']['reviewedConfiguration'] = {'file': config.name, 'sha256': digest(config)}
+        self.write(path.name, plan)
+        first = self.prepare('first-history', path)
+        decision = self.decision(first[1]['bundleSha256'], self.case(first[0], 'SignInAudience'))
+        document = json.loads(decision.read_bytes())
+        self.write(decision.name, document | {'decidedOn': '2026-12-13'})
+        reviewed = self.review(first, 'reviewed-history', decision)
+
+        catalog = json.loads((self.repo / 'applications.json').read_bytes())
+        claim, = catalog['Applications'][APP]['Records']['Discovery///']['Attributes']['SourceClaims']
+        claim['Name'] = 'Replacement private fixture'
+        self.write('applications.json', catalog)
+        self.commit()
+        changed = self.prepare('changed-history', self.plan(as_of='2026-12-14'), reviewed)
+        claim['Location'] = 'https://example.org/new-location'
+        self.write('applications.json', catalog)
+        self.commit()
+        updated = self.prepare('updated-history', self.plan(as_of='2026-12-15'), changed)
+
+        scopes = {path: path.read_bytes() for path in (self.repo / 'scopes').glob('*.json')}
+        for path, raw in scopes.items():
+            export = json.loads(raw)
+            export['Observations'] = [row for row in export['Observations'] if row['ClientId'] != APP]
+            self.write(path, export)
+        self.commit()
+        published = self.prepare('published-history', self.plan(as_of='2026-12-16'), updated)
+
+        missing = json.loads(json.dumps(catalog))
+        del missing['Applications'][APP]
+        self.write('applications.json', missing)
+        self.write_evidence(RESOURCE)
+        self.commit()
+        absent = self.prepare('absent-history', self.plan(as_of='2026-12-17'), published)
+        self.write('applications.json', catalog)
+        self.write_evidence(APP, RESOURCE)
+        for path, raw in scopes.items():
+            path.write_bytes(raw)
+        self.commit()
+        returned = self.prepare('returned-history', self.plan(as_of='2026-12-18'), absent)
+
+        rounds = [(root, receipt['bundleSha256']) for root, receipt in
+                  (first, reviewed, changed, updated, published, absent, returned)]
+        flags = [arg for root, pin in rounds for arg in ('--round', root, pin)]
+        manifest = self.write_chain_manifest('history.json', *((root.name, pin) for root, pin in rounds))
+        locator = ('--chain-manifest', manifest, '--chain-manifest-sha256', digest(manifest))
+        mode = ('--metadata-app', APP)
+        report = self.replay_chain_cli(*mode, *flags)
+        self.assertEqual(report, self.replay_chain_cli(*mode, *locator))
+        history = json.loads(report)
+        self.assertEqual(history['format'], 'TokenForgeCatalogReviewChainMetadataHistory')
+        self.assertEqual(history['appId'], APP)
+        start, review, replacement, claim_update, fallback, left, reentry = history['rounds']
+        self.assertEqual(len(start['metadataFields']), 6)
+        self.assertEqual(start['metadataFields']['SignInAudience'], {
+            'status': 'conflicting', 'latestObservationDate': '2026-12-10', 'latestPublicationDate': '2026-12-11'})
+        self.assertEqual(start['reviewerStates']['SignInAudience'], 'open')
+        self.assertEqual(review['reviewerStates']['SignInAudience'], 'acknowledged')
+        self.assertEqual((review['kind'], review['asOf'], review['decidedOn']), ('decision', '2026-12-12', '2026-12-13'))
+        for key in ('metadataFields', 'metadataBasis', 'evidenceBundleSha256'):
+            self.assertEqual(start[key], review[key])
+        self.assertIsNone(review['evidenceTransitions'])
+        self.assertEqual(replacement['evidenceTransitions']['previousPreparedBundleSha256'], rounds[0][1])
+        self.assertEqual(replacement['evidenceTransitions']['fields']['Name'], 'valuesChanged')
+        self.assertEqual(start['metadataFields']['Name']['status'], 'observed')
+        self.assertEqual(replacement['metadataFields']['Name']['status'], 'observed')
+        self.assertEqual(claim_update['evidenceTransitions']['fields']['Name'], 'claimSetOnly')
+        self.assertEqual((fallback['cohort'], fallback['metadataBasis']), ('verified', 'publishedCatalog'))
+        self.assertTrue(fallback['evidenceTransitions']['basisChanged'])
+        self.assertEqual(fallback['evidenceTransitions']['cohort'], 'unchanged')
+        self.assertEqual(fallback['evidenceTransitions']['fields']['SignInAudience'], 'becameUnknown')
+        self.assertEqual((left['cohort'], left['metadataBasis'], left['metadataFields']), ('absent', None, {}))
+        self.assertEqual(left['reviewerStates']['SignInAudience'], 'outsideCurrentCohort')
+        self.assertEqual(left['evidenceTransitions']['cohort'], 'left')
+        self.assertEqual(reentry['evidenceTransitions']['cohort'], 'entered')
+        self.assertEqual(reentry['metadataBasis'], 'reviewAudit')
+
+        field = (*mode, '--metadata-field', 'Name')
+        focused = self.replay_chain_cli(*field, *flags)
+        self.assertEqual(focused, self.replay_chain_cli(*field, *locator))
+        for full, selected in zip(history['rounds'], json.loads(focused)['rounds'], strict=True):
+            for key in ('metadataFields', 'reviewerStates'):
+                self.assertEqual(selected[key], {k: v for k, v in full[key].items() if k == 'Name'})
+        for app, cohort, basis in ((RESOURCE, 'verified', 'publishedCatalog'),
+                                   (FIXTURE['EXCLUDED'], 'absent', None),
+                                   ('99999999-9999-9999-9999-999999999999', 'absent', None)):
+            control = json.loads(self.replay_chain_cli('--metadata-app', app, *flags))['rounds']
+            self.assertTrue(all((row['cohort'], row['metadataBasis']) == (cohort, basis) for row in control))
+            self.assertTrue(all(not row['reviewerStates'] for row in control))
+        for private in (b'AzureAD', b'Replacement private fixture', b'https://', b'private-locator-fixture',
+                        b'Preserve both sources', os.fsencode(self.repo)):
+            self.assertNotIn(private, report)
+        self.replay_chain_cli(*field, *flags[:-1], '0' * 64, status=1, error=b'digest does not match')
+        for bad in (('--metadata-field', 'Name'), (*mode, '--case-progress'),
+                    ('--case-progress', '--metadata-field', 'Name'),
+                    ('--metadata-app', 'bad'), (*mode, '--metadata-field', 'bad')):
+            with self.subTest(bad=bad):
+                self.replay_chain_cli(*bad, *flags, status=2)
+
     def test_replay_rebuilds_from_configuration_inputs_and_checks_the_plan(self):
         plan_path = self.plan(self.readback('2026-12-10', 'AzureADMyOrg'))
         plan = json.loads(plan_path.read_bytes())

@@ -17,8 +17,10 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 
 from tokenforge_offline_catalog import (
-    CATALOG_PATHS, SUPPLEMENTAL_SCOPE_PATH, WEEKLY_SCOPE_PATH, OfflineCatalog, canonical, decode, read_blob,
+    CATALOG_PATHS, SUPPLEMENTAL_SCOPE_PATH, WEEKLY_SCOPE_PATH, OfflineCatalog, app_id_is_canonical,
+    canonical, decode, read_blob,
 )
+from tokenforge_catalog_metadata import app_metadata, discovery_attributes
 
 audit_tool = import_module('Measure-TokenForgeObservedClientAudit')
 compare_tool = import_module('Compare-TokenForgeObservedClientAudits')
@@ -546,9 +548,67 @@ class CaseProgress:
         return {'total': len(ranked), 'limit': self.limit, 'cases': rows}
 
 
-def replay_chain(catalog_repo, rounds, *, case_progress=False, git_env=None):
+def metadata_evidence(repo, audit, app, git_env):
+    if app not in audit['catalog']['verifiedIds']:
+        return None, {}
+    for client in audit['clients']:
+        if client['AppId'] == app:
+            return 'reviewAudit', client['after']
+    catalog = OfflineCatalog(repo, audit['catalog']['commit'], git_env=git_env)
+    clients = catalog.partition(True)['Applications']
+    (row, fields), = app_metadata(catalog, discovery_attributes(clients, (app,)), {})
+    return row['metadataBasis'], fields
+
+
+class MetadataHistory:
+    def __init__(self, app, field):
+        self.app = app
+        self.fields = (field,) if field else audit_tool.FIELDS
+        self.evidence_pin = None
+        self.basis = None
+        self.evidence = {}
+        self.statuses = {}
+
+    def prepared(self, repo, audit, pin, git_env):
+        basis, evidence = metadata_evidence(repo, audit, self.app, git_env)
+        fields = {field: evidence[field] for field in self.fields} if basis else {}
+        transitions = None
+        if self.evidence_pin is not None:
+            changes = {}
+            for field in self.evidence.keys() & fields.keys():
+                delta = compare_tool.compare_field(self.evidence[field], fields[field])
+                if delta is not None:
+                    kind = delta['valueChange']
+                    changes[field] = 'claimSetOnly' if kind == 'unchanged' else kind
+            transitions = {
+                'previousPreparedBundleSha256': self.evidence_pin,
+                'cohort': ('entered' if basis else 'left') if bool(basis) != bool(self.basis) else 'unchanged',
+                'basisChanged': bool(self.basis and basis and self.basis != basis),
+                'fields': changes,
+            }
+        self.evidence_pin, self.basis, self.evidence = pin, basis, fields
+        self.statuses = {field: {
+            'status': metadata['status'],
+            'latestObservationDate': compare_tool.latest_date(metadata['claims'], 'observation'),
+            'latestPublicationDate': compare_tool.latest_date(metadata['claims'], 'publication'),
+        } for field, metadata in fields.items()}
+        return transitions
+
+    def snapshot(self, cases):
+        return {
+            'cohort': 'verified' if self.basis else 'absent',
+            'metadataBasis': self.basis,
+            'metadataFields': self.statuses,
+            'evidenceBundleSha256': self.evidence_pin,
+            'reviewerStates': {row['field']: row['state'] for row in cases
+                               if row['appId'] == self.app and row['field'] in self.fields},
+        }
+
+
+def replay_chain(catalog_repo, rounds, *, case_progress=False, metadata_app=None, metadata_field=None, git_env=None):
     verifier = AuditVerifier(reuse_evidence=True)
     progress = CaseProgress() if case_progress else None
+    history = MetadataHistory(metadata_app, metadata_field) if metadata_app is not None else None
     previous_pin, previous, previous_date, cases = None, None, None, []
     seed_audit_pin = None
     results = []
@@ -585,11 +645,23 @@ def replay_chain(catalog_repo, rounds, *, case_progress=False, git_env=None):
         if progress is not None:
             transitions = progress.prepared(cases, as_of) if decision_pin is None else progress.reviewed(decisions)
             results[-1].update(transitions, asOf=as_of.isoformat(), planSha256=files['plan.json'])
+        if history is not None:
+            prepared = decision_pin is None
+            transitions = history.prepared(catalog_repo, audit, pin, git_env) if prepared else None
+            results[-1].update(history.snapshot(cases), kind='prepared' if prepared else 'decision',
+                               asOf=as_of.isoformat(), planSha256=files['plan.json'],
+                               evidenceTransitions=transitions)
+            if not prepared:
+                results[-1]['decidedOn'] = decisions['decidedOn']
         previous_pin, previous, previous_date = pin, receipt, as_of
     if progress is not None:
         return {'format': 'TokenForgeCatalogReviewChainCaseProgress', 'schemaVersion': 1,
                 'seedAuditSha256': seed_audit_pin, 'rounds': results,
                 'unresolved': progress.unresolved(previous_date)}
+    if history is not None:
+        return {'format': 'TokenForgeCatalogReviewChainMetadataHistory', 'schemaVersion': 1,
+                'seedAuditSha256': seed_audit_pin, 'appId': metadata_app, 'field': metadata_field,
+                'rounds': results}
     return {'format': 'TokenForgeCatalogReviewChainReplay', 'schemaVersion': 1,
             'seedAuditSha256': seed_audit_pin, 'rounds': results}
 
@@ -929,8 +1001,11 @@ def main():
         start.add_argument(f'--{name}-sha256')
     chain = commands.add_parser('replay-chain', help='Replay audits and review decisions across a complete pinned history')
     add_chain_inputs(chain)
-    chain.add_argument('--case-progress', action='store_true',
-                       help='Report case movement and ranked unresolved evidence after full replay')
+    mode = chain.add_mutually_exclusive_group()
+    mode.add_argument('--case-progress', action='store_true',
+                      help='Report case movement and ranked unresolved evidence after full replay')
+    mode.add_argument('--metadata-app', metavar='APP_ID', help='Report the exact verified metadata history of an app')
+    chain.add_argument('--metadata-field', choices=audit_tool.FIELDS, help='Limit metadata history to one field')
     export = commands.add_parser('export-chain', help='Pack a fully replayed chain into a new private directory')
     add_chain_inputs(export)
     export.add_argument('--output', type=Path, required=True)
@@ -966,6 +1041,11 @@ def main():
             target.add_argument('--offset', type=int)
             target.add_argument('--limit', type=int)
     args = parser.parse_args()
+    if args.command == 'replay-chain':
+        if args.metadata_app is not None and not app_id_is_canonical(args.metadata_app):
+            chain.error('--metadata-app requires a canonical nonzero AppId')
+        if args.metadata_field is not None and args.metadata_app is None:
+            chain.error('--metadata-field requires --metadata-app')
     if args.command in ('replay-chain', 'export-chain'):
         if (args.chain_manifest is None) != (args.chain_manifest_sha256 is None):
             (chain if args.command == 'replay-chain' else export).error(
@@ -1004,7 +1084,8 @@ def main():
             if args.command == 'export-chain':
                 summary = export_chain(args.catalog_repo, rounds, args.output, include_catalog=args.include_catalog)
             else:
-                summary = replay_chain(args.catalog_repo, rounds, case_progress=args.case_progress)
+                summary = replay_chain(args.catalog_repo, rounds, case_progress=args.case_progress,
+                                       metadata_app=args.metadata_app, metadata_field=args.metadata_field)
         elif args.command == 'replay':
             summary = replay_bundle(args)
         elif args.command == 'draft-decisions':

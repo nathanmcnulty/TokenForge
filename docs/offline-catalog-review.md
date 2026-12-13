@@ -769,3 +769,47 @@ intact. `observedDays` is the calendar difference between `observedSince`
 and the latest prepared plan date. These dates and counts describe retained
 chain observations and leave gaps between prepared rounds unobserved.
 Keep the ranked case IDs and evidence hashes in the private evidence archive.
+
+### Exact verified app metadata history
+
+Add `--metadata-app APP_ID` to either replay-chain locator form. Use a
+canonical lowercase, nonzero AppId. The report includes all six metadata
+fields by default. Add `--metadata-field FIELD` to select one. This mode is
+mutually exclusive with `--case-progress`.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
+  --catalog-repo "$catalog_repo" \
+  --chain-manifest "$manifest" --chain-manifest-sha256 "$manifest_sha256" \
+  --metadata-app "$app_id" --metadata-field SignInAudience
+```
+
+`TokenForgeCatalogReviewChainMetadataHistory` v1 keeps the ordered receipt
+pins and adds each round's `kind`, plan pin, and `asOf`. The entire chain
+must verify before the command emits JSON. Both locator forms produce the
+same bytes.
+
+Each row reports `cohort` as `verified` or `absent`. The metadata basis
+matches metadata coverage. `reviewAudit` uses the reproduced audit's current
+claims for a client. `publishedCatalog` uses the pinned published metadata
+for a verified app outside the audit's client set. An absent app has a
+null basis and empty field map. A valid AppId missing throughout the chain
+still returns a row for every round. Each available field reports its
+status and separate latest observation and publication dates. A null date
+means the selected claims carry no date of that kind.
+
+After the first prepared round, `evidenceTransitions` names the previous
+prepared bundle and reports cohort movement and any change of basis between
+two verified rows. For fields present on both sides, the sparse change map
+uses `newlyDocumented`, `becameUnknown`, and `valuesChanged` for changes
+in canonical distinct values, and `claimSetOnly` when the claim set changes
+while those values stay the same. A field can retain its status while its
+values change. Cohort entry and exit appear as cohort movements.
+
+`reviewerStates` shows the reproduced case state by field when a matching
+case exists, including historical cases. Decision rows carry forward the
+same `evidenceBundleSha256`, basis, fields, and evidence dates. They show
+the sealed `decidedOn` separately from `asOf` and have null evidence
+transitions. The report excludes claim values, source URLs and paths, and
+review reasons. The dates and transitions describe the supplied pinned
+evidence at those rounds.

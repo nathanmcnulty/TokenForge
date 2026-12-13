@@ -1,9 +1,10 @@
 """Read an exact TokenForge catalog commit without Git transport."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
+from io import BufferedReader
 import json
 import os
 from pathlib import Path
@@ -66,13 +67,14 @@ class OfflineCatalog:
         command = [*self.git, 'cat-file', '--batch']
         # A single I/O worker gives both pipe operations a per-request deadline,
         # including on Windows, with no in-flight read while the caller parses.
-        with subprocess.Popen(command, env=self.environment, stdin=subprocess.PIPE,
+        # Keep stdin unbuffered so closing a failed pipe cannot retry a write.
+        with subprocess.Popen(command, env=self.environment, stdin=subprocess.PIPE, bufsize=0,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
-            with ThreadPoolExecutor(max_workers=1) as worker:
+            with BufferedReader(process.stdout) as output, ThreadPoolExecutor(max_workers=1) as worker:
                 def bounded(operation, *args):
                     try:
                         return worker.submit(operation, *args).result(timeout=GIT_TIMEOUT_SECONDS)
-                    except TimeoutError as exc:
+                    except FutureTimeoutError as exc:
                         raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS) from exc
                     except BrokenPipeError as exc:
                         raise ValueError('Pinned catalog objects must be available locally') from exc
@@ -81,11 +83,15 @@ class OfflineCatalog:
                     request = f'{self.commit}:{path}'.encode('ascii')
                     if b'\n' in request or b'\x00' in request:
                         raise ValueError('Invalid pinned export path')
-                    process.stdin.write(request + b'\n')
-                    process.stdin.flush()
+                    pending = memoryview(request + b'\n')
+                    while pending:
+                        written = process.stdin.write(pending)
+                        if not written:
+                            raise BrokenPipeError('Git batch request was not written')
+                        pending = pending[written:]
                     # A SHA-1, " blob ", up to 19 size digits, and a newline.
                     missing = request + b' missing\n'
-                    header = process.stdout.readline(max(66, len(missing)))
+                    header = output.readline(max(66, len(missing)))
                     if header == missing:
                         raise ValueError('Pinned catalog objects must be available locally')
                     match = re.fullmatch(rb'[0-9a-f]{40} blob (0|[1-9][0-9]{0,18})\n', header)
@@ -94,17 +100,17 @@ class OfflineCatalog:
                     size = int(match[1])
                     raw = bytearray()
                     while len(raw) < size:
-                        block = process.stdout.read1(min(size - len(raw), 65536))
+                        block = output.read1(min(size - len(raw), 65536))
                         if not block:
                             raise ValueError('Truncated pinned catalog blob')
                         raw.extend(block)
-                    if process.stdout.read(1) != b'\n':
+                    if output.read(1) != b'\n':
                         raise ValueError('Invalid pinned catalog blob terminator')
                     return raw
 
                 def finish():
                     process.stdin.close()
-                    if process.stdout.read(1) or process.wait():
+                    if output.read(1) or process.wait():
                         raise ValueError('Invalid pinned catalog batch exit')
 
                 try:

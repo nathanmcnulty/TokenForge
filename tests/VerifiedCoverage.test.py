@@ -1,5 +1,6 @@
 """CLI coverage against isolated, committed public catalog fixtures."""
 
+from concurrent.futures import TimeoutError as FutureTimeoutError
 import hashlib
 import json
 from pathlib import Path
@@ -290,12 +291,40 @@ class VerifiedCoverageTests(unittest.TestCase):
 
             expected = RuntimeError if abort else subprocess.TimeoutExpired
             with patch.object(offline, 'GIT_TIMEOUT_SECONDS', 1), patch.object(subprocess, 'Popen', track):
-                with self.assertRaises(expected), catalog.export_reader(batch=True) as read:
+                with self.assertRaises(expected) as caught, catalog.export_reader(batch=True) as read:
                     self.assertEqual(read(FIRST), b'{}')
                     raise RuntimeError('Parser failed')
+            if not abort:
+                self.assertIs(type(caught.exception), subprocess.TimeoutExpired)
+                self.assertEqual(caught.exception.cmd, [*catalog.git, 'cat-file', '--batch'])
+                self.assertEqual(caught.exception.timeout, 1)
+                self.assertIsInstance(caught.exception.__cause__, FutureTimeoutError)
             child, = children
             self.assertIsNotNone(child.returncode)
             self.assertTrue(child.stdin.closed and child.stdout.closed)
+
+    def test_batch_early_closed_input_preserves_mapped_error(self):
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            import tokenforge_offline_catalog as offline
+
+        catalog = offline.OfflineCatalog(self.repo, self.pin)
+        catalog.git = [sys.executable, '-c', 'pass']
+        children = []
+        popen = subprocess.Popen
+
+        def exit_before_request(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            children.append(child)
+            child.wait(timeout=5)
+            return child
+
+        with patch.object(subprocess, 'Popen', exit_before_request):
+            with self.assertRaisesRegex(ValueError, '^Pinned catalog objects must be available locally$'):
+                with catalog.export_reader(batch=True) as read:
+                    read(FIRST)
+        child, = children
+        self.assertEqual(child.returncode, 0)
+        self.assertTrue(child.stdin.closed and child.stdout.closed)
 
     def test_revision_summary_uses_published_evidence(self):
         new_verified = '55555555-5555-5555-5555-555555555555'

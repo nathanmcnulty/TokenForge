@@ -12,6 +12,9 @@ import sys
 sys.dont_write_bytecode = True
 archive = import_module("Verify-TokenForgeEvidenceArchive")
 
+# Linux pathname arguments allow 4096 bytes including the terminating NUL.
+LINUX_PATH_MAX = 4096
+
 
 def manifest_name(path):
     escaped = path.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
@@ -34,6 +37,8 @@ def seal(path):
         total = 0
         with closing(archive.payload_files(directory)) as files:
             for parent, name, relative_path in files:
+                if len(b"./") + len(relative_path) >= LINUX_PATH_MAX:
+                    raise archive.VerificationError("payload path exceeds the Linux GNU checksum limit")
                 marker, encoded = manifest_name(relative_path)
                 manifest_size += len(marker) + 64 + 2 + len(encoded) + 1
                 if manifest_size > archive.MANIFEST_LIMIT:
@@ -48,13 +53,14 @@ def seal(path):
         # O_TMPFILE keeps the inode off the inventory until the no-clobber link.
         # linkat follows the procfs fd reference without AT_EMPTY_PATH privileges.
         fd = os.open(b".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=directory)
-        with os.fdopen(fd, "wb") as stream:
-            os.fchmod(fd, 0o600)
-            for _, record in records:
-                stream.write(record)
-                manifest_digest.update(record)
-            stream.flush()
-            os.fsync(fd)
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                os.fchmod(fd, 0o600)
+                for _, record in records:
+                    stream.write(record)
+                    manifest_digest.update(record)
+                stream.flush()
+                os.fsync(fd)
             try:
                 os.link(
                     f"/proc/self/fd/{fd}", archive.MANIFEST,
@@ -62,6 +68,8 @@ def seal(path):
                 )
             except FileExistsError:
                 raise archive.VerificationError("manifest already exists") from None
+        finally:
+            os.close(fd)
     return {
         "manifest_sha256": manifest_digest.hexdigest(),
         "file_count": len(records),

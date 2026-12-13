@@ -123,6 +123,49 @@ class ArchiveVerificationTest(unittest.TestCase):
         with patch.object(sys, "path", [str(SEAL_SCRIPT.parent), *sys.path]):
             return runpy.run_path(str(SEAL_SCRIPT))
 
+    def test_seal_linux_pathname_boundary_and_historic_verification(self):
+        components = ["d" * 255] * 15
+        nested = self.root.joinpath(*components)
+        nested.mkdir(parents=True)
+        directory = os.open(nested, os.O_RDONLY | os.O_DIRECTORY)
+        short_name = b"n" * 252 + b"\n"
+        long_name = short_name + b"n"
+        prefix = os.fsencode("./" + "/".join(components) + "/")
+        try:
+            with os.fdopen(os.open(short_name, os.O_WRONLY | os.O_CREAT, 0o600,
+                                   dir_fd=directory), "wb") as stream:
+                stream.write(PAYLOAD)
+            self.assertEqual(len(prefix + short_name) + 1, 4096)
+            expected = b"\\" + record(prefix + short_name.replace(b"\n", b"\\n"))
+            self.assert_sealed(self.seal(), expected, 1, len(PAYLOAD))
+            checked = subprocess.run(
+                ["sha256sum", "--check", "--status", "SHA256SUMS"],
+                cwd=self.root, capture_output=True, timeout=5, check=False,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.manifest.unlink()
+
+            os.rename(short_name, long_name, src_dir_fd=directory, dst_dir_fd=directory)
+            self.assert_failure(self.seal(), b"Linux GNU checksum limit")
+            self.assertFalse(self.manifest.exists())
+            historic = b"\\" + record(prefix + long_name.replace(b"\n", b"\\n"))
+            verified = self.pinned(historic)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+        finally:
+            os.close(directory)
+
+    def test_seal_closes_unnamed_descriptor_when_fdopen_fails(self):
+        module = self.load_sealer()
+        with patch.object(os, "fdopen", side_effect=OSError("stream unavailable")) as fdopen:
+            with self.assertRaisesRegex(OSError, "stream unavailable"):
+                module["seal"](str(self.root))
+        fdopen.assert_called_once()
+        fd = fdopen.call_args.args[0]
+        fdopen.assert_called_once_with(fd, "wb", closefd=False)
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_seal_atomic_collision_and_unnamed_file_cleanup(self):
         module = self.load_sealer()
         entry = self.root / "private-name"

@@ -39,10 +39,14 @@ The writer requires Linux, Python 3.10 or later, a staging directory with
 no group or other permissions, and a filesystem that supports linking
 `O_TMPFILE` files through `/proc/self/fd`. It seals the complete regular-file
 inventory in raw-byte filename order using GNU text records with `./`
-paths. It installs the completed `SHA256SUMS` at mode `0600` and fails if it
-already exists. The writer emits the same JSON receipt fields as the
-verifier. Failures exit nonzero with empty stdout and a path-free diagnostic
-on stderr.
+paths. Including the `./` prefix and terminating NUL, each unescaped path
+must fit within Linux's 4096-byte pathname syscall limit so GNU
+`sha256sum -c` can open it from the bundle root. The verifier still accepts
+longer paths in independently pinned historic manifests because it opens
+one component at a time. The writer installs the completed `SHA256SUMS`
+at mode `0600` and fails if it already exists. The writer emits the same
+JSON receipt fields as the verifier. Failures exit nonzero with empty stdout
+and a path-free diagnostic on stderr.
 
 Keep tenant evidence and reports derived from it inside the private archive.
 Use minimized records with the exact fields needed for review. Tokens,

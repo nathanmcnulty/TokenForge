@@ -120,9 +120,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                                    '--output', output, ok=ok)
         return output, summary
 
-    def replay_chain_cli(self, *arguments, status=0, error=b''):
-        process = subprocess.run([sys.executable, '-B', SCRIPT, 'replay-chain', '--catalog-repo', self.repo,
-                                  *arguments], cwd=self.repo, capture_output=True, timeout=25)
+    def replay_chain_cli(self, *arguments, status=0, error=b'', local_repo=True, env=None):
+        source = ('--catalog-repo', self.repo) if local_repo else ()
+        process = subprocess.run([sys.executable, '-B', SCRIPT, 'replay-chain', *source, *arguments],
+                                 cwd=self.repo, env=env, capture_output=True, timeout=25)
         self.assertEqual(process.returncode, status, process.stderr.decode())
         if status:
             self.assertEqual(process.stdout, b'')
@@ -199,7 +200,9 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                  'commit', '-qm', 'Second catalog revision')
         self.pin = self.git('rev-parse', 'HEAD')
         second = self.prepare('second', self.plan(), first)
-        flags = [arg for path, summary in (first, second)
+        decision = self.decision(second[1]['bundleSha256'], self.case(second[0], 'SignInAudience'))
+        reviewed = self.review(second, 'reviewed', decision)
+        flags = [arg for path, summary in (first, second, reviewed)
                  for arg in ('--round', path, summary['bundleSha256'])]
         original = self.replay_chain_cli(*flags)
         self.write(supplemental, {'uncommitted': True})
@@ -224,32 +227,34 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(digest(pack), summary['catalogPackSha256'])
         self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
 
-        docs = (FILES / 'docs/offline-catalog-review.md').read_text()
-        recipe = docs.split('### Include the catalog for offline replay', 1)[1].split('```bash\n', 1)[1]
-        recipe = recipe.split('```', 1)[0]
-        imports = self.repo / 'imports'
-        imports.mkdir()
-        keep = imports / 'keep'
+        scratch = self.repo / 'imports'
+        scratch.mkdir()
+        keep = scratch / 'keep'
         keep.mkdir()
-        env = dict(os.environ, bundle_tree=str(output), chain_sha256=summary['manifestSha256'],
-                   TMPDIR=str(imports), catalog_pack_sha256='0' * 64)
-        wrong = subprocess.run(['bash', '-c', recipe], cwd=FILES, env=env, capture_output=True, timeout=25)
-        self.assertEqual(wrong.returncode, 1)
-        self.assertIn(b'Catalog pack SHA-256 does not match', wrong.stderr)
-        self.assertEqual(list(imports.iterdir()), [keep])
-        env['catalog_pack_sha256'] = summary['catalogPackSha256']
-        wrong_chain = subprocess.run(['bash', '-c', recipe], cwd=FILES, capture_output=True, timeout=25,
-                                     env={**env, 'chain_sha256': '0' * 64})
-        self.assertEqual(wrong_chain.returncode, 1)
-        self.assertIn(b'Chain manifest: Evidence digest does not match', wrong_chain.stderr)
-        self.assertEqual(wrong_chain.stdout, b'')
-        self.assertEqual(list(imports.iterdir()), [keep])
-        replay = subprocess.run(['bash', '-c', recipe], cwd=FILES, env=env, capture_output=True, timeout=25)
-        self.assertEqual(replay.returncode, 0, replay.stderr.decode())
-        self.assertEqual(replay.stdout, original)
-        self.assertEqual(list(imports.iterdir()), [keep])
+        pack_flags = ('--catalog-pack', pack, '--catalog-pack-sha256', summary['catalogPackSha256'])
+        manifest = output / summary['manifest']
+        manifest_flags = ('--chain-manifest', manifest, '--chain-manifest-sha256', summary['manifestSha256'])
+        self.assertEqual(self.replay_chain_cli(*manifest_flags, local_repo=False), original)
+        env = dict(inherited_git, TMPDIR=str(scratch))
+        for mode in ((), ('--case-progress',), ('--metadata-app', APP),
+                     ('--metadata-app', APP, '--metadata-field', 'SignInAudience')):
+            expected_receipt = self.replay_chain_cli(*mode, *flags)
+            for locator in (flags, manifest_flags):
+                self.assertEqual(self.replay_chain_cli(*mode, *locator, *pack_flags, local_repo=False, env=env),
+                                 expected_receipt)
+                self.assertEqual(list(scratch.iterdir()), [keep])
+        self.assertEqual(digest(pack), summary['catalogPackSha256'])
+        self.assertEqual(digest(manifest), summary['manifestSha256'])
+        self.replay_chain_cli(*manifest_flags, *pack_flags, status=2, error=b'not allowed with argument')
+        self.replay_chain_cli(*manifest_flags, '--catalog-pack', pack, local_repo=False,
+                              status=2, error=b'Supply --catalog-pack with')
+        self.replay_chain_cli(*manifest_flags, *pack_flags[2:], local_repo=False,
+                              status=2, error=b'Supply --catalog-pack with')
+        self.replay_chain_cli(*flags[:-1], '0' * 64, *pack_flags, local_repo=False, env=env,
+                              status=1, error=b'Evidence digest does not match')
+        self.assertEqual(list(scratch.iterdir()), [keep])
 
-        # Import separately to inspect the exact objects after testing recipe cleanup.
+        # Import separately to inspect the exact objects.
         imported = self.repo / 'inspect.git'
         self.git('init', '-q', '--bare', '--object-format=sha1', '--template=', imported)
         with pack.open('rb') as source:
@@ -272,6 +277,53 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertNotIn(parent, actual)
         self.assertNotIn(self.git('rev-parse', f'{self.pin}:{unrelated}'), actual)
         self.assertNotIn(self.git('rev-parse', f'{self.pin}:{symlink}'), actual)
+
+    def test_replay_chain_refuses_unsafe_pack_inputs_and_cleans_scratch(self):
+        bundle, summary = self.prepare('first', self.plan())
+        manifest = self.write_chain_manifest('chain.json', (bundle.name, summary['bundleSha256']))
+        locator = ('--chain-manifest', manifest, '--chain-manifest-sha256')
+        pack = self.repo / 'input.pack'
+        pack.write_bytes(b'PACK\x00\x00\x00\x02\x00\x00\x00\x01' + bytes(20))
+        symlink = self.repo / 'linked.pack'
+        symlink.symlink_to(pack)
+        fifo = self.repo / 'pipe.pack'
+        os.mkfifo(fifo)
+        oversized = self.repo / 'oversized.pack'
+        with oversized.open('wb') as stream:
+            stream.truncate(512 * 1024 * 1024 + 1)
+        bad_header = self.repo / 'bad-header.pack'
+        bad_header.write_bytes(bytes(32))
+        too_many_objects = self.repo / 'too-many-objects.pack'
+        too_many_objects.write_bytes(pack.read_bytes()[:8] + (25_001).to_bytes(4, 'big') + bytes(20))
+        scratch = self.repo / 'scratch'
+        scratch.mkdir()
+        fake_bin = self.repo / 'fake-bin'
+        fake_bin.mkdir()
+        git = fake_bin / 'git'
+        git_touched = fake_bin / 'invoked'
+        git.write_text('#!/bin/sh\ntouch "${0%/*}/invoked"\nexit 1\n')
+        git.chmod(0o700)
+        env = dict(os.environ, TMPDIR=str(scratch))
+        no_git = dict(env, PATH=f"{fake_bin}{os.pathsep}{env['PATH']}")
+        invalid = (
+            (pack, '0' * 64, '0' * 64, b'Chain manifest: Evidence digest does not match'),
+            (pack, '0' * 64, digest(manifest), b'Catalog pack SHA-256 does not match'),
+            (pack, 'bad', digest(manifest), b'Catalog pack requires a lowercase SHA-256 pin'),
+            (symlink, digest(pack), digest(manifest), b'bounded regular file'),
+            (fifo, digest(pack), digest(manifest), b'bounded regular file'),
+            (oversized, digest(pack), digest(manifest), b'bounded regular file'),
+            (bad_header, digest(bad_header), digest(manifest), b'invalid Git pack header'),
+            (too_many_objects, digest(too_many_objects), digest(manifest), b'object count limit'),
+        )
+        for path, pin, manifest_pin, error in invalid:
+            with self.subTest(path=path.name, error=error):
+                self.replay_chain_cli(*locator, manifest_pin, '--catalog-pack', path, '--catalog-pack-sha256', pin,
+                                      local_repo=False, env=no_git, status=1, error=error)
+                self.assertFalse(git_touched.exists())
+                self.assertEqual(list(scratch.iterdir()), [])
+        self.replay_chain_cli(*locator, digest(manifest), '--catalog-pack', pack, '--catalog-pack-sha256',
+                              digest(pack), local_repo=False, env=env, status=1, error=b'Could not index the catalog pack')
+        self.assertEqual(list(scratch.iterdir()), [])
 
     def test_export_chain_refuses_invalid_inputs_and_preserves_existing_output(self):
         first, first_summary = self.prepare('first', self.plan())

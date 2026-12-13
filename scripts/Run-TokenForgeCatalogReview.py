@@ -729,6 +729,41 @@ def isolated_catalog_git_environment():
     return env
 
 
+@contextmanager
+def import_catalog_pack(path, pin):
+    if not SHA256.fullmatch(pin):
+        raise ReviewInputError('Catalog pack requires a lowercase SHA-256 pin')
+    with TemporaryDirectory(prefix='tokenforge-catalog-') as scratch:
+        repo = Path(scratch) / 'catalog.git'
+        env = isolated_catalog_git_environment()
+        with TemporaryFile(dir=scratch) as staged:
+            try:
+                actual, size = file_digest(path, MAX_PACK_BYTES, destination=staged)
+            except (OSError, ReviewInputError) as exc:
+                raise ReviewInputError('Catalog pack must be a readable bounded regular file; check input and TMPDIR') from exc
+            if actual != pin:
+                raise ReviewInputError('Catalog pack SHA-256 does not match its independent pin')
+            staged.seek(0)
+            header = os.pread(staged.fileno(), 12, 0)
+            if size < 32 or header[:8] != b'PACK\x00\x00\x00\x02':
+                raise ReviewInputError('Catalog pack has an invalid Git pack header')
+            if not 1 <= int.from_bytes(header[8:], 'big') <= MAX_PACK_OBJECTS:
+                raise ReviewInputError('Catalog pack exceeds its object count limit or is empty')
+            options = dict(env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=True, timeout=PACK_GIT_TIMEOUT)
+            try:
+                subprocess.run(['git', 'init', '--quiet', '--bare', '--object-format=sha1', '--template=', repo],
+                               stdin=subprocess.DEVNULL, **options)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ReviewInputError('Could not initialize the temporary catalog; check Git and TMPDIR') from exc
+            try:
+                subprocess.run(['git', '-C', repo, '-c', 'pack.threads=1',
+                                'index-pack', '--stdin', '--fsck-objects'], stdin=staged, **options)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise ReviewInputError('Could not index the catalog pack; check that the export is complete and TMPDIR has space') from exc
+        yield repo, env
+
+
 def write_catalog_pack(repo, commits, target, *, git_env):
     git = ['git', '--no-replace-objects', '-c', 'protocol.allow=never', '-C', str(repo)]
 
@@ -999,7 +1034,6 @@ def browse(args, receipt, cases):
 
 
 def add_chain_inputs(parser):
-    parser.add_argument('--catalog-repo', type=Path, default=Path('.'))
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument('--round', action='append', nargs=2, metavar=('PATH', 'SHA256'),
                         help='Supply each pinned round in order, including review-only rounds')
@@ -1023,6 +1057,10 @@ def main():
         start.add_argument(f'--{name}-sha256')
     chain = commands.add_parser('replay-chain', help='Replay audits and review decisions across a complete pinned history')
     add_chain_inputs(chain)
+    source = chain.add_mutually_exclusive_group()
+    source.add_argument('--catalog-repo', type=Path, help='Use a local catalog repository (default: current directory)')
+    source.add_argument('--catalog-pack', type=Path, metavar='PATH', help='Import a pinned offline catalog object pack')
+    chain.add_argument('--catalog-pack-sha256', metavar='SHA256', help='Independent pin for the catalog pack bytes')
     mode = chain.add_mutually_exclusive_group()
     mode.add_argument('--case-progress', action='store_true',
                       help='Report case movement and ranked unresolved evidence after full replay')
@@ -1030,6 +1068,7 @@ def main():
     chain.add_argument('--metadata-field', choices=audit_tool.FIELDS, help='Limit metadata history to one field')
     export = commands.add_parser('export-chain', help='Pack a fully replayed chain into a new private directory')
     add_chain_inputs(export)
+    export.add_argument('--catalog-repo', type=Path, default=Path('.'))
     export.add_argument('--output', type=Path, required=True)
     export.add_argument('--include-catalog', action='store_true', help='Include a pinned offline catalog object pack')
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
@@ -1064,6 +1103,8 @@ def main():
             target.add_argument('--limit', type=int)
     args = parser.parse_args()
     if args.command == 'replay-chain':
+        if (args.catalog_pack is None) != (args.catalog_pack_sha256 is None):
+            chain.error('Supply --catalog-pack with --catalog-pack-sha256')
         if args.metadata_app is not None and not app_id_is_canonical(args.metadata_app):
             chain.error('--metadata-app requires a canonical nonzero AppId')
         if args.metadata_field is not None and args.metadata_app is None:
@@ -1106,8 +1147,13 @@ def main():
             if args.command == 'export-chain':
                 summary = export_chain(args.catalog_repo, rounds, args.output, include_catalog=args.include_catalog)
             else:
-                summary = replay_chain(args.catalog_repo, rounds, case_progress=args.case_progress,
-                                       metadata_app=args.metadata_app, metadata_field=args.metadata_field)
+                mode_options = dict(case_progress=args.case_progress, metadata_app=args.metadata_app,
+                                    metadata_field=args.metadata_field)
+                if args.catalog_pack is None:
+                    summary = replay_chain(args.catalog_repo or Path('.'), rounds, **mode_options)
+                else:
+                    with import_catalog_pack(args.catalog_pack, args.catalog_pack_sha256) as (repo, env):
+                        summary = replay_chain(repo, rounds, git_env=env, **mode_options)
         elif args.command == 'replay':
             summary = replay_bundle(args)
         elif args.command == 'draft-decisions':

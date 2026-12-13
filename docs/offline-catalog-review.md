@@ -685,41 +685,35 @@ The exporter limits the selection to 25,000 objects and 512 MiB of
 uncompressed object data, and limits the pack file to 512 MiB.
 
 Set `catalog_pack_sha256` and `chain_sha256` from the independent record
-and `bundle_tree` to the exported directory. Verify the pack before passing
-it to Git. The following Bash commands initialize an isolated bare SHA-1
-repository, index the pack, and run the existing replay command. The recipe
-removes its temporary repository on exit. Keep the exported evidence private.
+and `bundle_tree` to the exported directory. Keep the exported evidence private.
 
 ```bash
-(
-    set -eu
-    actual=$(sha256sum < "$bundle_tree/catalog.pack")
-    if [ "$actual" != "$catalog_pack_sha256  -" ]; then
-        echo 'Catalog pack SHA-256 does not match its independent pin' >&2
-        exit 1
-    fi
-
-    isolated() {
-        env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-            GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$@"
-    }
-    umask 077
-    catalog_import=$(mktemp -d)
-    trap 'status=$?; rm -rf -- "$catalog_import" || :; exit "$status"' EXIT
-    isolated git init --quiet --bare --object-format=sha1 --template= "$catalog_import"
-    isolated git -C "$catalog_import" index-pack --stdin --fsck-objects \
-        < "$bundle_tree/catalog.pack" > /dev/null
-    isolated python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
-        --catalog-repo "$catalog_import" \
-        --chain-manifest "$bundle_tree/chain.json" \
-        --chain-manifest-sha256 "$chain_sha256"
-)
+python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
+    --catalog-pack "$bundle_tree/catalog.pack" \
+    --catalog-pack-sha256 "$catalog_pack_sha256" \
+    --chain-manifest "$bundle_tree/chain.json" \
+    --chain-manifest-sha256 "$chain_sha256"
 ```
 
-The pack deliberately has missing links to omitted objects. Use the
-`index-pack` options shown above, which check the included objects while
-allowing those links. Full repository connectivity checks would report
-the omissions.
+You can also supply ordered `--round PATH SHA256` pairs in place of the
+manifest flags. Both locator forms support `--case-progress` and
+`--metadata-app` (with optional `--metadata-field`). Supply either the two
+pack flags or `--catalog-repo`. With neither, replay uses the current
+directory as the catalog repository. A pack next to the manifest is only
+used when explicitly supplied with its independent pin.
+
+Replay verifies the manifest first when supplied, then stages and verifies the
+pack in private scratch space before Git reads it. Set `TMPDIR` to a writable,
+disk-backed directory with room for the staged pack, the imported pack, and
+the Git index. The temporary repository and staged copy are removed when
+replay exits. The receipt is byte-identical to replay against the original
+catalog repository.
+
+For commands that require a repository path, such as preparing an explicit
+plan, you can still verify the pack against its independent pin and import it
+into an isolated bare SHA-1 repository with `git index-pack --stdin
+--fsck-objects`. The pack deliberately omits objects that full repository
+connectivity checks would require.
 
 ### Case progress
 

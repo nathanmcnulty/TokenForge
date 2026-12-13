@@ -23,7 +23,6 @@ from tokenforge_offline_catalog import (
 audit_tool = import_module('Measure-TokenForgeObservedClientAudit')
 compare_tool = import_module('Compare-TokenForgeObservedClientAudits')
 promote_output = import_module('New-TokenForgeRuntimePackages').promote_output
-COVERAGE_RECEIPTS = import_module('Measure-TokenForgeVerifiedCoverage').RECEIPT_PATHS
 SHA256 = re.compile(r'[a-f0-9]{64}')
 FILENAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
 INPUTS = {'microsoftTable', 'reviewedConfiguration', 'approvedConfigurationReadback', 'approvedGrantAudit',
@@ -644,7 +643,7 @@ def write_catalog_pack(repo, commits, target):
     if read('rev-parse', '--show-object-format').strip() != b'sha1':
         raise ReviewInputError('Catalog pack requires a SHA-1 Git repository')
     objects = set()
-    fixed_paths = set(CATALOG_PATHS) | COVERAGE_RECEIPTS.keys()
+    fixed_paths = set(CATALOG_PATHS)
     for commit in commits:
         objects.update((commit.encode('ascii'), read('rev-parse', f'{commit}^{{tree}}').strip()))
         listing = bytearray()

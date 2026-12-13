@@ -241,8 +241,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
 
         self.assertEqual(imported_git('for-each-ref'), [])
         selected = {'applications.json', 'applications.non-verified.json', 'applications.verified-evidence.json',
-                    'coverage-deep.json', 'coverage-shallow.json', 'scopes/chunk-0000.json',
-                    'scopes/chunk-0001.json', supplemental}
+                    'scopes/chunk-0000.json', 'scopes/chunk-0001.json', supplemental}
         expected = {first_commit, self.pin}
         for commit in (first_commit, self.pin):
             expected.add(self.git('rev-parse', f'{commit}^{{tree}}'))

@@ -675,9 +675,8 @@ alongside the same chain manifest and sealed rounds. Record the extra
 along with `manifestSha256`.
 
 The pack contains the exact pinned SHA-1 commits, the trees replay uses
-to enumerate paths, the catalog partitions and verified evidence, regular weekly and
-supplemental scope exports, and regular shallow and deep coverage receipts
-when present. The current audit replays without reading the coverage receipts.
+to enumerate paths, the catalog partitions and verified evidence, and the
+regular weekly and supplemental scope exports used by chain replay.
 Git trees retain unrelated path names, modes and object IDs, and commit
 objects retain metadata and parent IDs. The export omits unrelated blob
 content and carries no refs, ancestor history beyond the pinned commits,

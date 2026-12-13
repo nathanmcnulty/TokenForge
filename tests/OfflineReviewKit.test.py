@@ -110,7 +110,9 @@ def fictional_workflow(kit, work):
     candidate_selection = ['--review-bundle', 'prepared', '--review-bundle-sha256', prepared_pin]
     candidate = cli(AUDIENCE, 'stage', *repo, *candidate_selection, '--acceptance', acceptance,
                     '--acceptance-sha256', pin(acceptance), '--output', 'candidate')
-    candidate_pin = json.loads(candidate)['candidateBundleSha256']
+    candidate_pin = pin(work / 'candidate/BUNDLE.json')
+    if json.loads(candidate)['candidateBundleSha256'] != candidate_pin:
+        raise AssertionError('The stage receipt must report the candidate manifest pin')
     verified = cli(AUDIENCE, 'verify', *repo, *candidate_selection, '--candidate', 'candidate',
                    '--candidate-sha256', candidate_pin)
     if verified != candidate:
@@ -171,9 +173,9 @@ class OfflineReviewKitTests(unittest.TestCase):
         self.git('commit', '--quiet', '-m', message)
         return self.git('rev-parse', 'HEAD').decode().strip()
 
-    def produce(self, commit, name):
+    def produce(self, commit, name, *, repo=None):
         return subprocess.run(
-            [sys.executable, '-s', '-B', PRODUCER, '--source-repo', self.source,
+            [sys.executable, '-s', '-B', PRODUCER, '--source-repo', repo or self.source,
              '--source-commit', commit, '--output-directory', self.root / name],
             env=local_env(self.root), cwd=self.root, capture_output=True, timeout=30,
         )
@@ -234,6 +236,31 @@ class OfflineReviewKitTests(unittest.TestCase):
                 self.assertFalse(list(self.root.glob('.tokenforge-kit-*')))
         self.assertTrue(existing.is_symlink())
         self.assertEqual(os.readlink(existing), 'missing')
+
+    def test_rejects_resolving_40_hex_abbreviation_in_sha256_repository(self):
+        repo = self.root / 'sha256-source'
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(['git', '-C', repo, *args], env=local_env(self.root))
+
+        git('init', '--quiet', '--template=', '--object-format=sha256')
+        for name in self.expected:
+            member = repo / name
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.write_bytes((self.source / name).read_bytes())
+        git('add', '--all')
+        git('commit', '--quiet', '-m', 'Seal SHA-256 toolkit source')
+        commit = git('rev-parse', 'HEAD').decode().strip()
+        self.assertEqual(len(commit), 64)
+        abbreviation = commit[:40]
+        self.assertEqual(git('rev-parse', '--verify', abbreviation).decode().strip(), commit)
+        process = self.produce(abbreviation, 'sha256-kit', repo=repo)
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual(process.stdout, b'')
+        self.assertIn(b'source repository must use SHA-1', process.stderr)
+        self.assertFalse((self.root / 'sha256-kit').exists())
+        self.assertFalse(list(self.root.glob('.tokenforge-kit-*')))
 
     def test_extracted_workflow_and_pack_replay(self):
         archive = self.build('delivery')

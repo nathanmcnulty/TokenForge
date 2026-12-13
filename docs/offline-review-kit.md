@@ -1,6 +1,6 @@
 # Standalone offline catalog review kit
 
-Use this source archive on Linux with Python 3.10 or later and Git 2.29 or
+Use this source archive on Linux with Python 3.10 or later and Git 2.31 or
 later. The tools use the Python standard library. Start with the
 [fictional review exercise](walkthroughs/offline-catalog-review.md) or replay
 a received export using the [catalog pack commands](offline-catalog-review.md#include-the-catalog-for-offline-replay).
@@ -12,11 +12,11 @@ chain export with a pinned catalog pack can replay without that repository.
 
 ## Produce the kit
 
-From a local TokenForge worktree, choose a full local source commit containing
-the kit guide and local candidate helper and an unused output directory
-under an existing parent. Use the commit that introduces the kit or a later
-compatible commit. The producer requires all of the allowlisted files at
-that pin.
+From a local TokenForge worktree that uses SHA-1 object IDs, choose a full
+40-character commit ID and an unused output directory under an existing
+parent. Use the commit that introduces the kit or a later compatible commit.
+The producer requires all allowlisted files, including the kit guide and
+the local candidate helper, at that pin.
 
 ```bash
 python3 -B scripts/New-TokenForgeOfflineReviewKit.py \

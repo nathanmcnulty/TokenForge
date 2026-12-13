@@ -52,7 +52,7 @@ def describe(raw):
 
 def read_sources(repo, commit):
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
-        raise ValueError('Use a full lowercase 40-character source commit ID')
+        raise ValueError('Use a full lowercase 40-character SHA-1 source commit ID')
     # Do not inherit overrides such as GIT_DIR, config injection or an object directory.
     env = {
         'PATH': os.environ.get('PATH', os.defpath),
@@ -60,6 +60,12 @@ def read_sources(repo, commit):
         'GIT_CONFIG_NOSYSTEM': '1',
         'GIT_CONFIG_GLOBAL': os.devnull,
     }
+    object_format = subprocess.check_output(
+        ['git', '--no-replace-objects', '-C', repo, 'rev-parse', '--show-object-format'],
+        env=env, stderr=subprocess.DEVNULL, timeout=30,
+    ).strip()
+    if object_format != b'sha1':
+        raise ValueError('The source repository must use SHA-1 object IDs')
     source = OfflineCatalog(repo, commit, git_env=env)
     tree = source._read('ls-tree', '--full-tree', '-rz', commit, '--', *SOURCE_PATHS)
     objects = {}

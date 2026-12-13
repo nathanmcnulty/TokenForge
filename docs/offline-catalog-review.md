@@ -8,17 +8,21 @@ round stay available for repeat work.
 
 For standalone use, [produce or verify a source kit](offline-review-kit.md).
 Run the commands below from the extracted kit root or the TokenForge checkout.
+Links marked **checkout** refer to guides in the full TokenForge checkout.
 
 For a fictional practice run, follow the
 [offline catalog review walkthrough](walkthroughs/offline-catalog-review.md).
 
 ## Prepare the first round
 
-Use Python 3 on Linux. The full catalog commit and its objects must be
-available in a local repository. Use a baseline produced by the
+Use Python 3.10 or later and Git 2.31 or later on Linux. The full catalog
+commit and its objects must be available in a local repository. Use a
+baseline from the bundled `scripts/Measure-TokenForgeObservedClientAudit.py`
+with `--catalog-repo` and `--catalog-commit`. See the
 [observed client audit](discovery-coverage.md#audit-the-verified-clients-with-scope-observations)
-or find a retained baseline in the
-[evidence index](evidence-retention.md). Choose a private parent directory on
+(**checkout**) for audit options, or find a retained baseline via the
+[evidence retention runbook](evidence-retention.md) (**checkout**).
+Choose a private parent directory on
 persistent storage for the output. Create the plan beside the input files.
 A plan with no new inputs can still generate cases from retained evidence.
 
@@ -40,7 +44,7 @@ and `approvedGrantAudit`. For overlapping grant captures, use
 `approvedGrantAudits`. Reviewed configuration captures must also be beside
 the plan, as named in the configuration manifest. Use only approved
 minimized tenant inputs. Sources, scopes and the evidence categories follow
-the [audit contract](discovery-coverage.md).
+the [audit contract](discovery-coverage.md) (**checkout**).
 
 ### Draft a plan from local pins
 
@@ -176,7 +180,8 @@ prints the result after verification.
 
 To inspect the same results through CLI or MCP, first verify the bundle, then
 use its `snapshot/`, `trusted-v3.json` and `audit.json` with the trusted local
-[exact-pair lookup](discovery-coverage.md#audit-the-verified-clients-with-scope-observations).
+[exact-pair lookup](discovery-coverage.md#audit-the-verified-clients-with-scope-observations)
+(**checkout**).
 Use the catalog commit recorded by `BUNDLE.json` for the revision.
 
 ## Record decisions and advance
@@ -232,7 +237,7 @@ the supplied review window, while earlier rounds preserve their own history.
 
 Each step works with local inputs. The manifest verifies integrity and
 internal evidence bindings. The provenance and meaning of a source still
-require review. Follow the [retention runbook](evidence-retention.md) to keep
+require review. Follow the [retention runbook](evidence-retention.md) (**checkout**) to keep
 the output pin, source revision and decision history findable.
 
 ## Stage and verify a private audience candidate

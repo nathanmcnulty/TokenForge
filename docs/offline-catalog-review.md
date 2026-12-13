@@ -305,6 +305,11 @@ python3 -B scripts/Stage-TokenForgeCatalogAudienceReview.py verify \
   --candidate "$private_root/audience-candidate" --candidate-sha256 "$candidate_sha256"
 ```
 
+Candidate imports give Git an exact copy verified against the manifest's
+SHA-256 in private scratch space. If the default temporary location has
+insufficient space for verification, set `TMPDIR` to a writable location with
+room for the staged bundle and imported Git objects.
+
 Run the exact-pair CLI and MCP lookups using the candidate's snapshot,
 manifest, audit and revision. Read the selected value at
 `Audit.Metadata.SignInAudience.reviewedValue` and check the prior claims

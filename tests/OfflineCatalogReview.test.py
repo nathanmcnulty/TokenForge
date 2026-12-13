@@ -1565,6 +1565,53 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.replay_chain_cli('--round', first, first_receipt['bundleSha256'], '--round', bundle, edited_pin,
                               status=1, error=b'audit does not reproduce')
 
+    def test_audience_candidate_import_uses_verified_private_copy(self):
+        tool = SCRIPT.with_name('Stage-TokenForgeCatalogAudienceReview.py')
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(tool))
+        rounds = module['rounds']
+        root = self.repo / 'candidate'
+        root.mkdir()
+        bundle = root / 'candidate.bundle'
+        original = b'original synthetic marker'
+        bundle.write_bytes(original)
+        repository = self.repo / 'scratch.git'
+        repository.mkdir(mode=0o700)
+        outer = {'candidateCommit': self.pin, 'files': {'candidate.bundle': digest(bundle)}}
+        replacement = root / 'replacement'
+        replacement.write_bytes(b'replacement synthetic marker')
+        copy_evidence = rounds.copy_evidence
+
+        def copy_then_replace(source, target, limit, expected):
+            size = copy_evidence(source, target, limit, expected)
+            self.assertEqual(limit, rounds.MAX_FILE)
+            replacement.replace(bundle)
+            return size
+
+        def read_bundle(command, action, path):
+            self.assertEqual((command, action), ('bundle', 'unbundle'))
+            staged = Path(path)
+            self.assertEqual(staged.parent.parent, repository)
+            self.assertEqual(staged.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(staged.read_bytes(), original)
+            self.assertEqual(bundle.read_bytes(), b'replacement synthetic marker')
+            return b''
+
+        git = Mock()
+        git._read.side_effect = read_bundle
+        with patch.object(rounds, 'copy_evidence', side_effect=copy_then_replace):
+            with self.assertRaisesRegex(module['ERROR'], 'exactly the private candidate reference'):
+                module['import_candidate'](root, outer, git, repository)
+        git._read.assert_called_once()
+        self.assertEqual(list(repository.iterdir()), [])
+
+        git.reset_mock()
+        with self.assertRaisesRegex(module['ERROR'], 'does not match its independent pin'):
+            module['import_candidate'](root, outer, git, repository)
+        git._read.assert_not_called()
+        self.assertEqual(list(repository.iterdir()), [])
+
     def test_stage_private_audience_and_verify_exact_parent(self):
         old = self.readback('2025-12-01', 'AzureADMyOrg')
         current = self.readback('2026-12-10', 'AzureADMultipleOrgs')

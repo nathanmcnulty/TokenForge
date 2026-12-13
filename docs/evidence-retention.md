@@ -35,9 +35,16 @@ python3 scripts/Promote-TokenForgeEvidenceArchive.py "$staging_directory" \
     --manifest-sha256 "$pinned_manifest_sha256" --name "$bundle_name" || exit 1
 ```
 
-The writer requires Linux, Python 3.10 or later, a staging directory with
-no group or other permissions, and a filesystem that supports linking
-`O_TMPFILE` files through `/proc/self/fd`. It seals the complete regular-file
+The writer requires Linux, Python 3.10 or later, and a staging directory with
+no group or other permissions. It uses `O_TMPFILE` and `/proc/self/fd` when
+available. If that publication mechanism is unsupported, the writer creates
+private scratch in the staging directory's writable parent, which must be
+on the same filesystem and outside the payload tree. The filesystem must
+support hard links from scratch to staging. Publication atomically links
+the complete manifest into the opened staging directory and removes the
+scratch entry. Keep the payload, staging path, and directory entries stable
+during sealing, and use a parent where other users cannot replace the
+writer's scratch entry. The writer seals the complete regular-file
 inventory in raw-byte filename order using GNU text records with `./`
 paths. Including the `./` prefix and terminating NUL, each unescaped path
 must fit within Linux's 4096-byte pathname syscall limit so GNU

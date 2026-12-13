@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import errno
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import runpy
+import stat
 import subprocess
 import sys
 import tempfile
@@ -81,7 +84,189 @@ class ArchiveVerificationTest(unittest.TestCase):
         expected = subprocess.check_output(
             [b"sha256sum", b"--text", b"--", *sorted(names)], cwd=self.root,
         )
-        self.assert_sealed(self.seal(), expected, len(names), len(PAYLOAD) * len(names))
+        normal = self.seal()
+        self.assert_sealed(normal, expected, len(names), len(PAYLOAD) * len(names))
+        module = self.load_sealer()
+        siblings = list(self.root.parent.iterdir())
+        real_link = os.link
+        real_stat = os.stat
+
+        for failure in ("open", "link", "proc", "flag"):
+            with self.subTest(failure=failure):
+                self.manifest.unlink()
+
+                def link(source, destination, **kwargs):
+                    if isinstance(source, str) and source.startswith("/proc/self/fd/"):
+                        if failure == "link":
+                            raise OSError(errno.ENOSYS, "unnamed link unavailable")
+                        if failure == "proc":
+                            raise FileNotFoundError(errno.ENOENT, "proc unavailable")
+                        self.fail("unexpected unnamed publication")
+                    self.assertTrue(os.path.samestat(os.fstat(kwargs["dst_dir_fd"]), self.root.stat()))
+                    self.assertEqual(os.fstat(kwargs["src_dir_fd"]).st_mode & 0o777, 0o700)
+                    self.assertFalse(self.manifest.exists())
+                    real_link(source, destination, **kwargs)
+
+                def stat(path, *args, **kwargs):
+                    if failure == "proc" and isinstance(path, str) and path.startswith("/proc/self/fd/"):
+                        raise FileNotFoundError(errno.ENOENT, "proc unavailable")
+                    return real_stat(path, *args, **kwargs)
+
+                with self.mock_unnamed_open(errno.EOPNOTSUPP if failure == "open" else None), \
+                        patch.object(os, "O_TMPFILE", 0 if failure == "flag" else os.O_TMPFILE), \
+                        patch.object(os, "link", side_effect=link), patch.object(os, "stat", side_effect=stat):
+                    self.assertEqual(module["seal"](str(self.root)), json.loads(normal.stdout))
+                self.assertEqual(self.manifest.read_bytes(), expected)
+                self.assertEqual(self.manifest.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(self.manifest.stat().st_nlink, 1)
+                self.assertCountEqual(self.root.parent.iterdir(), siblings)
+
+    def mock_unnamed_open(self, failure):
+        real_open = os.open
+        unnamed = os.O_TMPFILE
+
+        def open_file(path, flags, *args, **kwargs):
+            if failure is not None and flags & unnamed == unnamed:
+                raise OSError(failure, "unnamed open failed")
+            return real_open(path, flags, *args, **kwargs)
+
+        return patch.object(os, "open", side_effect=open_file)
+
+    def test_seal_fallback_never_replaces_or_retries_a_destination(self):
+        module = self.load_sealer()
+        real_link = os.link
+        siblings = list(self.root.parent.iterdir())
+
+        def competing_link(source, destination, **kwargs):
+            self.manifest.write_bytes(b"winner")
+            real_link(source, destination, **kwargs)
+
+        with self.mock_unnamed_open(errno.EINVAL), patch.object(os, "link", side_effect=competing_link) as link:
+            with self.assertRaisesRegex(module["archive"].VerificationError, "already exists"):
+                module["seal"](str(self.root))
+            self.assertEqual(self.manifest.read_bytes(), b"winner")
+            with self.assertRaisesRegex(module["archive"].VerificationError, "already exists"):
+                module["seal"](str(self.root))
+            link.assert_called_once()
+        self.assertCountEqual(self.root.parent.iterdir(), siblings)
+
+    def test_seal_storage_errors_do_not_trigger_fallback(self):
+        module = self.load_sealer()
+        with patch.object(os, "mkdir") as mkdir:
+            with self.mock_unnamed_open(errno.ENOSPC):
+                with self.assertRaises(OSError) as failure:
+                    module["seal"](str(self.root))
+                self.assertEqual(failure.exception.errno, errno.ENOSPC)
+            for operation, error in (("fsync", errno.EOPNOTSUPP), ("link", errno.EIO),
+                                     ("link", errno.ENOENT)):
+                with self.subTest(operation=operation, error=error):
+                    with patch.object(os, operation, side_effect=OSError(error, "publication failed")):
+                        with self.assertRaises(OSError) as failure:
+                            module["seal"](str(self.root))
+                        self.assertEqual(failure.exception.errno, error)
+            mkdir.assert_not_called()
+        self.assertFalse(self.manifest.exists())
+
+    def test_seal_fallback_rejects_parent_alias_inside_payload(self):
+        module = self.load_sealer()
+        descendant = self.root / "nested"
+        descendant.mkdir()
+        real_open = os.open
+
+        def open_file(path, flags, *args, **kwargs):
+            if flags & os.O_TMPFILE == os.O_TMPFILE:
+                raise OSError(errno.EOPNOTSUPP, "unnamed open unavailable")
+            if path == b"..":
+                return real_open(descendant, flags)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(os, "open", side_effect=open_file), patch.object(os, "mkdir") as mkdir:
+            with self.assertRaisesRegex(module["archive"].VerificationError, "outside the source archive"):
+                module["seal"](str(self.root))
+            mkdir.assert_not_called()
+        self.assertFalse(self.manifest.exists())
+        self.assertEqual(list(descendant.iterdir()), [])
+
+    def test_seal_cli_fallback_handles_restrictive_umask(self):
+        module = self.load_sealer()
+        previous = os.umask(0o777)
+        try:
+            stdout = io.StringIO()
+            with self.mock_unnamed_open(errno.EOPNOTSUPP), redirect_stdout(stdout), \
+                    patch.object(sys, "argv", [str(SEAL_SCRIPT), str(self.root)]):
+                self.assertEqual(module["main"](), 0)
+            self.assertEqual(json.loads(stdout.getvalue())["file_count"], 0)
+            self.assertEqual(self.manifest.stat().st_mode & 0o777, 0o600)
+        finally:
+            os.umask(previous)
+
+    def test_seal_fallback_storage_failure_cleans_scratch_without_a_receipt(self):
+        module = self.load_sealer()
+        siblings = list(self.root.parent.iterdir())
+        previous = os.umask(0o077)
+        try:
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with self.mock_unnamed_open(errno.EOPNOTSUPP), redirect_stdout(stdout), redirect_stderr(stderr), \
+                    patch.object(os, "fsync", side_effect=OSError(errno.ENOSPC, "scratch full")), \
+                    patch.object(os, "link") as link, patch.object(sys, "argv", [str(SEAL_SCRIPT), str(self.root)]):
+                self.assertEqual(module["main"](), 1)
+                link.assert_not_called()
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn("could not read staging or install the manifest", stderr.getvalue())
+        finally:
+            os.umask(previous)
+        self.assertFalse(self.manifest.exists())
+        self.assertCountEqual(self.root.parent.iterdir(), siblings)
+
+    def test_seal_fallback_cleans_entries_when_initial_identity_read_fails(self):
+        module = self.load_sealer()
+        siblings = list(self.root.parent.iterdir())
+        real_stat = os.stat
+        real_fstat = os.fstat
+        real_rmdir = os.rmdir
+        original = OSError(errno.EIO, "scratch identity unavailable")
+
+        for operation in ("stat", "fstat"):
+            for cleanup_error in (False, True):
+                with self.subTest(operation=operation, cleanup_error=cleanup_error):
+                    failed_reads = []
+
+                    def stat_entry(path, *args, **kwargs):
+                        if operation == "stat" and isinstance(path, str) and path.startswith(".tokenforge-manifest-"):
+                            failed_reads.append(path)
+                            raise original
+                        return real_stat(path, *args, **kwargs)
+
+                    def fstat_entry(fd):
+                        metadata = real_fstat(fd)
+                        if operation == "fstat" and stat.S_ISREG(metadata.st_mode):
+                            failed_reads.append(fd)
+                            raise original
+                        return metadata
+
+                    def rmdir_entry(path, *, dir_fd):
+                        real_rmdir(path, dir_fd=dir_fd)
+                        if cleanup_error:
+                            raise OSError(errno.EPERM, "cleanup error")
+
+                    with self.mock_unnamed_open(errno.EOPNOTSUPP), \
+                            patch.object(os, "stat", side_effect=stat_entry), \
+                            patch.object(os, "fstat", side_effect=fstat_entry), \
+                            patch.object(os, "rmdir", side_effect=rmdir_entry) as rmdir, \
+                            patch.object(os, "link") as link:
+                        with self.assertRaises(OSError) as failure:
+                            module["seal"](str(self.root))
+                        self.assertIs(failure.exception, original)
+                        rmdir.assert_called_once()
+                        link.assert_not_called()
+                    self.assertEqual(len(failed_reads), 1)
+                    if operation == "fstat":
+                        with self.assertRaises(OSError) as closed:
+                            real_fstat(failed_reads[0])
+                        self.assertEqual(closed.exception.errno, errno.EBADF)
+                    self.assertFalse(self.manifest.exists())
+                    self.assertCountEqual(self.root.parent.iterdir(), siblings)
 
     def test_seal_empty_inventory(self):
         (self.root / "empty-directory").mkdir()

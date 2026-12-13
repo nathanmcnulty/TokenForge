@@ -860,7 +860,7 @@ Keep the ranked case IDs and evidence hashes in the private evidence archive.
 
 ### Exact case history
 
-Use one `--case-history CASE_ID` with `replay-chain`. The ID uses the same
+Use `--case-history CASE_ID` with `replay-chain`. Each ID uses the same
 `AppId/Field` spelling as `cases --case-id`, with a lowercase, nonzero AppId
 and an exact metadata field name. Supply ordered `--round PATH SHA256` pairs
 or a pinned chain manifest, with a local catalog repository or pinned catalog
@@ -873,13 +873,26 @@ python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
   --case-history "$case_id"
 ```
 
-The private `TokenForgeCatalogReviewChainCaseHistory` v1 JSON contains the
+One occurrence returns the same private `TokenForgeCatalogReviewChainCaseHistory`
+v1 JSON object as before. It contains the
 requested ID, the seed audit pin, and one entry per verified round in replay
 order. Each entry gives the catalog commit, bundle, audit, cases, plan and
 decision pins, the plan's `asOf`, and the round kind. `present` indicates a
 reproduced case record. On a miss, `state` and `evidenceSha256` are null. A
 well-formed unknown ID succeeds with a miss in every round. Verification
 still covers the full chain, and any failure leaves stdout empty.
+
+Repeat the flag for 2 to 25 lookups in one verified replay. The response is
+a JSON array of the same v1 objects in request order, including duplicate
+selectors and well-formed misses.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
+  --catalog-pack "$catalog_pack" --catalog-pack-sha256 "$catalog_pack_sha256" \
+  --chain-manifest "$manifest" --chain-manifest-sha256 "$manifest_sha256" \
+  --case-history "$first_case_id" --case-history "$second_case_id" \
+  --case-history "$first_case_id"
+```
 
 Prepared entries show evidence binding changes relative to the preceding
 round when both bindings exist. `reopened` marks an active case returning

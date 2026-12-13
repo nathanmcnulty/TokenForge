@@ -1,0 +1,253 @@
+"""Qualify source selection and run the fictional review from an extracted kit."""
+
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from zipfile import ZIP_STORED, ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PRODUCER = ROOT / 'scripts/New-TokenForgeOfflineReviewKit.py'
+REVIEW = 'scripts/Run-TokenForgeCatalogReview.py'
+REPORT = 'scripts/Report-TokenForgeCatalogRefresh.py'
+AUDIENCE = 'scripts/Stage-TokenForgeCatalogAudienceReview.py'
+FIXTURE = 'examples/offline-catalog-review/make_fixture.py'
+
+DATA = {
+    'THIRD-PARTY-NOTICES.md',
+    'docs/offline-catalog-review.md',
+    'docs/offline-review-kit.md',
+    'docs/walkthroughs/offline-catalog-review.md',
+    FIXTURE,
+    'examples/offline-catalog/snapshot/applications.json',
+    'examples/offline-catalog/snapshot/applications.non-verified.json',
+    'examples/offline-catalog/snapshot/applications.verified-evidence.json',
+}
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def pin(path):
+    return sha(Path(path).read_bytes())
+
+
+def local_env(root):
+    return {
+        'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(root), 'LC_ALL': 'C',
+        'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
+        'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0',
+        'GIT_AUTHOR_NAME': 'Fixture', 'GIT_AUTHOR_EMAIL': 'fixture@example.invalid',
+        'GIT_COMMITTER_NAME': 'Fixture', 'GIT_COMMITTER_EMAIL': 'fixture@example.invalid',
+    }
+
+
+def review_source_paths():
+    by_module = {path.stem: path for path in (ROOT / 'scripts').glob('*.py')}
+    pending = [ROOT / REVIEW, ROOT / REPORT, by_module['Measure-TokenForgeObservedClientAudit']]
+    visited = set()
+    while pending:
+        path = pending.pop()
+        if path in visited:
+            continue
+        visited.add(path)
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module]
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                  and node.func.id in {'import_module', 'load_tool'}):
+                names = [Path(node.args[0].value).stem] if node.func.id == 'load_tool' else [node.args[0].value]
+            else:
+                continue
+            pending.extend(by_module[name] for name in names if name in by_module)
+    return {path.relative_to(ROOT).as_posix() for path in visited}
+
+
+def fictional_workflow(kit, work):
+    """Run all three rounds and compare local and pack replay receipts."""
+    def cli(script, *args):
+        return subprocess.check_output(
+            [sys.executable, '-s', '-B', str(kit / script), *args],
+            env=local_env(work), cwd=work, timeout=45,
+        )
+
+    cli(FIXTURE, 'fixture')
+    catalog = work / 'fixture/catalog'
+    commit = subprocess.check_output(['git', '-C', catalog, 'rev-parse', 'HEAD'],
+                                     env=local_env(work), text=True).strip()
+    repo = ['--catalog-repo', catalog]
+    readback = pin(work / 'fixture/readback.json')
+    plan = cli(REVIEW, 'draft-plan', *repo, '--catalog-commit', commit, '--input-dir', 'fixture',
+               '--as-of', '2026-01-04', '--approved-configuration-readback', 'readback.json', readback)
+    plan_path = work / 'fixture/draft.json'
+    plan_path.write_bytes(plan)
+    baseline = work / 'fixture/baseline.json'
+    prepared = json.loads(cli(REVIEW, 'prepare', *repo, '--plan', plan_path, '--plan-sha256', sha(plan),
+                              '--baseline', baseline, '--baseline-sha256', pin(baseline), '--output', 'prepared'))
+    prepared_pin = prepared['bundleSha256']
+    selection = ['--bundle', 'prepared', '--bundle-sha256', prepared_pin]
+    case, = json.loads(cli(REVIEW, 'cases', *selection, '--actionable'))['cases']
+    cli(REVIEW, 'cases', *selection, '--case-id', case['caseId'])
+    acceptance = work / 'acceptance.json'
+    acceptance.write_text(json.dumps({
+        'format': 'TokenForgePrivateAudienceAcceptance', 'schemaVersion': 1,
+        'reviewBundleSha256': prepared_pin, 'acceptedOn': '2026-01-04',
+        'decisions': [{
+            'caseId': case['caseId'], 'caseEvidenceSha256': case['evidenceSha256'],
+            'claimSha256': case['eligibleClaimSha256'][0], 'reason': 'Fictional candidate.',
+        }],
+    }))
+    candidate_selection = ['--review-bundle', 'prepared', '--review-bundle-sha256', prepared_pin]
+    candidate = cli(AUDIENCE, 'stage', *repo, *candidate_selection, '--acceptance', acceptance,
+                    '--acceptance-sha256', pin(acceptance), '--output', 'candidate')
+    candidate_pin = json.loads(candidate)['candidateBundleSha256']
+    verified = cli(AUDIENCE, 'verify', *repo, *candidate_selection, '--candidate', 'candidate',
+                   '--candidate-sha256', candidate_pin)
+    if verified != candidate:
+        raise AssertionError('The pinned candidate must reproduce the stage receipt')
+    decisions = cli(REVIEW, 'draft-decisions', *selection, '--decided-on', '2026-01-04',
+                    '--decision', case['caseId'], 'acknowledged', 'Reviewed both fictional observations.')
+    decisions_path = work / 'decisions.json'
+    decisions_path.write_bytes(decisions)
+    reviewed = json.loads(cli(REVIEW, 'review', *selection, '--decisions', decisions_path,
+                              '--decisions-sha256', sha(decisions), '--output', 'reviewed'))
+    reviewed_pin = reviewed['bundleSha256']
+    filtered = cli(REVIEW, 'cases', '--bundle', 'reviewed', '--bundle-sha256', reviewed_pin,
+                   '--actionable', '--previous-candidate', 'candidate',
+                   '--previous-candidate-sha256', candidate_pin)
+    if json.loads(filtered)['count'] != 0:
+        raise AssertionError('The previous candidate must exclude the already accepted case')
+    later = json.loads(cli(REVIEW, 'prepare', *repo, '--plan', plan_path, '--plan-sha256', sha(plan),
+                           '--previous', 'reviewed', '--previous-sha256', reviewed_pin, '--output', 'later'))
+    later_pin = later['bundleSha256']
+    cli(REVIEW, 'verify', '--bundle', 'later', '--bundle-sha256', later_pin)
+    cli(REVIEW, 'replay', *repo, '--bundle', 'later', '--bundle-sha256', later_pin)
+    report = cli(REPORT, *repo, '--review-bundle', 'later', '--review-bundle-sha256', later_pin,
+                 '--metadata-coverage')
+    rounds = ['--round', 'prepared', prepared_pin, '--round', 'reviewed', reviewed_pin,
+              '--round', 'later', later_pin]
+    local = cli(REVIEW, 'replay-chain', *repo, *rounds)
+    exported = json.loads(cli(REVIEW, 'export-chain', *repo, *rounds,
+                               '--include-catalog', '--output', 'exported'))
+    (work / 'exported').rename(work / 'moved')
+    catalog.rename(work / 'unused-catalog')
+    receipt = cli(REVIEW, 'replay-chain', '--catalog-pack', 'moved/catalog.pack',
+                  '--catalog-pack-sha256', exported['catalogPackSha256'],
+                  '--chain-manifest', 'moved/chain.json', '--chain-manifest-sha256', exported['manifestSha256'])
+    return local, receipt, report, exported
+
+
+class OfflineReviewKitTests(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory(prefix='tokenforge-kit-test-')
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.source = self.root / 'source'
+        self.source.mkdir()
+        self.expected = review_source_paths() | DATA
+        self.git('init', '--quiet', '--template=', '--object-format=sha1')
+        for name in self.expected:
+            member = self.source / name
+            member.parent.mkdir(parents=True, exist_ok=True)
+            member.write_bytes((ROOT / name).read_bytes())
+        (self.source / 'tracked-outside-allowlist.txt').write_text('excluded')
+        self.commit = self.seal('Seal toolkit source')
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', self.source, *args], env=local_env(self.root))
+
+    def seal(self, message):
+        self.git('add', '-A')
+        self.git('commit', '--quiet', '-m', message)
+        return self.git('rev-parse', 'HEAD').decode().strip()
+
+    def produce(self, commit, name):
+        return subprocess.run(
+            [sys.executable, '-s', '-B', PRODUCER, '--source-repo', self.source,
+             '--source-commit', commit, '--output-directory', self.root / name],
+            env=local_env(self.root), cwd=self.root, capture_output=True, timeout=30,
+        )
+
+    def build(self, name):
+        process = self.produce(self.commit, name)
+        self.assertEqual(process.returncode, 0, process.stderr.decode())
+        result = json.loads(process.stdout)
+        archive = self.root / name / 'TokenForge-offline-review-kit.zip'
+        self.assertEqual(result, {'sourceCommit': self.commit, 'archive': archive.name,
+                                  'bytes': archive.stat().st_size, 'sha256': pin(archive)})
+        return archive
+
+    def test_exact_scope_and_reproducibility_with_replaced_commit_and_dirty_tree(self):
+        first = self.build('first')
+        (self.source / REVIEW).write_text('changed committed bytes')
+        replacement = self.seal('Create a different tip')
+        self.git('replace', self.commit, replacement)
+        (self.source / REVIEW).write_text('changed working tree bytes')
+        (self.source / 'private.json').write_text('untracked')
+        second = self.build('second')
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        self.assertFalse(any('Publish-' in name or 'Roadtools' in name for name in self.expected))
+        with ZipFile(second) as zipfile:
+            self.assertEqual(zipfile.namelist(), sorted(self.expected | {'MANIFEST.json'}))
+            manifest = json.loads(zipfile.read('MANIFEST.json'))
+            self.assertEqual(manifest['sourceCommit'], self.commit)
+            self.assertEqual(manifest['format'], 'TokenForgeOfflineReviewKit')
+            self.assertEqual(manifest['schemaVersion'], 1)
+            self.assertEqual(set(manifest['files']), self.expected)
+            for entry in zipfile.infolist():
+                self.assertEqual(entry.date_time, (1980, 1, 1, 0, 0, 0))
+                self.assertEqual(entry.external_attr >> 16, stat.S_IFREG | 0o600)
+                self.assertEqual(entry.compress_type, ZIP_STORED)
+                if entry.filename != 'MANIFEST.json':
+                    raw = zipfile.read(entry)
+                    self.assertEqual(raw, (ROOT / entry.filename).read_bytes())
+                    self.assertEqual(manifest['files'][entry.filename], {'bytes': len(raw), 'sha256': sha(raw)})
+
+    def test_failed_requests_leave_existing_data_and_no_staging(self):
+        existing = self.root / 'collision'
+        existing.symlink_to('missing')
+        original = self.source / REVIEW
+        original.unlink()
+        missing = self.seal('Remove required source file')
+        original.symlink_to('missing')
+        symlink = self.seal('Replace required source file with a symlink')
+        blob = self.git('rev-parse', f'{self.commit}:{REPORT}').decode().strip()
+        for commit, name in [('HEAD', 'symbolic'), ('0' * 40, 'absent'), (blob, 'blob'),
+                             (missing, 'missing'), (symlink, 'symlink'), (self.commit, 'collision'),
+                             (self.commit, 'missing-parent/kit')]:
+            with self.subTest(name=name):
+                process = self.produce(commit, name)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertEqual(process.stdout, b'')
+                self.assertTrue(process.stderr)
+                self.assertFalse((self.root / name).exists())
+                self.assertFalse(list(self.root.glob('.tokenforge-kit-*')))
+        self.assertTrue(existing.is_symlink())
+        self.assertEqual(os.readlink(existing), 'missing')
+
+    def test_extracted_workflow_and_pack_replay(self):
+        archive = self.build('delivery')
+        kit = self.root / 'extracted'
+        kit.mkdir()
+        with ZipFile(archive) as zipfile:
+            zipfile.extractall(kit)
+        work = self.root / 'recipient'
+        work.mkdir()
+        local, receipt, report, _ = fictional_workflow(kit, work)
+        self.assertEqual(local, receipt)
+        self.assertEqual(len(json.loads(receipt)['rounds']), 3)
+        self.assertTrue(json.loads(report))
+
+
+if __name__ == '__main__':
+    unittest.main()

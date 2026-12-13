@@ -5,8 +5,8 @@ will inspect both claims, acknowledge the conflict, and verify that a moved
 copy reproduces the history byte for byte.
 
 Use Linux with Bash, Python 3.10 or later, Git 2.29 or later, and standard
-Linux utilities. From the TokenForge checkout, start a dedicated session
-with `bash` and run the blocks in order there. Strict mode, noclobber, the
+Linux utilities. From the extracted kit root or TokenForge checkout, start a
+dedicated session with `bash` and run the blocks in order there. Strict mode, noclobber, the
 restrictive umask, and any exit on failure stay within that session. Keep
 the fixture and review outputs local in the private scratch directory.
 

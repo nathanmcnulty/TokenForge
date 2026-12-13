@@ -6,6 +6,9 @@ comparison, prioritized cases and the trusted v3 manifest used by CLI and
 MCP. Each round has its own digest, and the source catalog and previous
 round stay available for repeat work.
 
+For standalone use, [produce or verify a source kit](offline-review-kit.md).
+Run the commands below from the extracted kit root or the TokenForge checkout.
+
 For a fictional practice run, follow the
 [offline catalog review walkthrough](walkthroughs/offline-catalog-review.md).
 

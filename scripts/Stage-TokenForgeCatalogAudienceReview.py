@@ -11,10 +11,10 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from tokenforge_catalog_candidate import candidate_commit, compact_json, git_write
 from tokenforge_offline_catalog import CATALOG_PATHS, OfflineCatalog, decode, read_blob
 
 rounds = import_module('Run-TokenForgeCatalogReview')
-staging = import_module('Stage-TokenForgePublicCatalogUpdate')
 ERROR = rounds.ReviewInputError
 EVIDENCE = 'applications.verified-evidence.json'
 REF = 'refs/heads/tokenforge-private-audience-candidate'
@@ -315,12 +315,12 @@ def stage(args, output):
         raise ERROR('An acceptance cannot predate the review round')
     with candidate_parent(args, base, receipt, current, output.parent) as context:
         documents, changes = candidate_documents(context, selected, args.acceptance_sha256, day)
-        revision = staging.candidate_commit(context.parent, documents, {2},
-                                             datetime.combine(day, time.min, timezone.utc),
-                                             'Stage private sign-in audience review')
-        staging.git_write(context.git, 'update-ref', REF, revision, data=None)
-        staging.git_write(context.git, 'bundle', 'create', str((output / 'candidate.bundle').resolve()),
-                          REF, f'^{base.commit}', data=None)
+        revision = candidate_commit(context.parent, documents, {2},
+                                    datetime.combine(day, time.min, timezone.utc),
+                                    'Stage private sign-in audience review')
+        git_write(context.git, 'update-ref', REF, revision, data=None)
+        git_write(context.git, 'bundle', 'create', str((output / 'candidate.bundle').resolve()),
+                  REF, f'^{base.commit}', data=None)
         (output / 'candidate.bundle').chmod(0o600)
         candidate = OfflineCatalog(context.repository, revision)
         snapshot = output / 'snapshot'
@@ -373,7 +373,7 @@ def verify(args, root, pin):
             raise ERROR('Candidate changes other catalog paths')
         for name, document in zip(CATALOG_PATHS, documents, strict=True):
             candidate_bytes = read_blob(candidate, name)[0]
-            expected = (staging.compact_json(document) + b'\n' if name == EVIDENCE
+            expected = (compact_json(document) + b'\n' if name == EVIDENCE
                         else read_blob(context.parent, name)[0])
             if candidate_bytes != read(f'snapshot/{name}') or candidate_bytes != expected:
                 raise ERROR('The Git candidate, snapshot or accepted fields disagree')

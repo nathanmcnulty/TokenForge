@@ -870,6 +870,38 @@ transitions. Keep the aggregate report in the private evidence archive.
 Its counts describe the pinned offline evidence. Track wall-clock reviewer
 effort externally.
 
+### Private chain report bundle
+
+Use `report-chain` to write the standard replay receipt, case progress,
+and aggregate review metrics in one fully verified chain pass.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py report-chain \
+  --catalog-repo "$catalog_repo" \
+  --chain-manifest "$manifest" --chain-manifest-sha256 "$manifest_sha256" \
+  --output "$report_directory"
+```
+
+You can supply ordered `--round PATH SHA256` arguments or the pinned chain
+manifest. Use a local catalog repository (the current directory by default)
+or supply `--catalog-pack PATH` with its independent
+`--catalog-pack-sha256 SHA256` pin. The output directory must be new, with
+an existing parent outside the source rounds.
+
+`replay.json`, `case-progress.json`, and `review-metrics.json` match the
+bytes of their standalone `replay-chain` reports. Add `--metadata-app APP_ID`
+to include `metadata-history.json` for one exact app. The optional
+`--metadata-field FIELD` limits that history to a single field. Keep the
+whole directory private.
+
+The compact `manifest.json` records each report filename and SHA-256 plus
+the ordered source bundle pins and their catalog commits. It contains only
+these bindings and schema identifiers. The command prints a JSON summary
+with the manifest filename and SHA-256 after publishing the complete
+directory. The same chain and report options produce the same bytes after
+relocation. Verification or write failures leave the destination absent,
+and an existing destination is preserved.
+
 ### Exact verified app metadata history
 
 Add `--metadata-app APP_ID` to either replay-chain locator form. Use a

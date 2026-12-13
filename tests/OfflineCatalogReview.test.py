@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import runpy
 import subprocess
 import sys
@@ -226,9 +227,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                                    '--output', output, ok=ok)
         return output, summary
 
-    def replay_chain_cli(self, *arguments, status=0, error=b'', local_repo=True, env=None):
+    def replay_chain_cli(self, *arguments, status=0, error=b'', local_repo=True, env=None,
+                         command='replay-chain'):
         source = ('--catalog-repo', self.repo) if local_repo else ()
-        process = subprocess.run([sys.executable, '-B', SCRIPT, 'replay-chain', *source, *arguments],
+        process = subprocess.run([sys.executable, '-B', SCRIPT, command, *source, *arguments],
                                  cwd=self.repo, env=env, capture_output=True, timeout=25)
         self.assertEqual(process.returncode, status, process.stderr.decode())
         if status:
@@ -242,6 +244,105 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.write(path, {'format': 'TokenForgeCatalogReviewChainManifest', 'schemaVersion': 1,
                           'rounds': [{'path': locator, 'sha256': pin} for locator, pin in rounds]})
         return self.repo / path
+
+    def test_report_chain_matches_standalone_and_relocated_pack_bytes(self):
+        first = self.prepare('prepared', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),
+                                                  self.readback('2026-12-10', 'AzureADMultipleOrgs')))
+        reviewed = self.review(first, 'reviewed', self.decision(
+            first[1]['bundleSha256'], self.case(first[0], 'SignInAudience')))
+        rounds = [(root, receipt['bundleSha256']) for root, receipt in (first, reviewed)]
+        flags = [arg for root, pin in rounds for arg in ('--round', root, pin)]
+        selection = ('--metadata-app', APP, '--metadata-field', 'SignInAudience')
+        modes = {'replay.json': (), 'case-progress.json': ('--case-progress',),
+                 'review-metrics.json': ('--review-metrics',), 'metadata-history.json': selection}
+        expected = {name: self.replay_chain_cli(*flags, *mode) for name, mode in modes.items()}
+        metrics = json.loads(expected['review-metrics.json'])
+        self.assertEqual(metrics['rounds'][1]['reviewerActions'], 1)
+
+        handoff = self.repo / 'handoff'
+        archive = self.run_command('export-chain', '--include-catalog', '--output', handoff, *flags)
+        locator = ('--chain-manifest', handoff / archive['manifest'],
+                   '--chain-manifest-sha256', archive['manifestSha256'])
+        pack = ('--catalog-pack', handoff / archive['catalogPack'],
+                '--catalog-pack-sha256', archive['catalogPackSha256'])
+        output = self.repo / 'reports'
+        alternate = self.repo / 'archive-reports'
+        summary = self.replay_chain_cli('--output', output, *flags, *selection, command='report-chain')
+        scratch = self.repo / 'scratch'
+        scratch.mkdir()
+        env = dict(os.environ, TMPDIR=str(scratch), PYTHONHASHSEED='37')
+        self.assertEqual(summary, self.replay_chain_cli('--output', alternate, *locator, *pack, *selection,
+                                                        local_repo=False, env=env, command='report-chain'))
+        self.assertEqual(list(scratch.iterdir()), [])
+        receipt = json.loads(summary)
+        manifest = output / receipt['manifest']
+        self.assertEqual(receipt['manifestSha256'], digest(manifest))
+        self.assertEqual(manifest.read_bytes(), (alternate / manifest.name).read_bytes())
+        self.assertEqual(json.loads(manifest.read_bytes()), {
+            'format': 'TokenForgeCatalogReviewChainReportManifest', 'schemaVersion': 1,
+            'files': {name: hashlib.sha256(raw).hexdigest() for name, raw in expected.items()},
+            'rounds': [{'bundleSha256': pin, 'catalogCommit': self.pin} for _, pin in rounds],
+        })
+        for directory in (output, alternate):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            self.assertEqual({p.name for p in directory.iterdir()}, {*expected, manifest.name})
+            for path in directory.iterdir():
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                if path.name in expected:
+                    self.assertEqual(path.read_bytes(), expected[path.name])
+
+        standard = self.repo / 'standard-reports'
+        command = ('--output', standard, *flags)
+        self.replay_chain_cli(*command, command='report-chain')
+        self.assertEqual({p.name for p in standard.iterdir()},
+                         {*expected, manifest.name} - {'metadata-history.json'})
+        for name in ('replay.json', 'case-progress.json', 'review-metrics.json'):
+            self.assertEqual((standard / name).read_bytes(), expected[name])
+        self.replay_chain_cli(*command, command='report-chain', status=1, error=b'already exists')
+        self.assertEqual((standard / 'replay.json').read_bytes(), expected['replay.json'])
+
+        failed = self.repo / 'failed-reports'
+        self.replay_chain_cli('--output', failed, *flags[:-1], '0' * 64, *pack,
+                              command='report-chain', local_repo=False, env=env, status=1,
+                              error=b'Evidence digest does not match')
+        self.assertFalse(failed.exists())
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
+        alias = self.repo / 'source-alias'
+        alias.symlink_to(first[0], target_is_directory=True)
+        for parent in (first[0], alias):
+            self.replay_chain_cli('--output', parent / 'reports', *flags, command='report-chain',
+                                  status=1, error=b'inside a source round')
+        self.assertEqual(self.replay_chain_cli(*flags), expected['replay.json'])
+
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        report = module['report_chain']
+        args = SimpleNamespace(output=failed, catalog_repo=self.repo, catalog_pack=None,
+                               metadata_app=APP, metadata_field=None)
+
+        def fail_second_write(path, raw):
+            if path.name == 'case-progress.json':
+                self.assertEqual((path.parent / 'replay.json').read_bytes(), expected['replay.json'])
+                raise OSError('injected report write failure')
+            module['private_write'](path, raw)
+
+        with patch.dict(report.__globals__, private_write=fail_second_write):
+            with self.assertRaisesRegex(OSError, 'injected report write failure'):
+                report(args, rounds)
+        self.assertFalse(failed.exists())
+        self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
+
+        for extra, error in ((('--metadata-field', 'SignInAudience'), b'requires --metadata-app'),
+                             (('--metadata-app', 'not-an-app'), b'canonical nonzero AppId'),
+                             (('--case-progress',), b'unrecognized arguments'),
+                             (('--review-metrics',), b'unrecognized arguments'),
+                             (pack, b'not allowed with argument'),
+                             (locator, b'not allowed with argument')):
+            with self.subTest(extra=extra):
+                self.replay_chain_cli('--output', failed, *flags, *extra, command='report-chain',
+                                      status=2, error=error)
+                self.assertFalse(failed.exists())
 
     def test_export_chain_relocates_exact_private_files_and_replays_both_locators(self):
         first = self.prepare('z-first', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),

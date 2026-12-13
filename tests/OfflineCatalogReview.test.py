@@ -605,6 +605,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         env = dict(inherited_git, TMPDIR=str(scratch))
         for mode in ((), ('--case-progress',), ('--review-metrics',), ('--metadata-app', APP),
                      ('--case-history', f'{APP}/SignInAudience'),
+                     ('--case-history', f'{APP}/SignInAudience', '--case-history', f'{APP}/PublicClient'),
                      ('--metadata-app', APP, '--metadata-field', 'SignInAudience')):
             expected_receipt = self.replay_chain_cli(*mode, *flags)
             self.assertEqual(self.replay_chain_cli(*mode, *manifest_flags), expected_receipt)
@@ -1255,7 +1256,8 @@ class OfflineCatalogReviewTests(unittest.TestCase):
 
         other = next(row for row in json.loads((first[0] / 'cases.json').read_bytes())
                      if row['caseId'] != audience['caseId'])
-        other_rows = json.loads(self.replay_chain_cli('--case-history', other['caseId'], *flags))['rounds']
+        other_history = json.loads(self.replay_chain_cli('--case-history', other['caseId'], *flags))
+        other_rows = other_history['rounds']
         self.assertNotIn(other['caseId'].encode(), history_raw)
         self.assertEqual((other_rows[1]['state'], other_rows[1]['targeted'], other_rows[1]['reaffirmed']),
                          ('open', False, False))
@@ -1263,16 +1265,35 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(other_rows[4]['evidenceSha256'], other_rows[3]['evidenceSha256'])
 
         missing = ('--case-history', 'ffffffff-ffff-ffff-ffff-ffffffffffff/SignInAudience')
-        misses = json.loads(self.replay_chain_cli(*missing, *flags))['rounds']
+        missing_history = json.loads(self.replay_chain_cli(*missing, *flags))
+        misses = missing_history['rounds']
         self.assertEqual(len(misses), len(rounds))
         self.assertTrue(all(not row['present'] and row['state'] is None and row['evidenceSha256'] is None
                             for row in misses))
+        batch = (*mode, *missing, '--case-history', other['caseId'], *mode)
+        expected = [history, missing_history, other_history, history]
+        self.assertEqual(json.loads(self.replay_chain_cli(*batch, *flags)), expected)
+        self.assertEqual(json.loads(self.replay_chain_cli(*mode * 25, *flags)), [history] * 25)
+        self.replay_chain_cli(*mode * 26, *flags, status=2, error=b'1 to 25')
+        self.replay_chain_cli(*batch, *flags[:-1], '0' * 64, status=1)
+
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        replay = module['replay_chain']
+        runner = replay.__globals__
+        self.assertEqual(module['encoded'](replay(self.repo, rounds, case_history=mode[1])), history_raw)
+        verify = Mock(wraps=runner['_verify_bundle'])
+        with patch.dict(runner, _verify_bundle=verify):
+            self.assertEqual(replay(self.repo, rounds, case_history=batch[1::2]), expected)
+        self.assertEqual([call.args[:2] for call in verify.call_args_list], rounds)
+
         for invalid in ('', audience['caseId'].upper(), f'{APP}/Unknown', '0' * 36 + '/SignInAudience',
                         '00000000-0000-0000-0000-000000000000/SignInAudience'):
             self.replay_chain_cli('--case-history', invalid, *flags, status=2, error=b'canonical')
-        for combination in (mode, ('--case-progress',), ('--review-metrics',), ('--metadata-app', APP),
+            self.replay_chain_cli(*mode, '--case-history', invalid, *flags, status=2, error=b'canonical')
+        for combination in (('--case-progress',), ('--review-metrics',), ('--metadata-app', APP),
                             ('--metadata-field', 'SignInAudience')):
-            self.replay_chain_cli(*mode, *combination, *flags, status=2)
+            self.replay_chain_cli(*batch, *combination, *flags, status=2)
         self.replay_chain_cli(*mode, *flags, '--output', self.repo / 'report', command='report-chain', status=2)
         self.replay_chain_cli(*mode, *flags[:-1], '0' * 64, status=1)
         self.replay_chain_cli(*missing, *flags[:-1], '0' * 64, status=1)
@@ -1280,6 +1301,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         path = returned[0] / 'cases.json'
         path.write_bytes(path.read_bytes() + b'\n')
         self.replay_chain_cli('--case-progress', *flags, status=1, error=b'files differ')
+        self.replay_chain_cli(*batch, *flags, status=1, error=b'files differ')
 
     def test_review_metrics_over_verified_chain(self):
         scope = FIXTURE['FIXTURE']

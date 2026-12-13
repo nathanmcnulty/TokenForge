@@ -777,15 +777,13 @@ def replay_chain(catalog_repo, rounds, *, case_progress=False, case_history=None
                                 metadata_field=metadata_field, git_env=git_env)[name]
 
 
-def exact_case_round(case_id, cases, prior, decisions, pins):
-    case = next((row for row in cases if row['caseId'] == case_id), None)
+def exact_case_round(case, prior, decisions, targeted, pins):
     state = case['state'] if case is not None else None
     binding = case['evidenceSha256'] if case is not None else None
     prior_state = prior['state'] if prior is not None else None
     prior_binding = prior['evidenceSha256'] if prior is not None else None
     result = dict(pins, present=case is not None, state=state, evidenceSha256=binding)
     if decisions is not None:
-        targeted = any(row['caseId'] == case_id for row in decisions['decisions'])
         return dict(result, kind='decision', decidedOn=decisions['decidedOn'],
                     targeted=targeted, reaffirmed=targeted and state == prior_state)
     changed = prior_binding is not None and binding is not None and binding != prior_binding
@@ -816,7 +814,8 @@ def replay_chain_reports(catalog_repo, rounds, names, *, case_history=None, meta
     previous_pin, previous, previous_date, cases = None, None, None, []
     seed_audit_pin = None
     results = {name: [] for name in names}
-    case_rounds = []
+    selectors = (case_history,) if isinstance(case_history, str) else case_history
+    case_rounds = {case_id: [] for case_id in selectors or ()}
     for locator, pin in rounds:
         root = Path(locator)
         verified = _verify_bundle(root, pin, audit_verifier=verifier, plan_limit=MAX_RECEIPT)
@@ -853,10 +852,20 @@ def replay_chain_reports(catalog_repo, rounds, names, *, case_history=None, meta
         if 'replay.json' in results:
             results['replay.json'].append(base)
         dated = dict(base, asOf=as_of.isoformat(), planSha256=files['plan.json'])
-        if case_history is not None:
-            case_rounds.append(exact_case_round(case_history, cases, case_rounds[-1] if case_rounds else None,
-                                                decisions, dict(pins, asOf=as_of.isoformat(),
-                                                                planSha256=files['plan.json'])))
+        if case_rounds:
+            case_pins = dict(pins, asOf=as_of.isoformat(), planSha256=files['plan.json'])
+            decision_rows = decisions['decisions'] if decisions is not None else ()
+            if len(case_rounds) == 1:
+                case_id, rows = next(iter(case_rounds.items()))
+                case = next((row for row in cases if row['caseId'] == case_id), None)
+                targeted = any(row['caseId'] == case_id for row in decision_rows)
+                rows.append(exact_case_round(case, rows[-1] if rows else None, decisions, targeted, case_pins))
+            else:
+                selected = {row['caseId']: row for row in cases if row['caseId'] in case_rounds}
+                targeted_ids = {row['caseId'] for row in decision_rows if row['caseId'] in case_rounds}
+                for case_id, rows in case_rounds.items():
+                    rows.append(exact_case_round(selected.get(case_id), rows[-1] if rows else None,
+                                                 decisions, case_id in targeted_ids, case_pins))
         if progress is not None:
             transitions = progress.prepared(cases, as_of) if decision_pin is None else progress.reviewed(decisions)
             results['case-progress.json'].append(dated | transitions)
@@ -883,11 +892,12 @@ def replay_chain_reports(catalog_repo, rounds, names, *, case_history=None, meta
         reports['case-progress.json']['unresolved'] = progress.unresolved(previous_date)
     if history is not None:
         reports['metadata-history.json'].update(appId=metadata_app, field=metadata_field)
-    if case_history is not None:
-        reports['case-history'] = {
+    if selectors:
+        histories = [{
             'format': 'TokenForgeCatalogReviewChainCaseHistory', 'schemaVersion': 1,
-            'caseId': case_history, 'seedAuditSha256': seed_audit_pin, 'rounds': case_rounds,
-        }
+            'caseId': case_id, 'seedAuditSha256': seed_audit_pin, 'rounds': case_rounds[case_id],
+        } for case_id in selectors]
+        reports['case-history'] = histories[0] if len(histories) == 1 else histories
     return reports
 
 
@@ -1430,7 +1440,7 @@ def main():
     mode.add_argument('--case-progress', action='store_true',
                       help='Report case movement and ranked unresolved evidence after full replay')
     mode.add_argument('--case-history', action='append', metavar='CASE_ID',
-                      help='Report one exact private case history after full replay')
+                      help=f'Report exact private case histories after full replay (up to {MAX_CASE_LOOKUPS})')
     mode.add_argument('--metadata-app', metavar='APP_ID', help='Report the exact verified metadata history of an app')
     mode.add_argument('--review-metrics', action='store_true', help='Report aggregate metrics after full local replay')
     export = commands.add_parser('export-chain', help='Pack a fully replayed chain into a new private directory')
@@ -1472,9 +1482,12 @@ def main():
     chain_parser = {'replay-chain': chain, 'report-chain': report, 'export-chain': export}.get(args.command)
     if args.command in ('replay-chain', 'report-chain'):
         if args.command == 'replay-chain' and args.case_history is not None:
-            app, _, field = args.case_history[0].partition('/')
-            if len(args.case_history) != 1 or not app_id_is_canonical(app) or field not in audit_tool.FIELDS:
-                chain.error('--case-history requires one canonical AppId/Field case ID')
+            if len(args.case_history) > MAX_CASE_LOOKUPS:
+                chain.error(f'Supply 1 to {MAX_CASE_LOOKUPS} --case-history values')
+            for case_id in args.case_history:
+                app, _, field = case_id.partition('/')
+                if not app_id_is_canonical(app) or field not in audit_tool.FIELDS:
+                    chain.error('--case-history requires canonical AppId/Field case IDs')
         if args.command == 'replay-chain' and args.review_metrics and args.metadata_field is not None:
             chain.error('--review-metrics is incompatible with --metadata-field')
         if (args.catalog_pack is None) != (args.catalog_pack_sha256 is None):
@@ -1523,7 +1536,7 @@ def main():
             else:
                 with chain_catalog(args) as (repo, env):
                     summary = replay_chain(repo, rounds, case_progress=args.case_progress,
-                                           case_history=args.case_history[0] if args.case_history else None,
+                                           case_history=args.case_history,
                                            metadata_app=args.metadata_app, metadata_field=args.metadata_field,
                                            review_metrics=args.review_metrics, git_env=env)
         elif args.command == 'verify-chain-report':

@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import date
+import errno
 import hashlib
 from importlib import import_module
 import json
@@ -90,17 +91,14 @@ def file_bytes(path, limit, expected=None):
     return raw
 
 
-def file_digest(path, limit, expected=None, *, destination=None, dir_fd=None):
+def file_digest(path, limit, expected=None, *, destination=None):
     checksum = hashlib.sha256()
     size = 0
-    with open_evidence(path, limit, dir_fd=dir_fd) as stream:
-        read_size = HASH_CHUNK_BYTES if limit is None else min(HASH_CHUNK_BYTES, limit + 1)
-        while chunk := stream.read(read_size):
+    with open_evidence(path, limit) as stream:
+        while chunk := stream.read(min(HASH_CHUNK_BYTES, limit - size + 1)):
             size += len(chunk)
-            if limit is not None:
-                if size > limit:
-                    raise ReviewInputError('Evidence input exceeds its size limit')
-                read_size = min(HASH_CHUNK_BYTES, limit - size + 1)
+            if size > limit:
+                raise ReviewInputError('Evidence input exceeds its size limit')
             checksum.update(chunk)
             if destination is not None:
                 destination.write(chunk)
@@ -882,14 +880,53 @@ def open_report_directory(path):
         os.close(directory)
 
 
+def reject_sparse_report(stream, info):
+    # Block counts can also reflect compression. Require a confirmed hole.
+    if info.st_blocks * 512 >= info.st_size or not hasattr(os, 'SEEK_HOLE'):
+        return
+    try:
+        hole = os.lseek(stream.fileno(), 0, os.SEEK_HOLE)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+            raise
+    else:
+        if hole < info.st_size:
+            raise ReviewInputError('Report bundle files must not contain sparse holes')
+    finally:
+        stream.seek(0)
+
+
+def verify_report_file(directory, name, pin, *, read_manifest=False):
+    with open_evidence(name, None, dir_fd=directory) as stream:
+        info = os.fstat(stream.fileno())
+        reject_sparse_report(stream, info)
+        remaining = info.st_size
+        checksum = hashlib.sha256()
+        while remaining:
+            chunk = stream.read(min(HASH_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            checksum.update(chunk)
+            remaining -= len(chunk)
+        if remaining or stream.read(1):
+            raise ReviewInputError('Report bundle file changed size during verification')
+        require_digest(checksum.hexdigest(), pin)
+        if read_manifest:
+            # Allocate only after verifying the pin, and authenticate the bytes
+            # that will actually be parsed in case the descriptor was modified.
+            stream.seek(0)
+            raw = stream.read(info.st_size)
+            if len(raw) != info.st_size or stream.read(1):
+                raise ReviewInputError('Report bundle file changed size during verification')
+            require_digest(digest(raw), pin)
+            return raw
+
+
 def verify_chain_report(path, pin):
     if not SHA256.fullmatch(pin):
         raise ReviewInputError('Expected an exact manifest SHA-256 pin')
     with open_report_directory(path) as directory:
-        # Report-chain imposes no output size limit. Only the manifest needs parsing.
-        with open_evidence('manifest.json', None, dir_fd=directory) as stream:
-            raw = stream.read()
-        require_digest(digest(raw), pin)
+        raw = verify_report_file(directory, 'manifest.json', pin, read_manifest=True)
         try:
             manifest = decode(raw.decode('utf-8'))
         except (ValueError, RecursionError) as exc:
@@ -921,7 +958,7 @@ def verify_chain_report(path, pin):
         if missing:
             raise ReviewInputError('Report directory is missing manifest-listed files')
         for name, expected in files.items():
-            file_digest(name, None, expected, dir_fd=directory)
+            verify_report_file(directory, name, expected)
 
     return {'manifest': 'manifest.json', 'manifestSha256': pin, 'files': files,
             'roundCount': len(rounds), 'rounds': rounds}

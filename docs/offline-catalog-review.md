@@ -915,9 +915,12 @@ python3 -B scripts/Run-TokenForgeCatalogReview.py verify-chain-report \
 
 This read-only command requires no Git, catalog, source rounds, or
 authentication. It checks the exact manifest bytes and its v1 structure,
-requires exactly the manifest-listed regular files, and streams each report
-through SHA-256. Use a stable directory with no symlinks in its path or
-entries. On success, stdout contains only the manifest filename and pin,
+requires exactly the manifest-listed regular files, and hashes each file in
+chunks bounded by its size at open. It verifies the manifest pin before
+loading the bytes for parsing, then checks the pin again against those
+bytes. It rejects sparse holes when the filesystem can report them.
+Use a stable directory with no symlinks in its path or entries.
+On success, stdout contains only the manifest filename and pin,
 the report filenames and pins, and the ordered round pins and count.
 Verification failures leave stdout empty.
 

@@ -5,6 +5,7 @@ set TOKENFORGE_REVIEW_TEST_BINARY and TOKENFORGE_REVIEW_TEST_MODULE to the
 native executable and installed PowerShell module manifest.
 """
 
+import errno
 import hashlib
 import io
 import json
@@ -388,6 +389,20 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 self.assertNotEqual(malformed, raw)
                 manifest.write_bytes(malformed)
                 reject(digest(manifest))
+        # Exercise an actual hole beyond the first allocated extent.
+        for path in (manifest, output / 'review-metrics.json'):
+            original_bytes = path.read_bytes() if path != manifest else raw
+            path.write_bytes(original_bytes)
+            with path.open('r+b') as stream:
+                stream.truncate(64 * 1024 * 1024)
+                try:
+                    hole = os.lseek(stream.fileno(), 0, os.SEEK_HOLE)
+                except OSError:
+                    hole = stream.seek(0, os.SEEK_END)
+                info = os.fstat(stream.fileno())
+                sparse = info.st_blocks * 512 < info.st_size and hole < info.st_size
+            reject(error=b'sparse holes' if sparse else b'independent pin')
+            path.write_bytes(original_bytes)
         manifest.write_bytes(raw)
 
         report = output / 'review-metrics.json'
@@ -420,6 +435,56 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         target.write_bytes(raw)
         manifest.symlink_to(target)
         reject()
+
+    def test_report_file_bounds_reads_and_reauthenticates_manifest_bytes(self):
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        verify = module['verify_report_file']
+        error = module['ReviewInputError']
+        raw = b'original'
+        pin = hashlib.sha256(raw).hexdigest()
+
+        class TrackedStream(io.BytesIO):
+            def __init__(self, contents, replacement=None):
+                super().__init__(contents)
+                self.replacement = replacement
+                self.requests = []
+
+            def fileno(self):
+                return 42
+
+            def read(self, size=-1):
+                self.requests.append(size)
+                return super().read(size)
+
+            def seek(self, offset, whence=0):
+                if self.replacement is not None:
+                    super().seek(0)
+                    self.write(self.replacement)
+                return super().seek(offset, whence)
+
+        for stream, expected_pin, read_manifest, failure in (
+            (TrackedStream(raw), '0' * 64, True, 'independent pin'),
+            (TrackedStream(raw, b'replaced'), pin, True, 'independent pin'),
+            (TrackedStream(raw + b'growth'), pin, False, 'changed size'),
+            (TrackedStream(raw[:-1]), pin, False, 'changed size'),
+        ):
+            info = SimpleNamespace(st_blocks=1, st_size=len(raw))
+            with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: stream, HASH_CHUNK_BYTES=3),
+                  patch.object(os, 'fstat', return_value=info)):
+                with self.assertRaisesRegex(error, failure):
+                    verify(0, 'report', expected_pin, read_manifest=read_manifest)
+            self.assertTrue(all(0 < size <= 3 for size in stream.requests[:4]))
+            self.assertEqual(stream.requests[4:], [len(raw), 1] if stream.replacement else [])
+
+        for seek_error in (None, OSError(errno.ENOTSUP, 'unsupported')):
+            stream = TrackedStream(raw)
+            info = SimpleNamespace(st_blocks=0, st_size=len(raw))
+            with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: stream),
+                  patch.object(os, 'fstat', return_value=info),
+                  patch.object(os, 'lseek', return_value=len(raw), side_effect=seek_error) as seek):
+                self.assertEqual(verify(0, 'manifest.json', pin, read_manifest=True), raw)
+                seek.assert_called_once_with(42, 0, os.SEEK_HOLE)
 
     def test_export_chain_relocates_exact_private_files_and_replays_both_locators(self):
         first = self.prepare('z-first', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),

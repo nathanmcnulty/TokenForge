@@ -27,12 +27,14 @@ DETAIL_LIMIT = 25
 
 def read_capture(stamps, path):
     roadtools = [row for row in stamps if row['source'] == 'roadtools']
-    if (len(roadtools) != 1 or roadtools[0]['url'] != SOURCE_URL
-            or not re.fullmatch(r'[0-9a-f]{40}', roadtools[0]['revision'])
-            or not review.SHA256.fullmatch(roadtools[0]['sha256'])):
+    stamp = roadtools[0] if len(roadtools) == 1 else {}
+    revision, sha256 = stamp.get('revision'), stamp.get('sha256')
+    if (stamp.get('url') != SOURCE_URL
+            or not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}', revision)
+            or not isinstance(sha256, str) or not review.SHA256.fullmatch(sha256)):
         raise ValueError('Expected one pinned ROADtools upstream designation')
-    pin = {key: roadtools[0][key] for key in ('url', 'revision', 'sha256')}
-    return pin, decode(review.file_bytes(path, MAX_CAPTURE, pin['sha256']))
+    pin = {'url': SOURCE_URL, 'revision': revision, 'sha256': sha256}
+    return pin, decode(review.file_bytes(path, MAX_CAPTURE, sha256))
 
 
 def guid(value, *, allow_zero=False):
@@ -59,6 +61,13 @@ def strings(values):
     return sorted(set(values))
 
 
+def scope_list(values):
+    scopes = strings(values)
+    if any(not scope.strip() for scope in scopes):
+        raise ValueError('Named scopes must not be empty or whitespace-only')
+    return tuple(scopes)
+
+
 def add_metadata(fields, app, record, mapping):
     for field, key in mapping.items():
         if key in record:
@@ -72,7 +81,7 @@ def raw_projection(data):
     for app, record in guid_rows(data['apps'], allow_zero=True):
         add_metadata(fields, app, record, METADATA)
         for resource, scopes in guid_rows(record['scopes']):
-            pairs[app, resource] = {tuple(strings(scopes))}
+            pairs[app, resource] = {scope_list(scopes)}
     identifiers = {(guid(resource), uri) for uri, resource in data['resourceidentifiers'].items()}
     return pairs, fields, identifiers
 
@@ -89,7 +98,7 @@ def retained_projection(ledger):
                 add_metadata(fields, app, claim, RETAINED_METADATA)
                 for grant in claim.get('Grants', []):
                     pair = app, guid(grant['ResourceId'])
-                    pairs[pair].add(tuple(strings(grant['Scopes'])) if 'Scopes' in grant else None)
+                    pairs[pair].add(scope_list(grant['Scopes']) if 'Scopes' in grant else None)
             elif claim['Evidence'] == 'PublishedResource' and claim['SourceName'] == SOURCE_URL:
                 identifiers.update((app, uri) for uri in strings(claim.get('IdentifierUris', [])))
     return pairs, fields, identifiers
@@ -110,6 +119,13 @@ def tuples(pairs):
 
 def sample(values):
     return {'total': len(values), 'values': sorted(values)[:DETAIL_LIMIT]}
+
+
+def metadata_sample(field, variants):
+    values = [decode(value) for value in sorted(variants)[:DETAIL_LIMIT]]
+    if field == 'RedirectUris':
+        values = [sample(uris) | {'truncated': len(uris) > DETAIL_LIMIT} for uris in values]
+    return {'total': len(variants), 'truncated': len(variants) > DETAIL_LIMIT, 'values': values}
 
 
 def pair_detail(pair, raw, retained, observed, eligible):
@@ -164,7 +180,7 @@ def build_report(catalog, capture, app_id=None, resource_id=None):
                            'retainedOnlyApps': len(right.keys() - left.keys())}
         if app_id and left.get(app_id) != right.get(app_id):
             field_detail[field] = {
-                label: {'total': len(values), 'values': [decode(value) for value in sorted(values)[:DETAIL_LIMIT]]}
+                label: metadata_sample(field, values)
                 for label, values in [('raw', left.get(app_id, set())), ('retained', right.get(app_id, set()))]
             }
 
@@ -200,8 +216,12 @@ def build_report(catalog, capture, app_id=None, resource_id=None):
         if resource_id:
             candidates &= {(app_id, resource_id)}
         else:
-            candidates = {pair for pair in candidates if raw.get(pair) != retained.get(pair)
-                          or (both_verified(pair) and named(raw.get(pair, ())) != observed.get(pair, set()))}
+            candidates = {
+                pair for pair in candidates
+                if raw.get(pair) != retained.get(pair)
+                or (both_verified(pair) and ((pair in raw) != (pair in observed)
+                                             or named(raw.get(pair, ())) != observed.get(pair, set())))
+            }
         details = []
         for pair in sorted(candidates)[:DETAIL_LIMIT]:
             detail = pair_detail(pair, raw, retained, observed, both_verified(pair))

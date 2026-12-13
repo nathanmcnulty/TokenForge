@@ -484,6 +484,32 @@ class ArchiveVerificationTest(unittest.TestCase):
                 final.unlink()
         self.assertCountEqual(self.root.parent.iterdir(), [self.root, alias, unused])
 
+    def test_restore_rejects_bind_mount_alias_before_any_mkdir(self):
+        child = self.root / "child"
+        child.mkdir()
+        self.manifest.write_bytes(b"")
+        pin = hashlib.sha256(b"").hexdigest()
+        child_identity = child.stat()
+        open_entry = os.open
+        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(RESTORE_SCRIPT))
+
+        def open_with_mount_boundary(path, flags, mode=0o777, *, dir_fd=None):
+            # A bind mount opens the same directory inode, but ".." from
+            # its root reaches the mount point's parent outside the source.
+            if path == ".." and dir_fd is not None and os.path.samestat(
+                os.fstat(dir_fd), child_identity
+            ):
+                return open_entry(self.root.parent, flags, mode)
+            return open_entry(path, flags, mode, dir_fd=dir_fd)
+
+        with patch.object(os, "open", side_effect=open_with_mount_boundary), \
+                patch.object(os, "mkdir") as mkdir:
+            with self.assertRaisesRegex(module["archive"].VerificationError, "outside the source"):
+                module["restore"](str(self.root), pin, str(child / "restored"))
+            mkdir.assert_not_called()
+        self.assertEqual(list(child.iterdir()), [])
+
     def test_restore_destination_race_cleans_populated_stage(self):
         directory = self.root / "nested"
         directory.mkdir()

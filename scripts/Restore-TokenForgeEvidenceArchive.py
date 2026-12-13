@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Copy a local evidence archive verified against an independently pinned manifest."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import partial
 from importlib import import_module
 import json
@@ -109,6 +109,13 @@ def restore(source_path, pin, output_path):
         else:
             raise FileExistsError
 
+        # A bind-mounted alias can hide its source ancestry from the ".." walk.
+        # Check directory identities throughout the source before writing anything.
+        parent_identity = os.fstat(parent)
+        with closing(archive.payload_files(source, excluded_directory=parent_identity)) as files:
+            for _ in files:
+                pass
+
         scratch = ".tokenforge-restore-" + uuid.uuid4().hex
         # It must remain a distinct name even when the caller chooses a stage-like basename.
         while scratch == name:
@@ -121,7 +128,7 @@ def restore(source_path, pin, output_path):
                 os.fchmod(stage, 0o700)
                 result = archive.verify_open_directory(
                     source, pin, open_copy=partial(open_copy, stage),
-                    excluded_directory=os.fstat(parent),
+                    excluded_directory=parent_identity,
                 )
                 current = os.stat(scratch, dir_fd=parent, follow_symlinks=False)
                 if not os.path.samestat(os.fstat(stage), current):

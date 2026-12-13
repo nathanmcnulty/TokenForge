@@ -10,15 +10,20 @@ import json
 import os
 from pathlib import Path
 import re
+from selectors import DefaultSelector, EVENT_READ
 import stat
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
+from time import monotonic
 
-from tokenforge_offline_catalog import CATALOG_PATHS, OfflineCatalog, canonical, decode, read_blob
+from tokenforge_offline_catalog import (
+    CATALOG_PATHS, SUPPLEMENTAL_SCOPE_PATH, WEEKLY_SCOPE_PATH, OfflineCatalog, canonical, decode, read_blob,
+)
 
 audit_tool = import_module('Measure-TokenForgeObservedClientAudit')
 compare_tool = import_module('Compare-TokenForgeObservedClientAudits')
 promote_output = import_module('New-TokenForgeRuntimePackages').promote_output
+COVERAGE_RECEIPTS = import_module('Measure-TokenForgeVerifiedCoverage').RECEIPT_PATHS
 SHA256 = re.compile(r'[a-f0-9]{64}')
 FILENAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}')
 INPUTS = {'microsoftTable', 'reviewedConfiguration', 'approvedConfigurationReadback', 'approvedGrantAudit',
@@ -28,6 +33,10 @@ MAX_FILE = 128 * 1024 * 1024
 MAX_BUNDLE = 512 * 1024 * 1024
 MAX_INTAKE = 64 * 1024 * 1024
 HASH_CHUNK_BYTES = 1024 * 1024
+MAX_PACK_BYTES = 512 * 1024 * 1024
+MAX_PACK_OBJECTS = 25_000
+MAX_TREE_LIST_BYTES = 16 * 1024 * 1024
+PACK_GIT_TIMEOUT = 120
 CASE_STATES = {'open', 'acknowledged', 'needsFollowup', 'cleared', 'outsideCurrentCohort'}
 CASE_REASONS = ('conflict', 'staleObservation', 'unknown', 'observationDateUnknown')
 MAX_CASE_LOOKUPS = 25
@@ -594,7 +603,94 @@ def export_directory(path):
     return absolute.resolve(strict=True)
 
 
-def export_chain(catalog_repo, rounds, output):
+def stream_catalog_git(git, env, command, limit, consume, *, stdin=subprocess.DEVNULL):
+    deadline = monotonic() + PACK_GIT_TIMEOUT
+    with subprocess.Popen([*git, *command], env=env, stdin=stdin,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        try:
+            size = 0
+            with DefaultSelector() as selector:
+                selector.register(process.stdout, EVENT_READ)
+                while True:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise ReviewInputError('Catalog pack Git operation timed out')
+                    chunk = process.stdout.read1(min(HASH_CHUNK_BYTES, limit - size + 1))
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > limit:
+                        raise ReviewInputError('Catalog pack Git output exceeds its size limit')
+                    consume(chunk)
+            if process.wait(timeout=max(0, deadline - monotonic())):
+                raise ReviewInputError('Catalog pack requires readable local Git objects')
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def write_catalog_pack(repo, commits, target):
+    git = ['git', '--no-replace-objects', '-c', 'protocol.allow=never', '-C', str(repo)]
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_LAZY_FETCH='1',
+               GIT_ALLOW_PROTOCOL='', GIT_TERMINAL_PROMPT='0')
+
+    def read(*command, data=None):
+        result = subprocess.run([*git, *command], env=env, input=data, capture_output=True, timeout=30)
+        if result.returncode:
+            raise ReviewInputError('Catalog pack requires readable local Git objects')
+        return result.stdout
+
+    if read('rev-parse', '--show-object-format').strip() != b'sha1':
+        raise ReviewInputError('Catalog pack requires a SHA-1 Git repository')
+    objects = set()
+    fixed_paths = set(CATALOG_PATHS) | COVERAGE_RECEIPTS.keys()
+    for commit in commits:
+        objects.update((commit.encode('ascii'), read('rev-parse', f'{commit}^{{tree}}').strip()))
+        listing = bytearray()
+        stream_catalog_git(git, env, ('ls-tree', '-r', '-t', '-z', '--full-tree', commit),
+                           MAX_TREE_LIST_BYTES, listing.extend)
+        for entry in listing.split(b'\0')[:-1]:
+            metadata, raw_path = entry.split(b'\t', 1)
+            mode, kind, oid = metadata.split()
+            path = raw_path.decode('utf-8', errors='surrogateescape')
+            if kind == b'tree' or (kind == b'blob' and mode in (b'100644', b'100755') and (
+                    path in fixed_paths or WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path))):
+                objects.add(bytes(oid))
+                if len(objects) > MAX_PACK_OBJECTS:
+                    raise ReviewInputError('Catalog pack exceeds its object count limit')
+        if len(objects) > MAX_PACK_OBJECTS:
+            raise ReviewInputError('Catalog pack exceeds its object count limit')
+
+    ordered = sorted(objects)
+    object_list = b'\n'.join(ordered) + b'\n'
+    info = read('cat-file', '--batch-check=%(objectname) %(objectsize)', data=object_list).splitlines()
+    size = 0
+    for oid, row in zip(ordered, info, strict=True):
+        actual, length = row.split()
+        if actual != oid or not length.isdigit():
+            raise ReviewInputError('Catalog pack requires readable local Git objects')
+        size += int(length)
+        if size > MAX_PACK_BYTES:
+            raise ReviewInputError('Catalog pack exceeds its uncompressed size limit')
+
+    checksum = hashlib.sha256()
+    with TemporaryFile(dir=target.parent) as source, open_private_output(target) as output:
+        source.write(object_list)
+        source.seek(0)
+
+        def write(chunk):
+            output.write(chunk)
+            checksum.update(chunk)
+
+        # An explicit object list avoids traversing commit parents or tree entries.
+        stream_catalog_git(git, env, ('pack-objects', '--stdout', '--window=0', '--threads=1',
+                                     '--compression=6', '--no-reuse-object', '--no-reuse-delta'),
+                           MAX_PACK_BYTES, write, stdin=source)
+    return checksum.hexdigest()
+
+
+def export_chain(catalog_repo, rounds, output, *, include_catalog=False):
     rounds = [(export_directory(Path(root)), pin) for root, pin in rounds]
     output = export_directory(output.parent) / output.name
     if any(output.is_relative_to(root) for root, _ in rounds):
@@ -623,9 +719,14 @@ def export_chain(catalog_repo, rounds, output):
                     destination.parent.mkdir(mode=0o700, exist_ok=True)
                 remaining -= copy_evidence(source, destination, min(MAX_FILE, remaining), expected)
         private_write(stage / 'chain.json', manifest)
-        return {'format': 'TokenForgeCatalogReviewChainExport', 'schemaVersion': 1,
-                'manifest': 'chain.json', 'manifestSha256': digest(manifest), 'rounds': entries,
-                'catalogCommits': sorted({row['catalogCommit'] for row in replay['rounds']})}
+        commits = sorted({row['catalogCommit'] for row in replay['rounds']})
+        summary = {'format': 'TokenForgeCatalogReviewChainExport', 'schemaVersion': 1,
+                   'manifest': 'chain.json', 'manifestSha256': digest(manifest), 'rounds': entries,
+                   'catalogCommits': commits}
+        if include_catalog:
+            summary['catalogPack'] = 'catalog.pack'
+            summary['catalogPackSha256'] = write_catalog_pack(catalog_repo, commits, stage / 'catalog.pack')
+        return summary
 
     return output_transaction(output, pack)
 
@@ -828,6 +929,7 @@ def main():
     export = commands.add_parser('export-chain', help='Pack a fully replayed chain into a new private directory')
     add_chain_inputs(export)
     export.add_argument('--output', type=Path, required=True)
+    export.add_argument('--include-catalog', action='store_true', help='Include a pinned offline catalog object pack')
     for command, help_text in (('verify', 'Verify a private bundle from an independent manifest pin'),
                                ('replay', 'Reproduce the audit from a pinned bundle and local catalog'),
                                ('cases', 'Browse paged cases or read exact cases with their evidence'),
@@ -895,7 +997,7 @@ def main():
                 export_directory(args.chain_manifest.parent)
             rounds = args.round if args.round else read_chain_manifest(args.chain_manifest, args.chain_manifest_sha256)
             if args.command == 'export-chain':
-                summary = export_chain(args.catalog_repo, rounds, args.output)
+                summary = export_chain(args.catalog_repo, rounds, args.output, include_catalog=args.include_catalog)
             else:
                 summary = replay_chain(args.catalog_repo, rounds, case_progress=args.case_progress)
         elif args.command == 'replay':

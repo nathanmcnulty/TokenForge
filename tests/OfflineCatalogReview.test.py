@@ -180,6 +180,80 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             self.assertEqual(self.replay_chain_cli(*locator), original)
             self.assertEqual(self.replay_chain_cli('--case-progress', *locator), progress)
 
+    def test_export_chain_with_catalog_replays_from_verified_pack_alone(self):
+        parent = self.pin
+        unrelated = 'unrelated/nested/private.txt'
+        supplemental = 'observations/scopes-012345abcdef.json'
+        self.write(unrelated, {'unrelated': 'first version'})
+        chunk = json.loads((self.repo / 'scopes/chunk-0000.json').read_bytes())
+        self.write(supplemental, {**chunk, 'Observations': []})
+        (self.repo / supplemental).chmod(0o755)
+        symlink = 'scopes/chunk-9999.json'
+        (self.repo / symlink).symlink_to('ignored-target')
+        self.commit()
+        first_commit = self.pin
+        first = self.prepare('first', self.plan())
+        self.write(unrelated, {'unrelated': 'second version'})
+        self.git('add', '--', unrelated)
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'Second catalog revision')
+        self.pin = self.git('rev-parse', 'HEAD')
+        second = self.prepare('second', self.plan(), first)
+        flags = [arg for path, summary in (first, second)
+                 for arg in ('--round', path, summary['bundleSha256'])]
+        original = self.replay_chain_cli(*flags)
+        self.write(supplemental, {'uncommitted': True})
+        output = self.repo / 'handoff'
+        export = ('export-chain', '--catalog-repo', self.repo, '--include-catalog', *flags, '--output')
+        summary = self.run_command(*export, output)
+        self.assertEqual(summary['catalogCommits'], sorted((first_commit, self.pin)))
+        pack = output / 'catalog.pack'
+        self.assertEqual(summary['catalogPack'], pack.name)
+        self.assertEqual(summary['catalogPackSha256'], digest(pack))
+        self.assertEqual(pack.stat().st_mode & 0o777, 0o600)
+        self.git('config', 'pack.compression', '0')
+        duplicate = self.repo / 'duplicate'
+        self.assertEqual(self.run_command(*export, duplicate), summary)
+        self.assertEqual((duplicate / pack.name).read_bytes(), pack.read_bytes())
+        self.run_command(*export, output, ok=False)
+        self.assertEqual(digest(pack), summary['catalogPackSha256'])
+        self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
+
+        docs = (FILES / 'docs/offline-catalog-review.md').read_text()
+        recipe = docs.split('### Include the catalog for offline replay', 1)[1].split('```bash\n', 1)[1]
+        recipe = recipe.split('```', 1)[0]
+        imports = self.repo / 'imports'
+        imports.mkdir()
+        env = dict(os.environ, bundle_tree=str(output), chain_sha256=summary['manifestSha256'],
+                   TMPDIR=str(imports), catalog_pack_sha256='0' * 64)
+        wrong = subprocess.run(['bash', '-c', recipe], cwd=FILES, env=env, capture_output=True, timeout=25)
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn(b'Catalog pack SHA-256 does not match', wrong.stderr)
+        self.assertEqual(list(imports.iterdir()), [])
+        env['catalog_pack_sha256'] = summary['catalogPackSha256']
+        replay = subprocess.run(['bash', '-c', recipe], cwd=FILES, env=env, capture_output=True, timeout=25)
+        self.assertEqual(replay.returncode, 0, replay.stderr.decode())
+        self.assertEqual(replay.stdout, original)
+        imported, = imports.iterdir()
+
+        def imported_git(*args):
+            return subprocess.check_output(['git', '-C', imported, *args], timeout=10).decode().splitlines()
+
+        self.assertEqual(imported_git('for-each-ref'), [])
+        selected = {'applications.json', 'applications.non-verified.json', 'applications.verified-evidence.json',
+                    'coverage-deep.json', 'coverage-shallow.json', 'scopes/chunk-0000.json',
+                    'scopes/chunk-0001.json', supplemental}
+        expected = {first_commit, self.pin}
+        for commit in (first_commit, self.pin):
+            expected.add(self.git('rev-parse', f'{commit}^{{tree}}'))
+            expected.update(self.git('rev-parse', f'{commit}:{path}') for path in selected)
+            expected.update(self.git('ls-tree', '-r', '-d', '--object-only', commit).splitlines())
+        actual = set(imported_git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)'))
+        self.assertEqual(actual, expected)
+        self.assertNotIn(parent, actual)
+        self.assertNotIn(self.git('rev-parse', f'{self.pin}:{unrelated}'), actual)
+        self.assertNotIn(self.git('rev-parse', f'{self.pin}:{symlink}'), actual)
+
     def test_export_chain_refuses_invalid_inputs_and_preserves_existing_output(self):
         first, first_summary = self.prepare('first', self.plan())
         second, second_summary = self.prepare('second', self.plan(), (first, first_summary))
@@ -236,13 +310,19 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
 
+        with patch.dict(export_chain.__globals__, MAX_PACK_BYTES=1):
+            with self.assertRaisesRegex(module['ReviewInputError'], 'uncompressed size limit'):
+                export_chain(self.repo, rounds, output, include_catalog=True)
+        self.assertFalse(output.exists())
+        self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
+
         def competing_output(stage, destination):
             destination.mkdir()
             module['promote_output'](stage, destination)
 
         with patch.dict(export_chain.__globals__, promote_output=competing_output):
             with self.assertRaises(FileExistsError):
-                export_chain(self.repo, rounds, output)
+                export_chain(self.repo, rounds, output, include_catalog=True)
         self.assertEqual(list(output.iterdir()), [])
         self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
 

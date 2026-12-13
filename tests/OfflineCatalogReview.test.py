@@ -91,6 +91,112 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                                   '--plan-sha256', digest(plan), '--output', output, *baseline, ok=ok)
         return output, result
 
+    def test_draft_plan_prepares_identically_to_a_manual_plan(self):
+        directory = self.repo / 'inputs'
+        directory.mkdir()
+
+        def evidence(name, raw):
+            path = directory / name
+            path.write_bytes(raw)
+            return {'file': name, 'sha256': digest(path)}
+
+        table = evidence('microsoft.html', (
+            '<table><tr><th>Application ID</th><th>Application name</th></tr>'
+            f'<tr><td>{APP}</td><td>Fictional App</td></tr></table>').encode())
+        capture = evidence('publication.txt', APP.encode())
+        manifest = evidence('reviewed.json', json.dumps({
+            'format': 'TokenForgeReviewedConfigurationEvidence', 'schemaVersion': 1,
+            'catalogCommit': self.pin,
+            'sources': [capture | {'kind': 'publicDocumentation', 'url': 'https://example.invalid/config'}],
+            'claims': [{'appId': APP, 'field': 'SignInAudience', 'value': 'AzureADMyOrg',
+                        'sourceSha256': capture['sha256'], 'locator': 'fixture'}],
+        }).encode())
+        readback = evidence('readback.json', json.dumps({
+            'format': 'TokenForgeApprovedConfigurationReadback', 'schemaVersion': 1,
+            'catalogCommit': self.pin, 'records': [self.readback('2026-12-12', 'AzureADMyOrg')],
+        }).encode())
+        grants = sorted([evidence(f'grant-{day}.json', json.dumps({
+            'Format': 'TokenForgeGrantConsentAuditInput', 'SchemaVersion': 2,
+            'Events': [{'Activity': 'Add delegated permission grant', 'ObservedAt': f'2026-12-{day}T03:00:00Z',
+                        'Result': 'success', 'ClientAppId': APP, 'ResourceAppId': RESOURCE,
+                        'GrantId': 'fixture', 'ScopesBefore': [], 'ScopesAfter': ['Example.Read']}],
+        }).encode()) for day in (10, 11)], key=lambda item: item['sha256'])
+        base = ['draft-plan', '--catalog-repo', self.repo, '--input-dir', directory,
+                '--catalog-commit', self.pin, '--as-of', '2026-12-12', '--stale-after-days', '90']
+        flags = []
+        for flag, item in (('--microsoft-table', table), ('--reviewed-configuration', manifest),
+                           ('--approved-configuration-readback', readback)):
+            flags.extend((flag, item['file'], item['sha256']))
+        grant_flags = [('--approved-grant-audit', item['file'], item['sha256']) for item in grants]
+        before = {path.name: digest(path) for path in directory.iterdir()}
+        command = [sys.executable, '-B', SCRIPT, *base, *flags, '--same-tenant', '--include-grant-only-pairs']
+        raw = subprocess.check_output([*command, *grant_flags[1], *grant_flags[0]], timeout=25)
+        self.assertEqual(raw, subprocess.check_output([*command, *grant_flags[0], *grant_flags[1]], timeout=25))
+        manual = {
+            'format': 'TokenForgeCatalogReviewPlan', 'schemaVersion': 1, 'catalogCommit': self.pin,
+            'asOf': '2026-12-12', 'staleAfterDays': 90, 'includeGrantOnlyPairs': True,
+            'inputs': {'microsoftTable': table, 'reviewedConfiguration': manifest,
+                       'approvedConfigurationReadback': readback,
+                       'approvedGrantAudits': {'sameTenant': True, 'captures': grants}},
+        }
+        manual_raw = (json.dumps(manual, sort_keys=True, indent=2) + '\n').encode()
+        self.assertEqual(json.loads(raw), manual)
+        self.assertEqual(raw, manual_raw)
+        self.assertEqual({path.name: digest(path) for path in directory.iterdir()}, before)
+        draft_path, manual_path = directory / 'draft.json', directory / 'manual.json'
+        draft_path.write_bytes(raw)
+        manual_path.write_bytes(manual_raw)
+        bundle, receipt = self.prepare('draft-round', draft_path)
+        _, manual_receipt = self.prepare('manual-round', manual_path)
+        self.assertEqual(receipt, manual_receipt)
+        self.assertEqual(digest(bundle / 'inputs' / capture['file']), capture['sha256'])
+
+        single = self.run_command(*base, *grant_flags[0])
+        self.assertEqual(single['inputs'], {'approvedGrantAudit': grants[0]})
+        self.assertNotIn('includeGrantOnlyPairs', single)
+        self.run_command(*base, *grant_flags[0], *grant_flags[1], ok=False)
+        self.run_command(*base, '--same-tenant', *grant_flags[0], *grant_flags[0], ok=False)
+        self.run_command(*base, '--same-tenant', *grant_flags[0], ok=False)
+
+    def test_draft_plan_rejects_invalid_pins_and_arguments_without_stdout(self):
+        base = ('draft-plan', '--catalog-commit', self.pin, '--as-of', '2026-12-12')
+        empty = self.run_command(*base)
+        self.assertEqual(empty['staleAfterDays'], 365)
+        self.assertEqual(empty['inputs'], {})
+        path = self.repo / 'source.json'
+        path.write_bytes(b'fictional')
+        pin = digest(path)
+        (self.repo / 'alias.json').symlink_to(path)
+        os.mkfifo(self.repo / 'fifo.json')
+        for filename, checksum in ((path.name, '0' * 64), (path.name, pin.upper()), ('missing.json', pin),
+                                   ('../source.json', pin), (str(path), pin), ('alias.json', pin),
+                                   ('fifo.json', pin), ('.git', pin)):
+            with self.subTest(filename=filename, checksum=checksum):
+                self.run_command(*base, '--microsoft-table', filename, checksum, ok=False)
+        for source in ({'file': path.name}, {'file': 'alias.json', 'sha256': pin},
+                       {'file': 'missing.json', 'sha256': pin}, {'file': '../source.json', 'sha256': pin},
+                       {'file': path.name, 'sha256': '0' * 64}):
+            with self.subTest(source=source):
+                self.write('manifest.json', {'sources': [source]})
+                self.run_command(*base, '--reviewed-configuration', 'manifest.json',
+                                 digest(self.repo / 'manifest.json'), ok=False)
+        for arguments, status in (
+                (('--catalog-commit', 'HEAD', '--as-of', '2026-12-12'), 1),
+                (('--catalog-commit', '0' * 40, '--as-of', '2026-12-12'), 1),
+                (('--catalog-commit', self.pin, '--as-of', '2026-02-30'), 1),
+                ((*base[1:], '--stale-after-days', '0'), 1),
+                ((*base[1:], '--stale-after-days', '3651'), 1),
+                ((*base[1:], '--input-dir', path), 1),
+                ((*base[1:], '--approved-configuration-readback', path.name, pin,
+                  '--approved-configuration-readback', path.name, pin), 1),
+                ((*base[1:], '--approved-grant-audit', path.name), 2),
+                (('--catalog-commit', self.pin), 2)):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([sys.executable, '-B', SCRIPT, 'draft-plan', *arguments],
+                                        cwd=self.repo, capture_output=True, timeout=25)
+                self.assertEqual(result.returncode, status, result.stderr.decode())
+                self.assertEqual(result.stdout, b'')
+
     def readback(self, day, audience=None, identifier_uris=None):
         record = {'appId': APP, 'observedOn': day, 'recordKind': 'applicationRegistration'}
         if audience is not None:

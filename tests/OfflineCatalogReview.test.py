@@ -462,6 +462,45 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                     path.write_bytes(raw)
                     receipt_path.write_bytes(original)
 
+    def test_chain_reuses_catalog_inventory_only_until_commit_changes(self):
+        initial_commit = self.pin
+        first = self.prepare('first-inventory', self.plan(self.readback('2026-12-10', 'AzureADMyOrg')))
+        reviewed = self.review(first, 'reviewed-inventory', self.decision(
+            first[1]['bundleSha256'], self.case(first[0], 'PublicClient')))
+        second = self.prepare('second-inventory', self.plan(
+            self.readback('2026-12-11', 'AzureADMultipleOrgs')), reviewed)
+
+        catalog = json.loads((self.repo / 'applications.json').read_bytes())
+        claim, = catalog['Applications'][APP]['Records']['Discovery///']['Attributes']['SourceClaims']
+        claim['Name'] = 'A new catalog name'
+        self.write('applications.json', catalog)
+        self.commit()
+        advanced_commit = self.pin
+        advanced = self.prepare('advanced-inventory', self.plan(), second)
+        self.pin = initial_commit
+        reentered = self.prepare('reentered-inventory', self.plan(), advanced)
+        rounds = [(root, receipt['bundleSha256']) for root, receipt in
+                  (first, reviewed, second, advanced, reentered)]
+
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        audit = module['audit_tool']
+        with patch.object(audit, '_build_token_inventory_with_catalog',
+                          wraps=audit._build_token_inventory_with_catalog) as build:
+            same_commit = module['replay_chain'](self.repo, rounds[:3])
+            self.assertEqual(build.call_count, 1)
+            self.assertNotEqual(same_commit['rounds'][0]['auditSha256'],
+                                same_commit['rounds'][2]['auditSha256'])
+            build.reset_mock()
+            result = module['replay_chain'](self.repo, rounds)
+            self.assertEqual([call.args[0].commit for call in build.call_args_list],
+                             [initial_commit, advanced_commit, initial_commit])
+            self.assertEqual([row['auditSha256'] for row in result['rounds']],
+                             [digest(root / 'audit.json') for root, _ in rounds])
+            build.reset_mock()
+            module['export_chain'](self.repo, rounds[:3], self.repo / 'inventory-export')
+            self.assertEqual(build.call_count, 1)
+
     def test_chain_manifest_rejects_absolute_parent_and_symlink_paths(self):
         bundle, summary = self.prepare('outside', self.plan())
         pin = summary['bundleSha256']
@@ -868,12 +907,13 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 self.replay_chain_cli(*bad, *flags, status=2)
 
     def test_replay_rebuilds_from_configuration_inputs_and_checks_the_plan(self):
+        first, first_receipt = self.prepare('initial-configuration', self.plan())
         plan_path = self.plan(self.readback('2026-12-10', 'AzureADMyOrg'))
         plan = json.loads(plan_path.read_bytes())
         _, config_path, _, config_pin = FIXTURE['ObservedClientAuditTests'].configuration(self)
         plan['inputs']['reviewedConfiguration'] = {'file': config_path.name, 'sha256': config_pin}
         self.write(plan_path.name, plan)
-        bundle, receipt = self.prepare('with-retained-configuration', plan_path)
+        bundle, receipt = self.prepare('with-retained-configuration', plan_path, (first, first_receipt))
         args = ('--bundle', bundle)
         replay_args = ('replay', '--catalog-repo', self.repo, *args, '--bundle-sha256')
         initial = self.run_command(*replay_args, receipt['bundleSha256'])
@@ -901,6 +941,8 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(rejected.returncode, 1)
         self.assertIn(b'audit does not reproduce', rejected.stderr)
         self.assertFalse(rejected.stdout)
+        self.replay_chain_cli('--round', first, first_receipt['bundleSha256'], '--round', bundle, edited_pin,
+                              status=1, error=b'audit does not reproduce')
 
     def test_stage_private_audience_and_verify_exact_parent(self):
         old = self.readback('2025-12-01', 'AzureADMyOrg')

@@ -230,7 +230,7 @@ def copy_inputs(stage, plan_path, plan_sha):
     return plan, resolve_plan_inputs(plan, copy)
 
 
-def build_current(catalog, paths, baseline, baseline_pin, *, include_grant_only_pairs=False):
+def build_current(catalog, paths, baseline, baseline_pin, *, include_grant_only_pairs=False, load_inventory=None):
     apps, table_source = {}, None
     config, config_sources = {}, []
     consent, consent_source = (), None
@@ -260,8 +260,12 @@ def build_current(catalog, paths, baseline, baseline_pin, *, include_grant_only_
                 for app, fields in clients.items()}
     if any(retained.values()):
         config_sources.append({'kind': 'retainedConfigurationBaseline', 'sha256': baseline_pin})
-    return audit_tool.build_audit(catalog, apps, table_source, consent, consent_source, config, config_sources, retained,
-                                  consent_captures=consent_captures, include_grant_only_pairs=include_grant_only_pairs)
+    if load_inventory is None:
+        build_audit, source = audit_tool.build_audit, catalog
+    else:
+        build_audit, source = audit_tool._build_audit_from_inventory, load_inventory(catalog)
+    return build_audit(source, apps, table_source, consent, consent_source, config, config_sources, retained,
+                       consent_captures=consent_captures, include_grant_only_pairs=include_grant_only_pairs)
 
 
 def case_manifest(comparison, current, historical):
@@ -408,6 +412,10 @@ def replay_bundle(args):
 
 
 def replay_audit(repo, root, pin, receipt, *, git_env=None):
+    return _replay_audit(repo, root, pin, receipt, git_env=git_env)
+
+
+def _replay_audit(repo, root, pin, receipt, *, git_env=None, load_inventory=None):
     files = receipt['files']
     plan = decode(file_bytes(root / 'plan.json', MAX_RECEIPT, files['plan.json']))
     validate_plan(plan)
@@ -427,7 +435,9 @@ def replay_audit(repo, root, pin, receipt, *, git_env=None):
     baseline = decode(file_bytes(root / 'baseline.json', MAX_FILE, baseline_pin))
     catalog = OfflineCatalog(repo, receipt['catalogCommit'], git_env=git_env)
     current = build_current(catalog, paths, baseline, baseline_pin,
-                            include_grant_only_pairs=plan.get('includeGrantOnlyPairs', False))
+                            include_grant_only_pairs=plan.get('includeGrantOnlyPairs', False),
+                            load_inventory=load_inventory)
+    # The rebuilt audit can reference cached catalog rows. Keep it within this call.
     audit_pin = digest(encoded(current))
     if audit_pin != files['audit.json']:
         raise ReviewInputError('The audit does not reproduce from the pinned catalog and retained inputs')
@@ -606,6 +616,18 @@ class MetadataHistory:
 
 
 def replay_chain(catalog_repo, rounds, *, case_progress=False, metadata_app=None, metadata_field=None, git_env=None):
+    catalog_repo = Path(catalog_repo).absolute()
+    git_env = dict(os.environ if git_env is None else git_env)
+    inventory_commit, catalog_inventory = None, None
+
+    def load_inventory(catalog):
+        nonlocal inventory_commit, catalog_inventory
+        if catalog.commit != inventory_commit:
+            catalog_inventory = None
+            catalog_inventory = audit_tool._build_token_inventory_with_catalog(catalog)
+            inventory_commit = catalog.commit
+        return catalog_inventory
+
     verifier = AuditVerifier(reuse_evidence=True)
     progress = CaseProgress() if case_progress else None
     history = MetadataHistory(metadata_app, metadata_field) if metadata_app is not None else None
@@ -633,7 +655,7 @@ def replay_chain(catalog_repo, rounds, *, case_progress=False, metadata_app=None
         else:
             if previous is not None and files['baseline.json'] != previous['files']['audit.json']:
                 raise ReviewInputError('A prepared round must use the preceding audit as its baseline')
-            replay_audit(catalog_repo, root, pin, receipt, git_env=git_env)
+            _replay_audit(catalog_repo, root, pin, receipt, git_env=git_env, load_inventory=load_inventory)
             comparison = decode(file_bytes(root / 'comparison.json', MAX_FILE, files['comparison.json']))
             cases = case_manifest(comparison, audit, cases)
         case_pin = digest(encoded(cases))

@@ -1,5 +1,6 @@
 """CLI coverage against isolated, committed public catalog fixtures."""
 
+from concurrent.futures import TimeoutError as FutureTimeoutError
 import hashlib
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/Measure-TokenForgeVerifiedCoverage.py'
@@ -240,6 +242,89 @@ class VerifiedCoverageTests(unittest.TestCase):
         self.write(SECOND, chunk(duplicate))
         self.commit()
         self.assertIn('Duplicate public observation', self.run_cli(FIRST, SECOND, ok=False).stderr)
+
+    def test_sorted_scope_errors_precede_later_missing_blob_and_receipt_errors(self):
+        self.write(FIRST, {'Invalid': True})
+        self.write(DEEP, {'Invalid': True})
+        self.commit()
+        oid = self.git('rev-parse', f'{self.pin}:{SECOND}')
+        (self.repo / '.git/objects' / oid[:2] / oid[2:]).unlink()
+        args = (SECOND, FIRST)
+        self.assertEqual(self.run_cli(*args, receipts=(DEEP,), ok=False).stderr,
+                         f'error: Invalid public export: {FIRST}\n')
+        self.assertEqual(self.run_cli(SECOND, receipts=(DEEP,), ok=False).stderr,
+                         'error: Pinned catalog objects must be available locally\n')
+
+    def test_batch_rejects_bad_frames_and_reaps_child(self):
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            import tokenforge_offline_catalog as offline
+
+        catalog = offline.OfflineCatalog(self.repo, self.pin)
+        oid = b'a' * 40
+        for frame, error in (
+            (oid + b' tree 0\n\n', 'batch response'),
+            (oid + b' blob -1\n', 'batch response'),
+            (oid + b' blob 3\n{}', 'Truncated'),
+            (oid + b' blob 2\n{}x', 'terminator'),
+            (oid + b' blob 2\n{}\nextra', 'batch exit'),
+        ):
+            with self.subTest(frame=frame):
+                catalog.git = [sys.executable, '-c',
+                               f'import sys; sys.stdin.buffer.readline(); sys.stdout.buffer.write({frame!r})']
+                with self.assertRaisesRegex(ValueError, error), catalog.export_reader(batch=True) as read:
+                    read(FIRST)
+
+        # Keep the child waiting so timeout and consumer failure must stop it.
+        for abort in (False, True):
+            code = 'import sys; sys.stdin.buffer.readline(); '
+            if abort:
+                frame = oid + b' blob 2\n{}\n'
+                code += f'sys.stdout.buffer.write({frame!r}); sys.stdout.buffer.flush(); '
+            catalog.git = [sys.executable, '-c', code + 'sys.stdin.buffer.read()']
+            children = []
+            popen = subprocess.Popen
+
+            def track(*args, **kwargs):
+                child = popen(*args, **kwargs)
+                children.append(child)
+                return child
+
+            expected = RuntimeError if abort else subprocess.TimeoutExpired
+            with patch.object(offline, 'GIT_TIMEOUT_SECONDS', 1), patch.object(subprocess, 'Popen', track):
+                with self.assertRaises(expected) as caught, catalog.export_reader(batch=True) as read:
+                    self.assertEqual(read(FIRST), b'{}')
+                    raise RuntimeError('Parser failed')
+            if not abort:
+                self.assertIs(type(caught.exception), subprocess.TimeoutExpired)
+                self.assertEqual(caught.exception.cmd, [*catalog.git, 'cat-file', '--batch'])
+                self.assertEqual(caught.exception.timeout, 1)
+                self.assertIsInstance(caught.exception.__cause__, FutureTimeoutError)
+            child, = children
+            self.assertIsNotNone(child.returncode)
+            self.assertTrue(child.stdin.closed and child.stdout.closed)
+
+    def test_batch_early_closed_input_preserves_mapped_error(self):
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            import tokenforge_offline_catalog as offline
+
+        catalog = offline.OfflineCatalog(self.repo, self.pin)
+        catalog.git = [sys.executable, '-c', 'pass']
+        children = []
+        popen = subprocess.Popen
+
+        def exit_before_request(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            children.append(child)
+            child.wait(timeout=5)
+            return child
+
+        with patch.object(subprocess, 'Popen', exit_before_request):
+            with self.assertRaisesRegex(ValueError, '^Pinned catalog objects must be available locally$'):
+                with catalog.export_reader(batch=True) as read:
+                    read(FIRST)
+        child, = children
+        self.assertEqual(child.returncode, 0)
+        self.assertTrue(child.stdin.closed and child.stdout.closed)
 
     def test_revision_summary_uses_published_evidence(self):
         new_verified = '55555555-5555-5555-5555-555555555555'

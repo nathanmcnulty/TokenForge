@@ -5,6 +5,7 @@ set TOKENFORGE_REVIEW_TEST_BINARY and TOKENFORGE_REVIEW_TEST_MODULE to the
 native executable and installed PowerShell module manifest.
 """
 
+import errno
 import hashlib
 import io
 import json
@@ -245,6 +246,11 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                           'rounds': [{'path': locator, 'sha256': pin} for locator, pin in rounds]})
         return self.repo / path
 
+    def verify_chain_report_cli(self, directory, pin, **kwargs):
+        return self.replay_chain_cli('--report-directory', directory, '--manifest-sha256', pin,
+                                     command='verify-chain-report', local_repo=False,
+                                     env=dict(os.environ, PATH=''), **kwargs)
+
     def test_report_chain_matches_standalone_and_relocated_pack_bytes(self):
         first = self.prepare('prepared', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),
                                                   self.readback('2026-12-10', 'AzureADMultipleOrgs')))
@@ -298,6 +304,18 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                          {*expected, manifest.name} - {'metadata-history.json'})
         for name in ('replay.json', 'case-progress.json', 'review-metrics.json'):
             self.assertEqual((standard / name).read_bytes(), expected[name])
+        for directory in (alternate, standard):
+            relocated = directory.rename(scratch / directory.name)
+            pin = digest(relocated / 'manifest.json')
+            report_manifest = json.loads((relocated / 'manifest.json').read_bytes())
+            self.assertEqual(json.loads(self.verify_chain_report_cli(relocated, pin)), {
+                'manifest': 'manifest.json', 'manifestSha256': pin,
+                'files': report_manifest['files'], 'roundCount': 2, 'rounds': report_manifest['rounds'],
+            })
+            self.assertEqual(digest(relocated / 'manifest.json'), pin)
+            self.assertEqual({p.name: digest(p) for p in relocated.iterdir() if p.name != 'manifest.json'},
+                             report_manifest['files'])
+            relocated.rename(directory)
         self.replay_chain_cli(*command, command='report-chain', status=1, error=b'already exists')
         self.assertEqual((standard / 'replay.json').read_bytes(), expected['replay.json'])
 
@@ -343,6 +361,148 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 self.replay_chain_cli('--output', failed, *flags, *extra, command='report-chain',
                                       status=2, error=error)
                 self.assertFalse(failed.exists())
+
+    def test_verify_chain_report_rejects_invalid_pins_manifests_and_entries(self):
+        first, receipt = self.prepare('prepared', self.plan())
+        output = self.repo / 'reports'
+        self.replay_chain_cli('--output', output, '--round', first, receipt['bundleSha256'],
+                              command='report-chain')
+        manifest = output / 'manifest.json'
+        raw = manifest.read_bytes()
+        pin = digest(manifest)
+
+        def reject(expected_pin=pin, error=b'', directory=output):
+            self.verify_chain_report_cli(directory, expected_pin, status=1, error=error)
+
+        reject('0' * 64, b'independent pin')
+        reject('invalid', b'exact manifest SHA-256')
+        manifest.write_bytes(raw + b'\n')
+        reject(error=b'independent pin')
+        self.verify_chain_report_cli(output, digest(manifest))
+        for malformed in (b'\xff', raw.replace(b'"schemaVersion":1', b'"schemaVersion":1,"schemaVersion":1'),
+                          raw.replace(b'"schemaVersion":1', b'"schemaVersion":true'),
+                          raw.replace(b'"replay.json"', b'"../replay.json"'),
+                          raw.replace(b'"replay.json"', b'"other.json"'),
+                          raw.replace(b'"bundleSha256"', b'"wrongKey"'),
+                          raw.replace(self.pin.encode(), b'BAD')):
+            with self.subTest(malformed=malformed):
+                self.assertNotEqual(malformed, raw)
+                manifest.write_bytes(malformed)
+                reject(digest(manifest))
+        # Exercise an actual hole beyond the first allocated extent.
+        for path in (manifest, output / 'review-metrics.json'):
+            original_bytes = path.read_bytes() if path != manifest else raw
+            path.write_bytes(original_bytes)
+            with path.open('r+b') as stream:
+                stream.truncate(64 * 1024 * 1024)
+                try:
+                    hole = os.lseek(stream.fileno(), 0, os.SEEK_HOLE)
+                except OSError:
+                    hole = stream.seek(0, os.SEEK_END)
+                info = os.fstat(stream.fileno())
+                sparse = hole < info.st_size
+            reject(error=b'sparse holes' if sparse else b'independent pin')
+            path.write_bytes(original_bytes)
+        manifest.write_bytes(raw)
+
+        report = output / 'review-metrics.json'
+        original = report.read_bytes()
+        report.write_bytes(original + b' ')
+        reject(error=b'independent pin')
+        report.unlink()
+        reject(error=b'missing')
+        target = self.repo / 'metrics-copy'
+        target.write_bytes(original)
+        report.symlink_to(target)
+        reject(error=b'non-regular')
+        report.unlink()
+        os.mkfifo(report)
+        reject(error=b'non-regular')
+        report.unlink()
+        report.write_bytes(original)
+        extra = output / 'metadata-history.json'
+        extra.write_text('{}')
+        reject(error=b'unexpected')
+        extra.unlink()
+        alias = self.repo / 'alias'
+        alias.symlink_to(output, target_is_directory=True)
+        reject(directory=alias)
+        parent_alias = self.repo / 'parent-alias'
+        parent_alias.symlink_to(self.repo, target_is_directory=True)
+        reject(directory=parent_alias / output.name)
+        manifest.unlink()
+        target = self.repo / 'manifest-copy'
+        target.write_bytes(raw)
+        manifest.symlink_to(target)
+        reject()
+
+    def test_report_file_bounds_reads_and_reauthenticates_manifest_bytes(self):
+        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(SCRIPT))
+        verify = module['verify_report_file']
+        error = module['ReviewInputError']
+        raw = b'original'
+        pin = hashlib.sha256(raw).hexdigest()
+
+        class TrackedStream(io.BytesIO):
+            def __init__(self, contents, replacement=None):
+                super().__init__(contents)
+                self.replacement = replacement
+                self.requests = []
+
+            def fileno(self):
+                return 42
+
+            def read(self, size=-1):
+                self.requests.append(size)
+                return super().read(size)
+
+            def seek(self, offset, whence=0):
+                if self.replacement is not None and self.requests:
+                    super().seek(0)
+                    self.write(self.replacement)
+                return super().seek(offset, whence)
+
+        for stream, expected_pin, read_manifest, failure in (
+            (TrackedStream(raw), '0' * 64, True, 'independent pin'),
+            (TrackedStream(raw, b'replaced'), pin, True, 'independent pin'),
+            (TrackedStream(raw + b'growth'), pin, False, 'changed size'),
+            (TrackedStream(raw[:-1]), pin, False, 'changed size'),
+        ):
+            info = SimpleNamespace(st_blocks=1, st_size=len(raw))
+            with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: stream, HASH_CHUNK_BYTES=3),
+                  patch.object(os, 'fstat', return_value=info),
+                  patch.object(os, 'lseek', return_value=len(raw))):
+                with self.assertRaisesRegex(error, failure):
+                    verify(0, 'report', expected_pin, read_manifest=read_manifest)
+            self.assertTrue(all(0 < size <= 3 for size in stream.requests[:4]))
+            self.assertEqual(stream.requests[4:], [len(raw), 1] if stream.replacement else [])
+
+        for seek_error in (None, OSError(errno.ENOTSUP, 'unsupported')):
+            stream = TrackedStream(raw)
+            info = SimpleNamespace(st_blocks=0, st_size=len(raw))
+            with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: stream),
+                  patch.object(os, 'fstat', return_value=info),
+                  patch.object(os, 'lseek', return_value=len(raw), side_effect=seek_error) as seek):
+                self.assertEqual(verify(0, 'manifest.json', pin, read_manifest=True), raw)
+                seek.assert_called_once_with(42, 0, os.SEEK_HOLE)
+
+        stream = TrackedStream(b'')
+        allocated = SimpleNamespace(st_blocks=128, st_size=64 * 1024)
+        with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: stream),
+              patch.object(os, 'fstat', return_value=allocated),
+              patch.object(os, 'lseek', return_value=4096) as seek):
+            with self.assertRaisesRegex(error, 'sparse holes'):
+                verify(0, 'report', pin)
+            seek.assert_called_once_with(42, 0, os.SEEK_HOLE)
+            self.assertEqual(stream.requests, [])
+
+        empty = SimpleNamespace(st_blocks=0, st_size=0)
+        with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: TrackedStream(b'')),
+              patch.object(os, 'fstat', return_value=empty),
+              patch.object(os, 'lseek') as seek):
+            verify(0, 'report', hashlib.sha256(b'').hexdigest())
+            seek.assert_not_called()
 
     def test_export_chain_relocates_exact_private_files_and_replays_both_locators(self):
         first = self.prepare('z-first', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),
@@ -577,10 +737,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         open_evidence = module['open_evidence']
         output = self.repo / 'blocked'
 
-        def unreadable_during_copy(path, limit):
+        def unreadable_during_copy(path, limit, **kwargs):
             if path == second / 'cases.json' and list(self.repo.glob('.tokenforge-review-*/round/round-0001')):
                 raise OSError('injected copy read failure')
-            return open_evidence(path, limit)
+            return open_evidence(path, limit, **kwargs)
 
         with patch.dict(export_chain.__globals__, open_evidence=unreadable_during_copy):
             with self.assertRaisesRegex(OSError, 'injected copy read failure'):
@@ -2406,7 +2566,7 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
             with self.assertRaisesRegex(error, 'bounded regular file'):
                 file_digest(second, 10)
         # The reader also enforces its limit after opening the file.
-        with patch.dict(file_digest.__globals__, open_evidence=lambda *_: io.BytesIO(b'0123456789')):
+        with patch.dict(file_digest.__globals__, open_evidence=lambda *_, **__: io.BytesIO(b'0123456789')):
             with self.assertRaisesRegex(error, 'exceeds its size limit'):
                 file_digest(first, 9)
         second.unlink()
@@ -2453,8 +2613,8 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
             for contents, message in ((b'abcdefghijk', 'exceeds its size limit'),
                                       (b'abcdefghi', 'independent pin'),
                                       (b'abcdefghix', 'independent pin')):
-                def open_changed(path, limit):
-                    return io.BytesIO(contents) if path == second else open_evidence(path, limit)
+                def open_changed(path, limit, **kwargs):
+                    return io.BytesIO(contents) if path == second else open_evidence(path, limit, **kwargs)
 
                 with patch.dict(copy_inputs.__globals__, open_evidence=open_changed):
                     with self.assertRaisesRegex(error, message):

@@ -753,7 +753,7 @@ python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
 ```
 
 You can also supply ordered `--round PATH SHA256` pairs in place of the
-manifest flags. Both locator forms support `--case-progress`,
+manifest flags. Both locator forms support `--case-progress`, `--case-history`,
 `--metadata-app` (with optional `--metadata-field`), and `--review-metrics`.
 Supply either the two
 pack flags or `--catalog-repo`. With neither, replay uses the current
@@ -821,6 +821,42 @@ intact. `observedDays` is the calendar difference between `observedSince`
 and the latest prepared plan date. These dates and counts describe retained
 chain observations and leave gaps between prepared rounds unobserved.
 Keep the ranked case IDs and evidence hashes in the private evidence archive.
+
+### Exact case history
+
+Use one `--case-history CASE_ID` with `replay-chain`. The ID uses the same
+`AppId/Field` spelling as `cases --case-id`, with a lowercase, nonzero AppId
+and an exact metadata field name. Supply ordered `--round PATH SHA256` pairs
+or a pinned chain manifest, with a local catalog repository or pinned catalog
+pack. All four combinations produce identical bytes.
+
+```bash
+python3 -B scripts/Run-TokenForgeCatalogReview.py replay-chain \
+  --catalog-repo "$catalog_repo" \
+  --chain-manifest "$manifest" --chain-manifest-sha256 "$manifest_sha256" \
+  --case-history "$case_id"
+```
+
+The private `TokenForgeCatalogReviewChainCaseHistory` v1 JSON contains the
+requested ID, the seed audit pin, and one entry per verified round in replay
+order. Each entry gives the catalog commit, bundle, audit, cases, plan and
+decision pins, the plan's `asOf`, and the round kind. `present` indicates a
+reproduced case record. On a miss, `state` and `evidenceSha256` are null. A
+well-formed unknown ID succeeds with a miss in every round. Verification
+still covers the full chain, and any failure leaves stdout empty.
+
+Prepared entries show evidence binding changes relative to the preceding
+round when both bindings exist. `reopened` marks an active case returning
+from `cleared` or `outsideCurrentCohort`, or changed evidence resetting a
+reviewed state to `open`. Cleared and outside-cohort records retain their
+last binding. Decision entries show the round's `decidedOn` separately from
+`asOf`. `targeted` marks a decision for the requested case, and
+`reaffirmed` marks a targeted decision that kept its previous state.
+A present case with `targeted: false` was carried through that decision round.
+
+Keep the case ID and its evidence bindings private. This standalone mode
+is mutually exclusive with the other replay report modes and accepts no
+metadata field filter.
 
 ### Aggregate review metrics
 

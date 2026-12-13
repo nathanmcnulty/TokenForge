@@ -604,8 +604,10 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.assertEqual(self.replay_chain_cli(*manifest_flags, local_repo=False), original)
         env = dict(inherited_git, TMPDIR=str(scratch))
         for mode in ((), ('--case-progress',), ('--review-metrics',), ('--metadata-app', APP),
+                     ('--case-history', f'{APP}/SignInAudience'),
                      ('--metadata-app', APP, '--metadata-field', 'SignInAudience')):
             expected_receipt = self.replay_chain_cli(*mode, *flags)
+            self.assertEqual(self.replay_chain_cli(*mode, *manifest_flags), expected_receipt)
             for locator in (flags, manifest_flags):
                 self.assertEqual(self.replay_chain_cli(*mode, *locator, *pack_flags, local_repo=False, env=env),
                                  expected_receipt)
@@ -1207,6 +1209,60 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         reopened = next(row for row in through_refresh if row['caseId'] == audience['caseId'])
         self.assertEqual((reopened['observedDays'], reopened['preparedRounds'], reopened['state']), (0, 1, 'open'))
         self.assertEqual((through_refresh[0]['observedDays'], through_refresh[0]['preparedRounds']), (3, 3))
+
+        mode = ('--case-history', audience['caseId'])
+        history_raw = self.replay_chain_cli(*mode, *flags)
+        self.assertEqual(history_raw, self.replay_chain_cli(*mode, *manifest_flags))
+        history = json.loads(history_raw)
+        self.assertEqual(set(history), {'format', 'schemaVersion', 'caseId', 'seedAuditSha256', 'rounds'})
+        self.assertEqual(history['format'], 'TokenForgeCatalogReviewChainCaseHistory')
+        self.assertEqual(history['schemaVersion'], 1)
+        self.assertEqual(history['caseId'], audience['caseId'])
+        self.assertEqual(history['seedAuditSha256'], digest(self.baseline))
+        rows = history['rounds']
+        self.assertEqual([row['state'] for row in rows],
+                         ['open', 'acknowledged', 'acknowledged', 'acknowledged', 'open',
+                          'open', 'outsideCurrentCohort', 'open'])
+        self.assertEqual([row['evidenceChanged'] for row in rows if row['kind'] == 'prepared'],
+                         [False, False, True, False, False, True])
+        self.assertEqual([row['reopened'] for row in rows if row['kind'] == 'prepared'],
+                         [False, False, True, False, False, True])
+        self.assertEqual([(row['asOf'], row['decidedOn'], row['targeted'], row['reaffirmed'])
+                          for row in rows if row['kind'] == 'decision'],
+                         [('2026-12-12', '2026-12-12', True, False), ('2026-12-12', '2026-12-13', True, True)])
+        for row, summary in zip(rows, progress['rounds'], strict=True):
+            keys = {'bundleSha256', 'catalogCommit', 'auditSha256', 'casesSha256', 'decisionSha256',
+                    'planSha256', 'asOf', 'kind'}
+            self.assertEqual({key: row[key] for key in keys}, {key: summary[key] for key in keys})
+            self.assertEqual(set(row), keys | {'present', 'state', 'evidenceSha256'} |
+                             ({'decidedOn', 'targeted', 'reaffirmed'} if row['kind'] == 'decision'
+                              else {'evidenceChanged', 'reopened'}))
+            self.assertTrue(row['present'])
+        self.assertEqual(rows[0]['evidenceSha256'], audience['evidenceSha256'])
+
+        other = next(row for row in json.loads((first[0] / 'cases.json').read_bytes())
+                     if row['caseId'] != audience['caseId'])
+        other_rows = json.loads(self.replay_chain_cli('--case-history', other['caseId'], *flags))['rounds']
+        self.assertNotIn(other['caseId'].encode(), history_raw)
+        self.assertEqual((other_rows[1]['state'], other_rows[1]['targeted'], other_rows[1]['reaffirmed']),
+                         ('open', False, False))
+        self.assertEqual(other_rows[4]['state'], 'cleared')
+        self.assertEqual(other_rows[4]['evidenceSha256'], other_rows[3]['evidenceSha256'])
+
+        missing = ('--case-history', 'ffffffff-ffff-ffff-ffff-ffffffffffff/SignInAudience')
+        misses = json.loads(self.replay_chain_cli(*missing, *flags))['rounds']
+        self.assertEqual(len(misses), len(rounds))
+        self.assertTrue(all(not row['present'] and row['state'] is None and row['evidenceSha256'] is None
+                            for row in misses))
+        for invalid in ('', audience['caseId'].upper(), f'{APP}/Unknown', '0' * 36 + '/SignInAudience',
+                        '00000000-0000-0000-0000-000000000000/SignInAudience'):
+            self.replay_chain_cli('--case-history', invalid, *flags, status=2, error=b'canonical')
+        for combination in (mode, ('--case-progress',), ('--review-metrics',), ('--metadata-app', APP),
+                            ('--metadata-field', 'SignInAudience')):
+            self.replay_chain_cli(*mode, *combination, *flags, status=2)
+        self.replay_chain_cli(*mode, *flags, '--output', self.repo / 'report', command='report-chain', status=2)
+        self.replay_chain_cli(*mode, *flags[:-1], '0' * 64, status=1)
+        self.replay_chain_cli(*missing, *flags[:-1], '0' * 64, status=1)
 
         path = returned[0] / 'cases.json'
         path.write_bytes(path.read_bytes() + b'\n')

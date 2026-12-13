@@ -38,28 +38,40 @@ and fictional example data. Keep real evidence and catalog packs separate.
 
 ## Verify and extract a received archive
 
-Set `received_zip` to the received file, `kit_sha256` to the SHA-256 from
-the trusted channel, and `kit_dir` to a fresh directory name under a private
-local parent. Run the block in Bash. It verifies a private copy of the
-archive before extracting those same bytes. A hash mismatch stops before
-creating the kit directory.
+Obtain `scripts/Expand-TokenForgeOfflineReviewKit.py` separately from a
+trusted TokenForge checkout or another authenticated source for the receiver.
+Copy that single file to a trusted location before receiving the kit. Obtain
+the archive SHA-256 and full lowercase 40-character source commit through an
+authenticated channel independent of the ZIP. Use the source commit for the
+kit payload, which may be older than the receiver.
+
+On Linux with Python 3.10 or later, set `receiver` to the trusted script,
+`received_zip` to the archive, `kit_sha256` and `source_commit` to the two
+pins, and `kit_dir` to a fresh output name in an existing private local
+parent you control.
 
 ```bash
-(
-  set -euo pipefail
-  umask 077
-  [[ "$kit_sha256" =~ ^[0-9a-f]{64}$ ]]
-  scratch=$(mktemp -d)
-  trap 'rm -r -- "$scratch"' EXIT
-  cp -- "$received_zip" "$scratch/kit.zip"
-  printf '%s  %s\n' "$kit_sha256" "$scratch/kit.zip" | sha256sum --check
-  mkdir -- "$kit_dir"
-  python3 -I -B -m zipfile -e "$scratch/kit.zip" "$kit_dir"
-)
+python3 -I -B "$receiver" "$received_zip" \
+  --archive-sha256 "$kit_sha256" --source-commit "$source_commit" \
+  --output-directory "$kit_dir"
 ```
 
-Read `MANIFEST.json` and compare its `sourceCommit` with the separately
-received source commit. From the extracted root, open the exercise or the
-review guide and use the bundled scripts. For a received chain export,
-retain the separate chain manifest and catalog pack pins and pass them
-explicitly to `replay-chain`. The archive digest covers the toolkit itself.
+The receiver uses only the Python standard library and Linux atomic
+no-replace rename. It needs no Git checkout or network connection and
+treats the extracted files as data. It verifies the SHA-256 of the private
+staged archive before opening the ZIP, then checks the v1 manifest, source
+commit, complete member inventory, and each payload's size and SHA-256.
+The receiver accepts the producer's regular Unix files in stored ZIP
+entries. Member paths use ASCII letters, digits, periods, underscores,
+hyphens and slash separators. The limits are 64 MiB for the archive,
+32 MiB per payload, 1 MiB each for the manifest and ZIP directory,
+1,024 ZIP entries, and 32 path components.
+
+On success the receiver publishes the whole directory at once and prints
+one JSON receipt with `archiveSha256`, `sourceCommit`, `payloadFiles` and
+`payloadBytes`. The counters exclude `MANIFEST.json`. Verification errors
+exit nonzero with empty stdout, and an existing destination is preserved.
+
+From the extracted root, open the exercise or the review guide and use the
+bundled scripts. For a received chain export, retain the independent chain
+manifest and catalog pack pins and pass them explicitly to `replay-chain`.

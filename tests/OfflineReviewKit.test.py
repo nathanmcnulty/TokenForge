@@ -2,6 +2,7 @@
 
 import ast
 import hashlib
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -10,11 +11,14 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from zipfile import ZIP_STORED, ZipFile
+from unittest.mock import patch
+import warnings
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCER = ROOT / 'scripts/New-TokenForgeOfflineReviewKit.py'
+RECEIVER = ROOT / 'scripts/Expand-TokenForgeOfflineReviewKit.py'
 REVIEW = 'scripts/Run-TokenForgeCatalogReview.py'
 REPORT = 'scripts/Report-TokenForgeCatalogRefresh.py'
 AUDIENCE = 'scripts/Stage-TokenForgeCatalogAudienceReview.py'
@@ -265,15 +269,150 @@ class OfflineReviewKitTests(unittest.TestCase):
     def test_extracted_workflow_and_pack_replay(self):
         archive = self.build('delivery')
         kit = self.root / 'extracted'
-        kit.mkdir()
-        with ZipFile(archive) as zipfile:
-            zipfile.extractall(kit)
+        process = receive(RECEIVER, archive, self.commit, kit)
+        self.assertEqual(process.returncode, 0, process.stderr.decode())
         work = self.root / 'recipient'
         work.mkdir()
         local, receipt, report, _ = fictional_workflow(kit, work)
         self.assertEqual(local, receipt)
         self.assertEqual(len(json.loads(receipt)['rounds']), 3)
         self.assertTrue(json.loads(report))
+
+
+def receive(receiver, archive, commit, output, *, digest=None):
+    return subprocess.run(
+        [sys.executable, '-I', '-B', receiver, archive, '--archive-sha256', digest or pin(archive),
+         '--source-commit', commit, '--output-directory', output],
+        env={'PATH': ''}, cwd=output.parent, capture_output=True, timeout=30,
+    )
+
+
+class RecipientTests(unittest.TestCase):
+    COMMIT = '691f25b7baf61b1093a14eebeaf406ab80805f33'
+
+    def setUp(self):
+        scratch = TemporaryDirectory(prefix='tokenforge-recipient-test-')
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.receiver = self.root / RECEIVER.name
+        self.receiver.write_bytes(RECEIVER.read_bytes())
+        self.archive = self.root / 'received.zip'
+        self.output = self.root / 'result'
+        self.payload = {'source/one.py': b'raise SystemExit(91)\n', 'data/two.json': b'{}'}
+        self.manifest = {
+            'format': 'TokenForgeOfflineReviewKit', 'schemaVersion': 1, 'sourceCommit': self.COMMIT,
+            'files': {name: {'bytes': len(raw), 'sha256': sha(raw)} for name, raw in self.payload.items()},
+        }
+
+    def write_zip(self, *, payload=None, manifest=None, extra=()):
+        files = self.payload if payload is None else payload
+        if manifest is None:
+            manifest = json.dumps(self.manifest).encode()
+        with ZipFile(self.archive, 'w') as archive:
+            items = [('MANIFEST.json', manifest), *files.items()]
+            for name, raw, mode in [*((name, raw, stat.S_IFREG) for name, raw in items), *extra]:
+                entry = ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = (mode | 0o600) << 16
+                with warnings.catch_warnings():
+                    warnings.filterwarnings('ignore', message='Duplicate name:')
+                    archive.writestr(entry, raw)
+
+    def assert_rejected(self, reason, *, commit=COMMIT, digest=None):
+        result = receive(self.receiver, self.archive, commit, self.output, digest=digest)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b'')
+        self.assertIn(reason, result.stderr)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(list(self.root.glob('.tokenforge-*')))
+
+    def test_historical_v1_layout_with_standalone_receiver(self):
+        self.write_zip()
+        result = receive(self.receiver, self.archive, self.COMMIT, self.output)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(json.loads(result.stdout), {
+            'archiveSha256': pin(self.archive), 'sourceCommit': self.COMMIT,
+            'payloadFiles': 2, 'payloadBytes': sum(map(len, self.payload.values())),
+        })
+        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o700)
+        for name, raw in self.payload.items():
+            self.assertEqual((self.output / name).read_bytes(), raw)
+            self.assertEqual(stat.S_IMODE((self.output / name).stat().st_mode), 0o600)
+
+    def test_archive_and_source_pins(self):
+        self.archive.write_bytes(b'invalid ZIP')
+        self.assert_rejected(b'Archive SHA-256 mismatch', digest='0' * 64)
+        self.write_zip()
+        self.assert_rejected(b'Source commit mismatch', commit='0' * 40)
+        self.assert_rejected(b'full lowercase', commit=self.COMMIT.upper())
+
+    def test_manifest_strictness(self):
+        manifest = json.dumps(self.manifest).encode()
+        cases = [
+            (b'{', b'Invalid manifest JSON'),
+            (manifest.replace(b'"schemaVersion": 1', b'"schemaVersion": true'), b'Invalid v1 manifest'),
+            (manifest.replace(b'"bytes": 2', b'"bytes": 2, "bytes": 2'), b'Duplicate JSON key'),
+            (manifest.replace(b'"bytes": 2', b'"bytes": NaN'), b'Invalid JSON constant'),
+            (manifest.replace(b'data/two.json', b'data/missing.json'), b'inventory mismatch'),
+            (manifest.replace(b'"bytes": 2', b'"bytes": 3'), b'member size'),
+        ]
+        for raw, reason in cases:
+            with self.subTest(reason=reason):
+                self.write_zip(manifest=raw)
+                self.assert_rejected(reason)
+
+    def test_payload_tampering_rolls_back_after_earlier_file(self):
+        self.write_zip(payload={**self.payload, 'data/two.json': b'[]'})
+        self.assert_rejected(b'Payload size or SHA-256 mismatch')
+
+    def test_unsafe_duplicate_and_nonnormal_members(self):
+        for name, mode, reason in [
+            ('../escape', stat.S_IFREG, b'Unsafe'),
+            ('/absolute', stat.S_IFREG, b'Unsafe'),
+            ('data/./alias', stat.S_IFREG, b'Unsafe'),
+            ('data//alias', stat.S_IFREG, b'Unsafe'),
+            ('data/two.json', stat.S_IFREG, b'duplicate'),
+            ('DATA/other.json', stat.S_IFREG, b'Aliased'),
+            ('data', stat.S_IFREG, b'inventory'),
+            ('link', stat.S_IFLNK, b'Invalid'),
+            ('directory/', stat.S_IFDIR, b'Unsafe'),
+            ('extra', stat.S_IFREG, b'inventory mismatch'),
+        ]:
+            with self.subTest(name=name):
+                self.write_zip(extra=[(name, b'x', mode)])
+                self.assert_rejected(reason)
+        self.write_zip(extra=[('nul-suffix', b'x', stat.S_IFREG)])
+        self.archive.write_bytes(self.archive.read_bytes().replace(b'nul-suffix', b'nul\x00suffix'))
+        self.assert_rejected(b'Unsafe')
+
+    def test_size_limits_before_reading_members(self):
+        with self.archive.open('wb') as stream:
+            stream.truncate(64 * 1024 * 1024 + 1)
+        self.assert_rejected(b'size limit', digest='0' * 64)
+        self.write_zip(manifest=b' ' * (1024 * 1024 + 1))
+        self.assert_rejected(b'Invalid or duplicate ZIP member')
+
+    def test_existing_destination_and_collision_during_promotion(self):
+        self.write_zip()
+        self.output.symlink_to('missing')
+        self.assert_rejected(b'Output already exists')
+        self.assertEqual(os.readlink(self.output), 'missing')
+        self.output.unlink()
+
+        spec = spec_from_file_location('receiver', self.receiver)
+        receiver = module_from_spec(spec)
+        spec.loader.exec_module(receiver)
+        promote = receiver.promote_output
+
+        def collide(staging, output):
+            output.mkdir()
+            promote(staging, output)
+
+        with patch.object(receiver, 'promote_output', collide):
+            with self.assertRaises(FileExistsError):
+                receiver.expand(self.archive, pin(self.archive), self.COMMIT, self.output)
+        self.assertEqual(list(self.output.iterdir()), [])
+        self.assertFalse(list(self.root.glob('.tokenforge-*')))
 
 
 if __name__ == '__main__':

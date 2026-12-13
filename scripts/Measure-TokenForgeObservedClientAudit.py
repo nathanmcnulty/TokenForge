@@ -323,7 +323,18 @@ def _build_token_inventory_with_catalog(catalog):
 def build_audit(catalog, additional_apps, additional_source, consent=(), consent_source=None,
                 configuration=None, configuration_sources=(), retained_configuration=None, *, consent_captures=(),
                 include_grant_only_pairs=False):
-    ledger, verified, evidence = _build_token_inventory_with_catalog(catalog)
+    return _build_audit_from_inventory(
+        _build_token_inventory_with_catalog(catalog), additional_apps, additional_source, consent, consent_source,
+        configuration, configuration_sources, retained_configuration, consent_captures=consent_captures,
+        include_grant_only_pairs=include_grant_only_pairs,
+    )
+
+
+def _build_audit_from_inventory(inventory, additional_apps, additional_source, consent, consent_source,
+                                configuration, configuration_sources, retained_configuration, *, consent_captures,
+                                include_grant_only_pairs):
+    """Read the inventory without modifying it. The report borrows nested catalog rows."""
+    ledger, verified, evidence = inventory
     scope = ledger['scopeExports']
     pairs = {}
     for row in scope['observations']:

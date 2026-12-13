@@ -14,15 +14,39 @@ inventory = import_module("Verify-TokenForgeEvidenceInventory")
 archive = inventory.archive
 
 WHOLE_SHA256 = re.compile(r"(?<!\w)[0-9a-fA-F]{64}(?!\w)")
-HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*$")
+HEADING = re.compile(r"^ {0,3}#{1,6}(?=$|[ \t])(.*)$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 CODE_SPAN = re.compile(r"`([^`]+)`")
-ABSOLUTE_LOCATOR = re.compile(r"(?<![^\s|(`<])(/[^\s|)`>]+)")
+ABSOLUTE_LOCATOR = re.compile(r"(?<![^\s|(<])(/[^\s|)`>]+)(?=$|[\s|)>])")
+
+
+def section_context(lines):
+    headings = {}
+    fenced_lines = set()
+    opener = ""
+    for number, line in enumerate(lines, 1):
+        fence = FENCE.match(line)
+        if opener:
+            fenced_lines.add(number)
+            if (fence and fence[1].startswith(opener) and not fence[2].strip(" \t")):
+                opener = ""
+        elif fence and (fence[1][0] == "~" or "`" not in fence[2]):
+            opener = fence[1]
+            fenced_lines.add(number)
+        else:
+            heading = HEADING.match(line)
+            if heading:
+                title = heading[1].rstrip(" \t")
+                headings[number] = re.sub(r"[ \t]+#+$", "", title).strip(" \t")
+    return headings, fenced_lines
 
 
 def names_archive(text, name):
-    fields = re.split(r"[|\t]", text)
     code_spans = CODE_SPAN.findall(text)
-    unquoted_locators = ABSOLUTE_LOCATOR.findall(CODE_SPAN.sub("", text))
+    # Keep a delimiter that cannot terminate or start a bare locator.
+    unquoted = CODE_SPAN.sub("`", text)
+    fields = [field for field in re.split(r"[|\t]", unquoted) if "`" not in field]
+    unquoted_locators = ABSOLUTE_LOCATOR.findall(unquoted)
     for field in fields + code_spans + unquoted_locators:
         locator = field.strip()
         parent, slash, basename = locator.removesuffix("/").rpartition("/")
@@ -48,11 +72,7 @@ def draft_snapshot(args):
     if not lines[-1]:
         lines.pop()
 
-    headings = {}
-    for number, line in enumerate(lines, 1):
-        heading = HEADING.match(line)
-        if heading:
-            headings[number] = re.sub(r"[ \t]+#+$", "", heading[1])
+    headings, fenced_lines = section_context(lines)
     heading_lines = list(headings)
 
     rows = []
@@ -100,7 +120,11 @@ def draft_snapshot(args):
         )
         first = max(section_start, index_line - 2)
         last = min(section_end, index_line + 2)
-        context = [headings.get(section_start, ""), *lines[first - 1:last]]
+        context = [headings.get(section_start, "")]
+        context.extend(
+            lines[line - 1] for line in range(first, last + 1)
+            if line not in fenced_lines and line not in headings
+        )
         if not any(names_archive(line, row["name"]) for line in context):
             raise archive.VerificationError(f"row {number}: archive name must appear in the selected line's nearby section context")
     return snapshot

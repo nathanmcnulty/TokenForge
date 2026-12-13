@@ -168,8 +168,10 @@ pipe-delimited field, backtick-delimited value, or filesystem locator.
 An absolute locator can also appear as an unquoted whitespace-delimited
 path in prose. A locator can end at the archive directory or at its
 `INDEX.json` or `SHA256SUMS` file. The command checks the selected line and
-up to two lines on each side, stopping at Markdown ATX section boundaries.
-The section's opening heading can also contain the name or locator. If
+up to two lines on each side, stopping at Markdown ATX section boundaries,
+including empty headings. Fenced code is skipped when checking headings
+and archive names or locators. The section's opening heading can also
+contain the name or locator. If
 the context mentions several archives, the reviewer supplies the intended
 name and digest line explicitly. Duplicate archive names are rejected.
 

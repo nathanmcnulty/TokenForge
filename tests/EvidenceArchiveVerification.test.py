@@ -951,6 +951,35 @@ class EvidenceInventoryTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.assert_failure(self.draft(data, *selections, **options), reason)
 
+    def test_draft_empty_headings_end_archive_context(self):
+        name, digest = "private-first", "a" * 64
+        for heading in ("##", "## \t", "  ## ### \t"):
+            with self.subTest(heading=heading):
+                data = f"## {name}\n{heading}\n{digest}\n".encode()
+                self.assert_failure(self.draft(data, (name, "3")), b"archive name must appear")
+
+    def test_draft_ignores_fenced_headings_and_locators(self):
+        name, digest = "private-first", "a" * 64
+        for opener, closer in (("````markdown", "`````"), ("~~~ markdown", "~~~")):
+            with self.subTest(opener=opener):
+                data = f"## Review\n{opener}\n## {name}\n{closer}\n{digest}\n".encode()
+                self.assert_failure(self.draft(data, (name, "5")), b"archive name must appear")
+                data = f"## Review\n{opener}\n/storage/{name}/INDEX.json\n{closer}\n{digest}\n".encode()
+                self.assert_failure(self.draft(data, (name, "5")), b"archive name must appear")
+                data = f"## {name}\n{opener}\n## Example\n{closer}\n{digest}\n".encode()
+                result = self.draft(data, (name, "5"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        data = f"## Review\n````\n```\n/storage/{name}\n{digest}\n".encode()
+        self.assert_failure(self.draft(data, (name, "5")), b"archive name must appear")
+
+    def test_draft_rejects_fragmented_bare_locators(self):
+        digest = "a" * 64
+        data = f"Locator: /storage/al`other`pha\t{digest}\n".encode()
+        for name in ("alpha", "al"):
+            with self.subTest(name=name):
+                self.assert_failure(self.draft(data, (name, "1")), b"archive name must appear")
+
     def test_draft_accepts_archive_file_locators_and_nearby_bullets(self):
         name, digest = "private-first", "a" * 64
         for data, line in (

@@ -881,8 +881,8 @@ def open_report_directory(path):
 
 
 def reject_sparse_report(stream, info):
-    # Block counts can also reflect compression. Require a confirmed hole.
-    if info.st_blocks * 512 >= info.st_size or not hasattr(os, 'SEEK_HOLE'):
+    # Preallocated unwritten extents can still be reported as holes.
+    if info.st_size == 0 or not hasattr(os, 'SEEK_HOLE'):
         return
     try:
         hole = os.lseek(stream.fileno(), 0, os.SEEK_HOLE)

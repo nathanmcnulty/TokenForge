@@ -400,7 +400,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 except OSError:
                     hole = stream.seek(0, os.SEEK_END)
                 info = os.fstat(stream.fileno())
-                sparse = info.st_blocks * 512 < info.st_size and hole < info.st_size
+                sparse = hole < info.st_size
             reject(error=b'sparse holes' if sparse else b'independent pin')
             path.write_bytes(original_bytes)
         manifest.write_bytes(raw)
@@ -458,7 +458,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 return super().read(size)
 
             def seek(self, offset, whence=0):
-                if self.replacement is not None:
+                if self.replacement is not None and self.requests:
                     super().seek(0)
                     self.write(self.replacement)
                 return super().seek(offset, whence)
@@ -471,7 +471,8 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         ):
             info = SimpleNamespace(st_blocks=1, st_size=len(raw))
             with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: stream, HASH_CHUNK_BYTES=3),
-                  patch.object(os, 'fstat', return_value=info)):
+                  patch.object(os, 'fstat', return_value=info),
+                  patch.object(os, 'lseek', return_value=len(raw))):
                 with self.assertRaisesRegex(error, failure):
                     verify(0, 'report', expected_pin, read_manifest=read_manifest)
             self.assertTrue(all(0 < size <= 3 for size in stream.requests[:4]))
@@ -485,6 +486,23 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                   patch.object(os, 'lseek', return_value=len(raw), side_effect=seek_error) as seek):
                 self.assertEqual(verify(0, 'manifest.json', pin, read_manifest=True), raw)
                 seek.assert_called_once_with(42, 0, os.SEEK_HOLE)
+
+        stream = TrackedStream(b'')
+        allocated = SimpleNamespace(st_blocks=128, st_size=64 * 1024)
+        with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: stream),
+              patch.object(os, 'fstat', return_value=allocated),
+              patch.object(os, 'lseek', return_value=4096) as seek):
+            with self.assertRaisesRegex(error, 'sparse holes'):
+                verify(0, 'report', pin)
+            seek.assert_called_once_with(42, 0, os.SEEK_HOLE)
+            self.assertEqual(stream.requests, [])
+
+        empty = SimpleNamespace(st_blocks=0, st_size=0)
+        with (patch.dict(verify.__globals__, open_evidence=lambda *a, **kw: TrackedStream(b'')),
+              patch.object(os, 'fstat', return_value=empty),
+              patch.object(os, 'lseek') as seek):
+            verify(0, 'report', hashlib.sha256(b'').hexdigest())
+            seek.assert_not_called()
 
     def test_export_chain_relocates_exact_private_files_and_replays_both_locators(self):
         first = self.prepare('z-first', self.plan(self.readback('2025-12-01', 'AzureADMyOrg'),

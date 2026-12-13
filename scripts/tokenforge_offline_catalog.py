@@ -1,5 +1,7 @@
 """Read an exact TokenForge catalog commit without Git transport."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -8,6 +10,9 @@ from pathlib import Path
 import re
 import subprocess
 import uuid
+
+
+GIT_TIMEOUT_SECONDS = 30
 
 
 def unique(pairs):
@@ -47,9 +52,69 @@ class OfflineCatalog:
     def _read(self, *command):
         try:
             return subprocess.check_output([*self.git, *command], env=self.environment,
-                                           stderr=subprocess.DEVNULL, timeout=30)
+                                           stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS)
         except subprocess.CalledProcessError as exc:
             raise ValueError('Pinned catalog objects must be available locally') from exc
+
+    @contextmanager
+    def export_reader(self, *, batch):
+        """Read already validated public export paths, in the caller's order."""
+        if not batch:
+            yield lambda path: self._read('cat-file', 'blob', f'{self.commit}:{path}')
+            return
+
+        command = [*self.git, 'cat-file', '--batch']
+        # A single I/O worker gives both pipe operations a per-request deadline,
+        # including on Windows, with no in-flight read while the caller parses.
+        with subprocess.Popen(command, env=self.environment, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                def bounded(operation, *args):
+                    try:
+                        return worker.submit(operation, *args).result(timeout=GIT_TIMEOUT_SECONDS)
+                    except TimeoutError as exc:
+                        raise subprocess.TimeoutExpired(command, GIT_TIMEOUT_SECONDS) from exc
+                    except BrokenPipeError as exc:
+                        raise ValueError('Pinned catalog objects must be available locally') from exc
+
+                def read(path):
+                    request = f'{self.commit}:{path}'.encode('ascii')
+                    if b'\n' in request or b'\x00' in request:
+                        raise ValueError('Invalid pinned export path')
+                    process.stdin.write(request + b'\n')
+                    process.stdin.flush()
+                    # A SHA-1, " blob ", up to 19 size digits, and a newline.
+                    missing = request + b' missing\n'
+                    header = process.stdout.readline(max(66, len(missing)))
+                    if header == missing:
+                        raise ValueError('Pinned catalog objects must be available locally')
+                    match = re.fullmatch(rb'[0-9a-f]{40} blob (0|[1-9][0-9]{0,18})\n', header)
+                    if match is None:
+                        raise ValueError('Invalid pinned catalog batch response')
+                    size = int(match[1])
+                    raw = bytearray()
+                    while len(raw) < size:
+                        block = process.stdout.read1(min(size - len(raw), 65536))
+                        if not block:
+                            raise ValueError('Truncated pinned catalog blob')
+                        raw.extend(block)
+                    if process.stdout.read(1) != b'\n':
+                        raise ValueError('Invalid pinned catalog blob terminator')
+                    return raw
+
+                def finish():
+                    process.stdin.close()
+                    if process.stdout.read(1) or process.wait():
+                        raise ValueError('Invalid pinned catalog batch exit')
+
+                try:
+                    yield lambda path: bounded(read, path)
+                    bounded(finish)
+                finally:
+                    # Unblock any timed-out I/O before joining the worker and
+                    # closing the pipes. Popen then reaps the child.
+                    if process.poll() is None:
+                        process.kill()
 
     def _read_document(self, path, with_source):
         if with_source:
@@ -134,13 +199,14 @@ def regular_files(catalog):
     return files
 
 
-def read_blob(catalog, path):
-    raw = catalog._read('cat-file', 'blob', f'{catalog.commit}:{path}')
+def read_blob(catalog, path, *, read_raw=None):
+    raw = (catalog._read('cat-file', 'blob', f'{catalog.commit}:{path}')
+           if read_raw is None else read_raw(path))
     return raw, {'path': path, 'sha256': hashlib.sha256(raw).hexdigest()}
 
 
-def read_export(catalog, path, parse):
-    raw, source = read_blob(catalog, path)
+def read_export(catalog, path, parse, *, read_raw=None):
+    raw, source = read_blob(catalog, path, read_raw=read_raw)
     try:
         return parse(decode(raw)), source
     except (ValueError, OverflowError):

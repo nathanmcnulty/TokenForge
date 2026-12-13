@@ -108,29 +108,30 @@ def build_report_with_catalog(catalog, scope_chunks, coverage_receipts):
     seen = set()
     matched = {}
     excluded = dict(nonVerifiedClient=0, nonVerifiedResource=0, nonVerifiedClientAndResource=0)
-    for path in sorted(scope_chunks):
-        rows, source = read_export(catalog, path, lambda document: list(scope_rows(document)))
-        sources.append(source)
-        for key, row in rows:
-            if key in seen:
-                raise ValueError(f'Duplicate public observation in {path}')
-            seen.add(key)
-            client_verified = row['ClientId'] in verified
-            resource_verified = row['ResourceId'] in verified
-            if client_verified and resource_verified:
-                matched[key] = {**row, 'SourcePath': path}
-            elif client_verified:
-                excluded['nonVerifiedResource'] += 1
-            elif resource_verified:
-                excluded['nonVerifiedClient'] += 1
-            else:
-                excluded['nonVerifiedClientAndResource'] += 1
-
     receipts = {}
-    for path in sorted(coverage_receipts):
-        mode = RECEIPT_PATHS[path]
-        aggregate, source = read_export(catalog, path, lambda document: receipt(document, mode))
-        receipts[mode.lower()] = {'source': source, 'aggregate': aggregate}
+    with catalog.export_reader(batch=len(scope_chunks) + len(coverage_receipts) > 1) as read_raw:
+        for path in sorted(scope_chunks):
+            rows, source = read_export(catalog, path, lambda document: list(scope_rows(document)), read_raw=read_raw)
+            sources.append(source)
+            for key, row in rows:
+                if key in seen:
+                    raise ValueError(f'Duplicate public observation in {path}')
+                seen.add(key)
+                client_verified = row['ClientId'] in verified
+                resource_verified = row['ResourceId'] in verified
+                if client_verified and resource_verified:
+                    matched[key] = {**row, 'SourcePath': path}
+                elif client_verified:
+                    excluded['nonVerifiedResource'] += 1
+                elif resource_verified:
+                    excluded['nonVerifiedClient'] += 1
+                else:
+                    excluded['nonVerifiedClientAndResource'] += 1
+
+        for path in sorted(coverage_receipts):
+            mode = RECEIPT_PATHS[path]
+            aggregate, source = read_export(catalog, path, lambda document: receipt(document, mode), read_raw=read_raw)
+            receipts[mode.lower()] = {'source': source, 'aggregate': aggregate}
 
     clients = {key[0] for key in matched}
     resources = {key[1] for key in matched}

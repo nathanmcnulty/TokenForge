@@ -129,3 +129,55 @@ contains one JSON object with `manifest_sha256`, `file_count`, and
 exits nonzero with empty stdout and a path-free diagnostic on stderr.
 Verification covers the pinned manifest and file inventory and bytes.
 An application report replay is a separate step.
+
+## Verify an inventory from a frozen index snapshot
+
+On Linux with Python 3.10 or later, pass the existing local archive root,
+the frozen snapshot file, and the SHA-256 of that file from an independent
+record. Keep the snapshot, supplied paths, and archive trees stable during
+verification.
+
+```bash
+python3 scripts/Verify-TokenForgeEvidenceInventory.py "$archive_root" \
+    --snapshot "$snapshot_path" --snapshot-sha256 "$recorded_snapshot_sha256"
+```
+
+The command checks the exact snapshot bytes against the supplied pin before
+parsing them. It opens each listed archive beneath the root without following
+symlinks and runs the single-archive gate against the manifest pin from that
+row. Extra directories at the root are ignored. No files are written and
+verification runs entirely offline.
+
+The frozen `TokenForgeEvidenceIndexPinSnapshot` format is UTF-8 JSON (at most
+1 MiB) with the fields shown in this fictional example.
+
+```json
+{
+  "format": "TokenForgeEvidenceIndexPinSnapshot",
+  "schemaVersion": 1,
+  "sourceIndex": "Fictional evidence index",
+  "sourceIndexChecksum": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sourceIndexSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "archives": [
+    {
+      "name": "2030-01-01-example-review",
+      "manifestSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "indexLine": 42
+    }
+  ]
+}
+```
+
+The three `sourceIndex` fields identify the frozen source index and record
+its checksums as provenance. `indexLine` is the positive, one-based line
+number in that index. Each digest must be a 64-digit hexadecimal string.
+The archive array must contain at least one row. Each name must be a single
+directory component. Empty names, dot components, slash, backslash, NUL,
+and drive prefixes are invalid. Duplicate JSON keys, duplicate names, and
+directory aliases of the root or another row are errors.
+
+Success emits one JSON object with `snapshot_sha256`, `archive_count`,
+`file_count`, and `bytes_verified`. File and byte totals cover payloads.
+Failure anywhere in the inventory exits nonzero with empty stdout and a
+path-free diagnostic on stderr. Row numbers in diagnostics refer to array
+positions starting at one.

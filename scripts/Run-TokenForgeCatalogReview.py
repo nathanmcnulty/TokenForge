@@ -33,6 +33,7 @@ MAX_RECEIPT = 4 * 1024 * 1024
 MAX_FILE = 128 * 1024 * 1024
 MAX_BUNDLE = 512 * 1024 * 1024
 MAX_INTAKE = 64 * 1024 * 1024
+MAX_INTAKE_FILES = 500
 HASH_CHUNK_BYTES = 1024 * 1024
 MAX_PACK_BYTES = 512 * 1024 * 1024
 MAX_PACK_OBJECTS = 25_000
@@ -203,6 +204,32 @@ def resolve_plan_inputs(plan, resolve):
     return paths
 
 
+def intake_plan_inputs(plan, directory, *, destination=None):
+    checked = {}
+    remaining = MAX_INTAKE
+
+    def retain(name, expected):
+        nonlocal remaining
+        source = directory / name
+        path = source if destination is None else destination / name
+        if name in checked:
+            if checked[name] != expected:
+                raise ReviewInputError('The same input filename has conflicting pins')
+            return path
+        if len(checked) >= MAX_INTAKE_FILES:
+            raise ReviewInputError('Review intake exceeds its file or byte limit')
+        limit = min(audit_tool.MAX_CONFIGURATION_BYTES, remaining)
+        if destination is None:
+            _, size = file_digest(source, limit, expected)
+        else:
+            size = copy_evidence(source, path, limit, expected)
+        remaining -= size
+        checked[name] = expected
+        return path
+
+    return resolve_plan_inputs(plan, retain)
+
+
 def copy_inputs(stage, plan_path, plan_sha):
     raw = file_bytes(plan_path, MAX_RECEIPT, plan_sha)
     plan = decode(raw)
@@ -210,24 +237,36 @@ def copy_inputs(stage, plan_path, plan_sha):
     inputs = stage / 'inputs'
     inputs.mkdir(mode=0o700)
     private_write(stage / 'plan.json', raw)
-    copied = {}
-    remaining = MAX_INTAKE
+    return plan, intake_plan_inputs(plan, plan_path.parent, destination=inputs)
 
-    def copy(name, expected):
-        nonlocal remaining
-        path = inputs / name
-        if name in copied:
-            if copied[name] != expected:
-                raise ReviewInputError('The same input filename has conflicting pins')
-            return path
-        if len(copied) >= 500:
-            raise ReviewInputError('Review intake exceeds its file or byte limit')
-        limit = min(audit_tool.MAX_CONFIGURATION_BYTES, remaining)
-        remaining -= copy_evidence(plan_path.parent / name, path, limit, expected)
-        copied[name] = expected
-        return path
 
-    return plan, resolve_plan_inputs(plan, copy)
+def draft_plan(args):
+    inputs = {}
+    for name, options in (('microsoftTable', args.microsoft_table),
+                          ('reviewedConfiguration', args.reviewed_configuration),
+                          ('approvedConfigurationReadback', args.approved_configuration_readback)):
+        if options:
+            if len(options) != 1:
+                raise ReviewInputError(f'Supply only one {name} pin')
+            (filename, pin), = options
+            inputs[name] = {'file': filename, 'sha256': pin}
+    grants = [{'file': filename, 'sha256': pin} for filename, pin in args.approved_grant_audit]
+    if args.same_tenant != (len(grants) > 1):
+        raise ReviewInputError('Supply --same-tenant with multiple --approved-grant-audit pins only')
+    if len(grants) > 1:
+        inputs['approvedGrantAudits'] = {'sameTenant': True, 'captures': sorted(grants, key=lambda item: item['sha256'])}
+    elif grants:
+        inputs['approvedGrantAudit'] = grants[0]
+    plan = {'format': 'TokenForgeCatalogReviewPlan', 'schemaVersion': 1, 'catalogCommit': args.catalog_commit,
+            'asOf': args.as_of, 'staleAfterDays': args.stale_after_days, 'inputs': inputs}
+    if args.include_grant_only_pairs:
+        plan['includeGrantOnlyPairs'] = True
+    validate_plan(plan)
+    OfflineCatalog(args.catalog_repo, args.catalog_commit)
+    if not args.input_dir.is_dir():
+        raise ReviewInputError('Input directory must exist locally')
+    intake_plan_inputs(plan, args.input_dir)
+    return plan
 
 
 def build_current(catalog, paths, baseline, baseline_pin, *, include_grant_only_pairs=False, load_inventory=None):
@@ -1130,6 +1169,22 @@ def add_chain_inputs(parser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    draft = commands.add_parser('draft-plan', allow_abbrev=False,
+                                help='Verify explicit local input pins and print a review plan')
+    draft.add_argument('--catalog-commit', required=True, help='Full locally available catalog commit ID')
+    draft.add_argument('--catalog-repo', type=Path, default=Path('.'), help='Local Git repository (default: current directory)')
+    draft.add_argument('--input-dir', type=Path, default=Path('.'), help='Directory of named inputs (default: current directory)')
+    draft.add_argument('--as-of', required=True, metavar='YYYY-MM-DD')
+    draft.add_argument('--stale-after-days', type=int, default=365, help='Stale threshold in days (default: 365)')
+    for flag, help_text in (
+            ('microsoft-table', 'Pinned Microsoft Learn table'),
+            ('reviewed-configuration', 'Pinned reviewed configuration manifest'),
+            ('approved-configuration-readback', 'Pinned approved configuration readback'),
+            ('approved-grant-audit', 'Pinned approved grant audit (repeatable)')):
+        draft.add_argument(f'--{flag}', action='append', nargs=2, metavar=('FILE', 'SHA256'),
+                           default=[], help=help_text)
+    draft.add_argument('--same-tenant', action='store_true', help='Attest that all supplied grant audits are from one tenant')
+    draft.add_argument('--include-grant-only-pairs', action='store_true')
     start = commands.add_parser('prepare', help='Create a new private catalog review round')
     start.add_argument('--catalog-repo', type=Path, default=Path('.'))
     start.add_argument('--plan', type=Path, required=True)
@@ -1246,6 +1301,8 @@ def main():
             summary = replay_bundle(args)
         elif args.command == 'draft-decisions':
             summary = draft_decisions(args)
+        elif args.command == 'draft-plan':
+            summary = draft_plan(args)
         elif args.command in ('verify', 'cases'):
             receipt, _, cases = verify_bundle(args.bundle, args.bundle_sha256)
             summary = browse(args, receipt, cases) if args.command == 'cases' else {

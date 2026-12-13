@@ -39,6 +39,55 @@ the plan, as named in the configuration manifest. Use only approved
 minimized tenant inputs. Sources, scopes and the evidence categories follow
 the [audit contract](discovery-coverage.md).
 
+### Draft a plan from local pins
+
+Use `draft-plan` to assemble the same v1 JSON from filenames and SHA-256 pins
+you already hold. Pass the full local catalog commit and an explicit
+`--as-of YYYY-MM-DD`. Both `--catalog-repo` and `--input-dir` default to the
+current directory. The stale threshold defaults to 365 days. Override it
+with `--stale-after-days` in the range 1 to 3650.
+
+In a private input directory, choose a new plan filename beside the evidence.
+This example supplies all evidence types. Omit any input flag for evidence
+you aren't supplying.
+
+```sh
+plan="$input_dir/plan.json"
+(
+  umask 077
+  set -C
+  [ ! -e "$plan" ] && [ ! -L "$plan" ] || exit 1
+  python3 -B scripts/Run-TokenForgeCatalogReview.py draft-plan \
+    --catalog-repo "$catalog_repo" --catalog-commit "$catalog_commit" \
+    --input-dir "$input_dir" --as-of 2026-12-12 \
+    --microsoft-table learn.html "$table_sha256" \
+    --reviewed-configuration reviewed.json "$manifest_sha256" \
+    --approved-configuration-readback readback.json "$readback_sha256" \
+    --approved-grant-audit older-grants.json "$older_grants_sha256" \
+    --approved-grant-audit newer-grants.json "$newer_grants_sha256" \
+    --same-tenant > "$plan"
+)
+```
+
+Each evidence flag takes a bare relative filename and a lowercase SHA-256
+pin. Supply the reviewed configuration manifest's pin on the command line.
+Each entry in its `sources` list must carry its own `file` and `sha256` for
+the exact capture bytes in the same directory. Repeat
+`--approved-grant-audit` for up to 24 distinct captures. For multiple
+captures, explicitly attest `--same-tenant`. The plan orders those captures
+by digest. Use `--include-grant-only-pairs` to opt into those lookups.
+
+The command checks that the commit object is available locally and verifies
+all named file pins before emitting JSON. It shares the `prepare` intake
+limits of 500 distinct filenames, 8 MiB per file and 64 MiB total. Evidence
+files must be regular files. Symlink entries are rejected. Drafting reads
+only the named inputs and manifest references. The approval flags record
+your explicit choice of input, and the tenant flag records your attestation.
+`prepare` rechecks the pins and validates the catalog, baseline, evidence
+formats, cohort and approval rules. Run it with the same catalog repository
+and the SHA-256 of the exact plan bytes after a successful draft. A failed
+draft emits no JSON, though shell redirection may leave an empty plan file.
+
 ### Combine grant captures
 
 Use `approvedGrantAudits` in place of `approvedGrantAudit` to replay up

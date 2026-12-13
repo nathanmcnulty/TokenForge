@@ -26,6 +26,8 @@ For native search and exact lookup of a saved public catalog, use the [CLI guide
 
 To practice reviewing cases and replaying a sealed chain with Python and Git, follow the [fictional offline catalog review walkthrough](docs/walkthroughs/offline-catalog-review.md).
 
+For received review artifacts and the trust pins each requires, see [Offline catalog review and handoff](docs/HANDOFF.md#offline-catalog-review-and-handoff).
+
 The [Python catalog bindings](python/README.md) query the same saved catalog from an offline wheel install.
 
 ```powershell

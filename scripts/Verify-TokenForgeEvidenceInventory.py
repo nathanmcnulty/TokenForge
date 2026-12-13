@@ -33,18 +33,23 @@ def unique_object(pairs):
     return result
 
 
-def read_snapshot(path, pin):
+def read_pinned_file(path, pin, label):
     parent, name = os.path.split(path)
     try:
         with archive.archive_root(parent or ".") as directory:
             with archive.regular_file(directory, name) as (stream, _):
                 data = stream.read(SNAPSHOT_LIMIT + 1)
     except (OSError, archive.VerificationError):
-        raise archive.VerificationError("could not read a regular snapshot file") from None
+        raise archive.VerificationError(f"could not read a regular {label} file") from None
     if len(data) > SNAPSHOT_LIMIT:
-        raise archive.VerificationError("snapshot exceeds the 1 MiB limit")
+        raise archive.VerificationError(f"{label} exceeds the 1 MiB limit")
     if hashlib.sha256(data).hexdigest() != pin:
-        raise archive.VerificationError("snapshot SHA-256 does not match the supplied pin")
+        raise archive.VerificationError(f"{label} SHA-256 does not match the supplied pin")
+    return data
+
+
+def read_snapshot(path, pin):
+    data = read_pinned_file(path, pin, "snapshot")
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
     except (ValueError, RecursionError):

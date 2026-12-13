@@ -21,6 +21,7 @@ SEAL_SCRIPT = SCRIPT.with_name("New-TokenForgeEvidenceManifest.py")
 PROMOTE_SCRIPT = SCRIPT.with_name("Promote-TokenForgeEvidenceArchive.py")
 RESTORE_SCRIPT = SCRIPT.with_name("Restore-TokenForgeEvidenceArchive.py")
 INVENTORY_SCRIPT = SCRIPT.with_name("Verify-TokenForgeEvidenceInventory.py")
+DRAFT_SCRIPT = SCRIPT.with_name("New-TokenForgeEvidenceInventory.py")
 PAYLOAD = b"synthetic evidence"
 
 
@@ -879,6 +880,139 @@ class EvidenceInventoryTest(unittest.TestCase):
         self.assertIn(reason, result.stderr)
         self.assertNotIn(b"private-", result.stderr)
         self.assertNotIn(PAYLOAD, result.stderr)
+
+    def draft(self, data, *selections, pin=None, options=()):
+        index = self.root.parent / "private-index.md"
+        index.write_bytes(data)
+        command = [sys.executable, str(DRAFT_SCRIPT), "--index", str(index),
+                   "--index-sha256", pin or hashlib.sha256(data).hexdigest(), *options]
+        for selection in selections:
+            command.extend(("--archive", *selection))
+        return subprocess.run(command, capture_output=True, timeout=5, check=False)
+
+    def test_draft_and_verify_pinned_snapshot(self):
+        first, last = self.data["archives"]
+        first_pin, last_pin = first["manifestSha256"], last["manifestSha256"]
+        data = (
+            f"\ufeff# Evidence\r\n| `/example/{first['name']}` | `{first_pin.upper()}` | {first_pin} |\r"
+            f"## `{last['name']}` ##\nManifest\t{last_pin}\t{'a' * 64}"
+        ).encode()
+        selections = ((last["name"], "4", last_pin.upper()), (first["name"], "2"))
+        options = ("--source-index", "review export")
+        result = self.draft(data, *selections, options=options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        index_pin = hashlib.sha256(data).hexdigest()
+        self.assertEqual(json.loads(result.stdout), {
+            **self.data, "sourceIndex": "review export",
+            "sourceIndexChecksum": index_pin, "sourceIndexSha256": index_pin,
+            "archives": [{**last, "indexLine": 4}, {**first, "indexLine": 2}],
+        })
+        self.assertEqual(self.draft(data, *selections, pin=index_pin.upper(), options=options).stdout,
+                         result.stdout)
+        self.assertEqual(json.loads(self.draft(data, *selections).stdout)["sourceIndex"],
+                         "evidence/index.md")
+        snapshot_pin = self.write_snapshot(result.stdout)
+        verified = self.invoke(snapshot_pin)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(json.loads(verified.stdout), {
+            "snapshot_sha256": snapshot_pin, "archive_count": 2,
+            "file_count": 2, "bytes_verified": 2 * len(PAYLOAD),
+        })
+
+    def test_draft_rejects_unbound_or_invalid_selections(self):
+        name = "private-first"
+        digest, other = "a" * 64, "b" * 64
+        valid = f"{name}\t{digest}".encode()
+        for data, selections, options, reason in (
+            (b"\xff", [(name, "1")], {"pin": other}, b"index SHA-256 does not match"),
+            (b"\xff", [(name, "1")], {}, b"index must be UTF-8"),
+            (b"x" * (1024 * 1024 + 1), [(name, "1")], {}, b"index exceeds the 1 MiB limit"),
+            (f"{name}\t{digest}\t{other}".encode(), [(name, "1")], {}, b"ambiguous digest"),
+            (valid, [(name, "1", other)], {}, b"explicit manifest SHA-256 must match"),
+            (f"{name}\t{digest}f".encode(), [(name, "1")], {}, b"no whole SHA-256"),
+            (valid, [(name, "2")], {}, b"1-based line"),
+            (valid, [(name, "1"), (name, "1")], {}, b"row 2: duplicate archive name"),
+            (valid, [("../" + name, "1")], {}, b"invalid archive name"),
+            (valid, [("private-other", "1")], {}, b"archive name must appear"),
+            (f"/storage/{name}-extra\t{digest}".encode(), [(name, "1")], {}, b"archive name must appear"),
+            (f"## {name}\n## Other\n{digest}".encode(), [(name, "3")], {}, b"archive name must appear"),
+            (f"- `/storage/{name}`\n\n## Other\n{digest}".encode(),
+             [(name, "4")], {}, b"archive name must appear"),
+            (f"- `/storage/{name}`\n## Other\n{digest}".encode(),
+             [(name, "3")], {}, b"archive name must appear"),
+            (f"## Review\n{digest}\n## Other\n/storage/{name}/INDEX.json".encode(),
+             [(name, "2")], {}, b"archive name must appear"),
+            (f"## Review\n/storage/{name}\n\n\n{digest}".encode(),
+             [(name, "5")], {}, b"archive name must appear"),
+            (f"/storage/{name}/other\t{digest}".encode(), [(name, "1")], {}, b"archive name must appear"),
+            (f"/storage/{name}\n{digest}".encode(), [(name, "1")], {}, b"no whole SHA-256"),
+        ):
+            with self.subTest(reason=reason):
+                self.assert_failure(self.draft(data, *selections, **options), reason)
+
+    def test_draft_empty_headings_end_archive_context(self):
+        name, digest = "private-first", "a" * 64
+        for heading in ("##", "## \t", "  ## ### \t"):
+            with self.subTest(heading=heading):
+                data = f"## {name}\n{heading}\n{digest}\n".encode()
+                self.assert_failure(self.draft(data, (name, "3")), b"archive name must appear")
+
+    def test_draft_ignores_fenced_headings_and_locators(self):
+        name, digest = "private-first", "a" * 64
+        for opener, closer in (("````markdown", "`````"), ("~~~ markdown", "~~~")):
+            with self.subTest(opener=opener):
+                data = f"## Review\n{opener}\n## {name}\n{closer}\n{digest}\n".encode()
+                self.assert_failure(self.draft(data, (name, "5")), b"archive name must appear")
+                data = f"## Review\n{opener}\n/storage/{name}/INDEX.json\n{closer}\n{digest}\n".encode()
+                self.assert_failure(self.draft(data, (name, "5")), b"archive name must appear")
+                data = f"## {name}\n{opener}\n## Example\n{closer}\n{digest}\n".encode()
+                result = self.draft(data, (name, "5"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        data = f"## Review\n````\n```\n/storage/{name}\n{digest}\n".encode()
+        self.assert_failure(self.draft(data, (name, "5")), b"archive name must appear")
+
+    def test_draft_ignores_fences_inside_list_items(self):
+        digest = "a" * 64
+        for prefix, indent, marker in (
+            ("- ", "  ", "```"),
+            ("  12. ", "      ", "```"),
+            ("  + * ", "      ", "~~~"),
+            ("  1) ", "     ", "~~~"),
+        ):
+            with self.subTest(prefix=prefix, marker=marker):
+                data = (
+                    f"{prefix}{marker}markdown\n{indent}## alpha\n{indent}{marker}\n"
+                    f"{digest}\n\n## beta\n{digest}\n"
+                ).encode()
+                self.assert_failure(self.draft(data, ("alpha", "4")), b"archive name must appear")
+                result = self.draft(data, ("beta", "7"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["archives"], [
+                    {"name": "beta", "manifestSha256": digest, "indexLine": 7},
+                ])
+
+    def test_draft_rejects_fragmented_bare_locators(self):
+        digest = "a" * 64
+        data = f"Locator: /storage/al`other`pha\t{digest}\n".encode()
+        for name in ("alpha", "al"):
+            with self.subTest(name=name):
+                self.assert_failure(self.draft(data, (name, "1")), b"archive name must appear")
+
+    def test_draft_accepts_archive_file_locators_and_nearby_bullets(self):
+        name, digest = "private-first", "a" * 64
+        for data, line in (
+            (f"| `/storage/{name}/INDEX.json` | {digest} |", "1"),
+            (f"## Review\n- Locator: /storage/{name}/SHA256SUMS\n\n- Manifest: {digest}\n", "4"),
+            (f"## Review\n- Manifest: {digest}\n\n- Locator: `/storage/{name}`\n", "2"),
+        ):
+            with self.subTest(line=line):
+                result = self.draft(data.encode(), (name, line))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["archives"], [
+                    {"name": name, "manifestSha256": digest, "indexLine": int(line)},
+                ])
 
     def test_exact_pins_odd_payload_names_and_unlisted_directories(self):
         (self.root / "private-unlisted").mkdir()

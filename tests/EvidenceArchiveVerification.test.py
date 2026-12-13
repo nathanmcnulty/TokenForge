@@ -17,6 +17,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/Verify-TokenForgeEvidenc
 SEAL_SCRIPT = SCRIPT.with_name("New-TokenForgeEvidenceManifest.py")
 PROMOTE_SCRIPT = SCRIPT.with_name("Promote-TokenForgeEvidenceArchive.py")
 RESTORE_SCRIPT = SCRIPT.with_name("Restore-TokenForgeEvidenceArchive.py")
+INVENTORY_SCRIPT = SCRIPT.with_name("Verify-TokenForgeEvidenceInventory.py")
 PAYLOAD = b"synthetic evidence"
 
 
@@ -644,6 +645,142 @@ class ArchiveVerificationTest(unittest.TestCase):
             with self.assertRaisesRegex(module["VerificationError"], "size changed"):
                 verify(str(self.root), hashlib.sha256(data).hexdigest())
         self.assertEqual(reads, [len(PAYLOAD)])
+
+
+class EvidenceInventoryTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        parent = Path(temporary.name)
+        self.root = parent / "private-root"
+        self.root.mkdir()
+        self.snapshot = parent / "private-snapshot.json"
+        self.data = {
+            "format": "TokenForgeEvidenceIndexPinSnapshot",
+            "schemaVersion": 1,
+            "sourceIndex": "fictional evidence index",
+            "sourceIndexChecksum": "a" * 64,
+            "sourceIndexSha256": "b" * 64,
+            "archives": [self.make_archive("private-first"), self.make_archive("private-last")],
+        }
+
+    def make_archive(self, name):
+        path = self.root / name
+        path.mkdir()
+        with open(os.fsencode(path) + b"/odd\\name\n\xff", "wb") as stream:
+            stream.write(PAYLOAD)
+        manifest = b"\\" + record(b"odd\\\\name\\n\xff")
+        (path / "SHA256SUMS").write_bytes(manifest)
+        return {"name": name, "manifestSha256": hashlib.sha256(manifest).hexdigest(), "indexLine": 42}
+
+    def write_snapshot(self, data=None):
+        if data is None:
+            data = json.dumps(self.data).encode()
+        self.snapshot.write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    def invoke(self, pin=None, root=None):
+        if pin is None:
+            pin = self.write_snapshot()
+        return subprocess.run(
+            [sys.executable, str(INVENTORY_SCRIPT), str(root or self.root),
+             "--snapshot", str(self.snapshot), "--snapshot-sha256", pin],
+            capture_output=True, timeout=5, check=False,
+        )
+
+    def assert_failure(self, result, reason):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn(reason, result.stderr)
+        self.assertNotIn(b"private-", result.stderr)
+        self.assertNotIn(PAYLOAD, result.stderr)
+
+    def test_exact_pins_odd_payload_names_and_unlisted_directories(self):
+        (self.root / "private-unlisted").mkdir()
+        (self.root / "private-unlisted-link").symlink_to("missing")
+        self.data["archives"][0]["manifestSha256"] = self.data["archives"][0]["manifestSha256"].upper()
+        pin = self.write_snapshot()
+        result = self.invoke(pin.upper())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(json.loads(result.stdout), {
+            "snapshot_sha256": pin, "archive_count": 2,
+            "file_count": 2, "bytes_verified": 2 * len(PAYLOAD),
+        })
+        self.snapshot.write_bytes(self.snapshot.read_bytes() + b"\n")
+        self.assert_failure(self.invoke(pin), b"snapshot SHA-256 does not match")
+        self.assert_failure(self.invoke("private-pin"), b"64 hex digits")
+        manifest = self.root / "private-last" / "SHA256SUMS"
+        manifest.write_bytes(manifest.read_bytes().replace(b"  ", b" *", 1))
+        self.assert_failure(self.invoke(), b"row 2: manifest SHA-256 does not match")
+
+    def test_late_payload_tamper(self):
+        path = os.fsencode(self.root / "private-last") + b"/odd\\name\n\xff"
+        with open(path, "wb") as stream:
+            stream.write(b"x" * len(PAYLOAD))
+        self.assert_failure(self.invoke(), b"row 2: evidence file checksum mismatch")
+
+    def test_unsafe_names_and_duplicates(self):
+        row = self.data["archives"][1]
+        for name in ("", ".", "..", "/private-name", "../private-name",
+                     "./private-first", "private-first/", "a/../private-first",
+                     "..\\private-name", "C:\\private-name", "private-name\0", "\ud800"):
+            with self.subTest(name=name):
+                row["name"] = name
+                self.assert_failure(self.invoke(), b"row 2: invalid archive name")
+        row["name"] = self.data["archives"][0]["name"]
+        self.assert_failure(self.invoke(), b"row 2: duplicate archive name")
+
+    def test_symlink_archive_root_ancestor_and_snapshot(self):
+        (self.root / "private-link").symlink_to("private-last", target_is_directory=True)
+        self.data["archives"][1]["name"] = "private-link"
+        pin = self.write_snapshot()
+        self.assert_failure(self.invoke(pin), b"row 2: could not read")
+        alias = self.root.parent / "private-parent-link"
+        alias.symlink_to(self.root.parent, target_is_directory=True)
+        self.assert_failure(self.invoke(pin, alias / self.root.name), b"could not read the archive root")
+        original = self.snapshot.with_suffix(".original")
+        self.snapshot.rename(original)
+        self.snapshot.symlink_to(original)
+        self.assert_failure(self.invoke(pin), b"could not read a regular snapshot file")
+
+    def test_repeated_directory_identity_is_rejected(self):
+        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            module = runpy.run_path(str(INVENTORY_SCRIPT))
+        archive = module["archive"]
+        rows = module["snapshot_rows"](self.data)
+        open_entry = os.open
+
+        def open_alias(name, flags, *, dir_fd):
+            # Model two names resolving to the same inode, as with a bind mount.
+            if name == "private-last":
+                name = "private-first"
+            return open_entry(name, flags, dir_fd=dir_fd)
+
+        with archive.archive_root(str(self.root)) as root:
+            with patch.object(os, "open", side_effect=open_alias):
+                with self.assertRaisesRegex(archive.VerificationError, "row 2: archive directory aliases"):
+                    module["verify_archives"](root, rows)
+
+    def test_snapshot_structure_and_limits(self):
+        valid = json.dumps(self.data).encode()
+        for data in (b'{"private-key": 0, ' + valid[1:-1] + b', "private-key": 1}',
+                     valid.replace(b'"indexLine": 42', b'"indexLine": 42, "indexLine": 42', 1)):
+            self.assert_failure(self.invoke(self.write_snapshot(data)), b"duplicate JSON key")
+        self.assert_failure(self.invoke(self.write_snapshot(b"private-invalid-json")), b"invalid snapshot JSON")
+        self.assert_failure(self.invoke(self.write_snapshot(b" " * (1024 * 1024 + 1))), b"1 MiB")
+        for data, reason in (
+            ({**self.data, "schemaVersion": True}, b"invalid snapshot schema"),
+            ({**self.data, "schemaVersion": 2}, b"invalid snapshot schema"),
+            ({**self.data, "format": "private-format"}, b"invalid snapshot schema"),
+            ({**self.data, "sourceIndexChecksum": None}, b"invalid snapshot provenance"),
+            ({**self.data, "archives": []}, b"nonempty archives array"),
+        ):
+            self.assert_failure(self.invoke(self.write_snapshot(json.dumps(data).encode())), reason)
+        self.data["archives"][1]["indexLine"] = 0
+        self.assert_failure(self.invoke(), b"row 2: invalid archive record")
+        self.data["archives"][1].update(indexLine=42, manifestSha256="private-pin")
+        self.assert_failure(self.invoke(), b"row 2: invalid archive record")
 
 
 if __name__ == "__main__":

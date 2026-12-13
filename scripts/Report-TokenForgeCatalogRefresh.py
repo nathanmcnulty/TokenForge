@@ -11,6 +11,7 @@ import subprocess
 from tokenforge_offline_catalog import (
     CATALOG_PATHS, app_id_is_canonical, canonical, decode, OfflineCatalog, read_blob, utc_timestamp,
 )
+from tokenforge_catalog_metadata import app_metadata, discovery_attributes
 from tokenforge_refresh_sources import SourceCoverage, compare_sources
 
 rounds = import_module('Run-TokenForgeCatalogReview')
@@ -98,24 +99,6 @@ def verified_clients(catalog, audit):
     if clients.keys() != set(audit['catalog']['verifiedIds']):
         raise rounds.ReviewInputError('Verified AppIds differ from the audit denominator')
     return clients
-
-
-def discovery_attributes(clients, app_ids):
-    return {app: clients[app].get('Records', {}).get('Discovery///', {}).get('Attributes', {})
-            for app in sorted(app_ids)}
-
-
-def app_metadata(catalog, attributes, audited_fields):
-    verification = catalog.verified_evidence()
-    for app, attrs in attributes.items():
-        fields = audited_fields.get(app)
-        if fields is None:
-            fields = rounds.audit_tool.describe(rounds.audit_tool.catalog_configuration(verification[app], attrs))
-        yield {
-            'appId': app,
-            'metadataBasis': 'reviewAudit' if app in audited_fields else 'publishedCatalog',
-            'metadataFields': {field: value['status'] for field, value in fields.items()},
-        }, fields
 
 
 def metadata_coverage(args):

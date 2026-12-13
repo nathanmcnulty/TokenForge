@@ -248,7 +248,36 @@ selected value. Review the exact AppId, value, readback source and date
 before selecting it. If the latest observations disagree, leave the case open.
 An existing signed public audience decision needs separate reconciliation.
 
-Create a private acceptance JSON file with `format` set to
+Use `draft-acceptance` to write the private acceptance JSON from explicit
+selections. Take the case ID and exact claim digest from the pinned round's
+`cases --actionable` results. Pass the acceptance date and a short reason for
+each selection. Repeat `--accept` in the order you want the decisions recorded.
+Treat the reason as private in both the output and the command line, which may
+be visible in shell history or process listings.
+
+In a private directory, create a new restricted file, retain its SHA-256
+separately, and use that pin with `stage`. Continue only if drafting succeeds,
+since shell redirection can leave an empty file on failure.
+
+```sh
+(
+  umask 077
+  set -C
+  python3 -B scripts/Stage-TokenForgeCatalogAudienceReview.py draft-acceptance \
+    --catalog-repo "$catalog_repo" \
+    --review-bundle "$private_root/round-001" --review-bundle-sha256 "$round_sha256" \
+    --accepted-on "$accepted_on" --accept "$case_id" "$claim_sha256" "$reason" \
+    > "$acceptance"
+)
+```
+
+After a successful draft, run `sha256sum -- "$acceptance"` and retain the
+digest as `acceptance_sha256` for staging. Drafting derives the case evidence
+digest from the verified round, checks the proposed decisions against the
+pinned catalog and any prior candidate, and writes the JSON to stdout. The
+separate `stage` command creates the candidate.
+
+You can also create a private acceptance JSON file manually with `format` set to
 `TokenForgePrivateAudienceAcceptance`, integer `schemaVersion` 1, the
 `reviewBundleSha256`, and an ISO date `acceptedOn` on or after the review
 date. Every entry in `decisions` supplies the exact `caseId`, the
@@ -289,7 +318,7 @@ Prepare a follow-up round from the exact review bundle that backed the
 previous candidate. Keep the same public catalog pin for the candidate
 chain or use the rebase procedure below when it advances. Pass
 `--previous-candidate` and `--previous-candidate-sha256` to
-`cases --actionable`, `stage` and `verify`. The previous candidate stays
+`cases --actionable`, `draft-acceptance`, `stage` and `verify`. The previous candidate stays
 available as its own trusted snapshot and has an independently retained
 digest.
 
@@ -307,9 +336,11 @@ and check its exact pin and hashes against the new `rollback.json`.
 Prepare the next review round with the new public commit and use the
 previous candidate's review round as `--previous`. The new commit must
 descend from the earlier public pin. Use `--rebase` with the previous
-candidate flags when staging or verifying. To carry decisions without a
-new readback, use an acceptance file with the new round digest and an empty
-`decisions` array.
+candidate flags when drafting, staging or verifying. To carry decisions without
+a new readback, pass `--rebase` with the previous candidate flags and an explicit
+`--accepted-on`, omitting `--accept`. This drafts an acceptance with the new
+round digest and an empty `decisions` array. Drafting a follow-up or rebase
+imports the pinned previous bundle into temporary Git storage for verification.
 
 The candidate starts from the new public tree and reapplies only the
 previously reviewed private audience fields. If a reviewed AppId has left

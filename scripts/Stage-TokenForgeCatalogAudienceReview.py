@@ -9,10 +9,11 @@ from datetime import datetime, time, timezone
 from importlib import import_module
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 from tokenforge_catalog_candidate import candidate_commit, compact_json, git_write
-from tokenforge_offline_catalog import CATALOG_PATHS, OfflineCatalog, decode, read_blob
+from tokenforge_offline_catalog import CATALOG_PATHS, OfflineCatalog, app_id_is_canonical, decode, read_blob
 
 rounds = import_module('Run-TokenForgeCatalogReview')
 ERROR = rounds.ReviewInputError
@@ -307,12 +308,48 @@ def preflight(args):
                 'blockedCount': len(context.rebase_rows) - len(context.carried), 'decisions': context.rebase_rows}
 
 
+def acceptance_selection(acceptance, args, case_rows, as_of):
+    day, selected = selected_claims(acceptance, args.review_bundle_sha256, case_rows, allow_empty=args.rebase)
+    if day < as_of:
+        raise ERROR('An acceptance cannot predate the review round')
+    return day, selected
+
+
+def draft_acceptance(args):
+    base, receipt, current, cases, as_of = inputs(args)
+    case_pins = {case['caseId']: case['evidenceSha256'] for case in cases}
+    if not (0 if args.rebase else 1) <= len(args.accept) <= 100:
+        raise ERROR('Select 1 to 100 exact cases, or request a carry-only rebase')
+    decisions = []
+    for identity, claim, reason in args.accept:
+        app, _, field = identity.partition('/')
+        if (field != 'SignInAudience' or not app_id_is_canonical(app) or not rounds.SHA256.fullmatch(claim)
+                or identity not in case_pins):
+            raise ERROR('Each selection must identify an exact verified audience case and claim digest')
+        decisions.append({'caseId': identity, 'caseEvidenceSha256': case_pins[identity],
+                          'claimSha256': claim, 'reason': reason})
+    acceptance = {'format': 'TokenForgePrivateAudienceAcceptance', 'schemaVersion': 1,
+                  'reviewBundleSha256': args.review_bundle_sha256, 'acceptedOn': args.accepted_on,
+                  'decisions': decisions}
+    day, selected = acceptance_selection(acceptance, args, cases, as_of)
+    raw = rounds.encoded(acceptance)
+    if len(raw) > rounds.MAX_RECEIPT:
+        raise ERROR('Draft acceptance exceeds the acceptance file size limit')
+    with candidate_parent(args, base, receipt, current, None) as context:
+        documents, _ = candidate_documents(context, selected, rounds.digest(raw), day)
+        # Exercise the same audit construction, including its cohort check, without creating a commit.
+        hashes = {name: receipt['files'][f'snapshot/{name}'] for name in CATALOG_PATHS}
+        candidate_audit(current, context.parent.commit, hashes, documents, selected, day, context.prior)
+        entry = context.parent._read('ls-tree', context.parent.commit, '--', EVIDENCE)
+        if entry.startswith(b'100644 ') and compact_json(documents[2]) + b'\n' == read_blob(context.parent, EVIDENCE)[0]:
+            raise ERROR('The candidate would leave the parent audience evidence unchanged')
+    return raw
+
+
 def stage(args, output):
     base, receipt, current, case_rows, as_of = inputs(args)
     raw = rounds.file_bytes(args.acceptance, rounds.MAX_RECEIPT, args.acceptance_sha256)
-    day, selected = selected_claims(decode(raw), args.review_bundle_sha256, case_rows, allow_empty=args.rebase)
-    if day < as_of:
-        raise ERROR('An acceptance cannot predate the review round')
+    day, selected = acceptance_selection(decode(raw), args, case_rows, as_of)
     with candidate_parent(args, base, receipt, current, output.parent) as context:
         documents, changes = candidate_documents(context, selected, args.acceptance_sha256, day)
         revision = candidate_commit(context.parent, documents, {2},
@@ -356,10 +393,7 @@ def verify(args, root, pin):
     def read(name):
         return rounds.file_bytes(root / name, rounds.MAX_FILE, actual[name])
 
-    day, selected = selected_claims(decode(read('acceptance.json')), args.review_bundle_sha256, cases,
-                                    allow_empty=args.rebase)
-    if day < as_of:
-        raise ERROR('An acceptance cannot predate the review round')
+    day, selected = acceptance_selection(decode(read('acceptance.json')), args, cases, as_of)
     revision = outer['candidateCommit']
     with candidate_parent(args, base, receipt, current, None) as context:
         if outer['parentCommit'] != context.parent.commit:
@@ -385,11 +419,18 @@ def verify(args, root, pin):
             'changedApps': len(changes), 'rollback': context.rollback}
 
 
+class DraftArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error('Invalid draft-acceptance arguments. See draft-acceptance --help.')
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    # argparse can include raw argv in an error. Keep draft reasons private even on a syntax error.
+    parser_type = DraftArgumentParser if sys.argv[1:2] == ['draft-acceptance'] else argparse.ArgumentParser
+    parser = parser_type(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for mode in ('stage', 'verify', 'preflight'):
-        command = commands.add_parser(mode)
+    for mode in ('stage', 'verify', 'preflight', 'draft-acceptance'):
+        command = commands.add_parser(mode, allow_abbrev=mode != 'draft-acceptance')
         command.add_argument('--catalog-repo', type=Path, default=Path('.'))
         command.add_argument('--review-bundle', type=Path, required=True)
         command.add_argument('--review-bundle-sha256', required=True)
@@ -406,12 +447,22 @@ def main():
         elif mode == 'verify':
             command.add_argument('--candidate', type=Path, required=True)
             command.add_argument('--candidate-sha256', required=True)
+        elif mode == 'draft-acceptance':
+            command.add_argument('--accepted-on', required=True, metavar='YYYY-MM-DD')
+            command.add_argument('--accept', action='append', nargs=3, default=[],
+                                 metavar=('CASE_ID', 'CLAIM_SHA256', 'REASON'))
     args = parser.parse_args()
     if bool(args.previous_candidate) != bool(args.previous_candidate_sha256):
         parser.error('Supply --previous-candidate and --previous-candidate-sha256 together')
     if args.command == 'preflight' and not args.previous_candidate:
         parser.error('Preflight requires the pinned previous candidate')
     try:
+        if args.command == 'draft-acceptance':
+            raw = draft_acceptance(args)
+            # Close this buffer before reporting success so a failed write is handled here.
+            with open(sys.stdout.fileno(), 'wb', closefd=False) as output:
+                output.write(raw)
+            return
         if args.command == 'stage':
             result = rounds.output_transaction(args.output, lambda output: stage(args, output))
         elif args.command == 'verify':
@@ -422,6 +473,8 @@ def main():
     except ERROR as exc:
         parser.exit(1, f'error: {exc}\n')
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError):
+        if args.command == 'draft-acceptance':
+            parser.exit(1, 'error: draft inputs failed verification or stdout could not be written\n')
         parser.exit(1, 'error: candidate inputs failed verification or local Git staging\n')
 
 

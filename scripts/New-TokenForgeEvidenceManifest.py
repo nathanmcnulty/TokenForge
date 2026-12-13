@@ -2,10 +2,12 @@
 """Seal a private Linux evidence staging directory with a GNU SHA-256 manifest."""
 
 from contextlib import closing
+import errno
 import hashlib
 from importlib import import_module
 import json
 import os
+import secrets
 import sys
 
 
@@ -14,11 +16,123 @@ archive = import_module("Verify-TokenForgeEvidenceArchive")
 
 # Linux pathname arguments allow 4096 bytes including the terminating NUL.
 LINUX_PATH_MAX = 4096
+UNSUPPORTED = {errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL}
+MISSING_PROC = {errno.ENOENT, errno.ENOTDIR}
 
 
 def manifest_name(path):
     escaped = path.replace(b"\\", b"\\\\").replace(b"\n", b"\\n").replace(b"\r", b"\\r")
     return (b"\\" if escaped != path else b""), b"./" + escaped
+
+
+def write_manifest(fd, records):
+    digest = hashlib.sha256()
+    with os.fdopen(fd, "wb", closefd=False) as stream:
+        os.fchmod(fd, 0o600)
+        for _, record in records:
+            stream.write(record)
+            digest.update(record)
+        stream.flush()
+        os.fsync(fd)
+    return digest.hexdigest()
+
+
+def proc_reference_missing(source):
+    try:
+        os.stat(source)
+    except OSError as error:
+        if error.errno in MISSING_PROC:
+            return True
+        raise
+    return False
+
+
+def link_manifest(source, directory, **kwargs):
+    try:
+        os.link(source, archive.MANIFEST, dst_dir_fd=directory, **kwargs)
+    except FileExistsError:
+        raise archive.VerificationError("manifest already exists") from None
+
+
+def publish_unnamed(directory, records):
+    # The inode stays off the inventory until linkat follows its procfs fd
+    # reference. None indicates that the publication mechanism is unavailable.
+    flag = getattr(os, "O_TMPFILE", 0)
+    if not flag:
+        return None
+    try:
+        fd = os.open(b".", flag | os.O_WRONLY, 0o600, dir_fd=directory)
+    except OSError as error:
+        if error.errno in UNSUPPORTED:
+            return None
+        raise
+    try:
+        digest = write_manifest(fd, records)
+        source = f"/proc/self/fd/{fd}"
+        try:
+            link_manifest(source, directory, follow_symlinks=True)
+        except OSError as error:
+            if error.errno in UNSUPPORTED or (
+                error.errno in MISSING_PROC and proc_reference_missing(source)
+            ):
+                return None
+            raise
+        return digest
+    finally:
+        os.close(fd)
+
+
+def require_identity(directory, name, expected):
+    current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if not os.path.samestat(current, expected):
+        raise archive.VerificationError("temporary manifest entry changed")
+
+
+def publish_named(directory, records):
+    parent = os.open(b"..", archive.DIRECTORY_FLAGS, dir_fd=directory)
+    try:
+        stage_stat = os.fstat(directory)
+        parent_stat = os.fstat(parent)
+        if os.path.samestat(stage_stat, parent_stat) or parent_stat.st_dev != stage_stat.st_dev:
+            raise archive.VerificationError("manifest fallback requires a separate same-filesystem parent")
+        # A bind-mounted parent can alias a directory below staging.
+        for _ in archive.payload_files(directory, excluded_directory=parent_stat):
+            pass
+
+        scratch = ".tokenforge-manifest-" + secrets.token_hex(16)
+        os.mkdir(scratch, mode=0o700, dir_fd=parent)
+        scratch_stat = os.stat(scratch, dir_fd=parent, follow_symlinks=False)
+        try:
+            temporary = os.open(scratch, archive.DIRECTORY_FLAGS, dir_fd=parent)
+            try:
+                if not os.path.samestat(os.fstat(temporary), scratch_stat):
+                    raise archive.VerificationError("temporary manifest directory changed")
+                name = b"manifest"
+                fd = os.open(
+                    name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o600, dir_fd=temporary,
+                )
+                try:
+                    file_stat = os.fstat(fd)
+                    try:
+                        digest = write_manifest(fd, records)
+                        require_identity(temporary, name, file_stat)
+                        link_manifest(
+                            name, directory, src_dir_fd=temporary, follow_symlinks=False,
+                        )
+                        return digest
+                    finally:
+                        require_identity(temporary, name, file_stat)
+                        os.unlink(name, dir_fd=temporary)
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(temporary)
+        finally:
+            require_identity(parent, scratch, scratch_stat)
+            os.rmdir(scratch, dir_fd=parent)
+    finally:
+        os.close(parent)
 
 
 def seal(path):
@@ -49,29 +163,11 @@ def seal(path):
                 records.append((relative_path, marker + digest + b"  " + encoded + b"\n"))
         records.sort()
 
-        manifest_digest = hashlib.sha256()
-        # O_TMPFILE keeps the inode off the inventory until the no-clobber link.
-        # linkat follows the procfs fd reference without AT_EMPTY_PATH privileges.
-        fd = os.open(b".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=directory)
-        try:
-            with os.fdopen(fd, "wb", closefd=False) as stream:
-                os.fchmod(fd, 0o600)
-                for _, record in records:
-                    stream.write(record)
-                    manifest_digest.update(record)
-                stream.flush()
-                os.fsync(fd)
-            try:
-                os.link(
-                    f"/proc/self/fd/{fd}", archive.MANIFEST,
-                    dst_dir_fd=directory, follow_symlinks=True,
-                )
-            except FileExistsError:
-                raise archive.VerificationError("manifest already exists") from None
-        finally:
-            os.close(fd)
+        manifest_digest = publish_unnamed(directory, records)
+        if manifest_digest is None:
+            manifest_digest = publish_named(directory, records)
     return {
-        "manifest_sha256": manifest_digest.hexdigest(),
+        "manifest_sha256": manifest_digest,
         "file_count": len(records),
         "bytes_verified": total,
     }
@@ -83,6 +179,7 @@ def main():
     )
     parser.add_argument("staging_directory")
     args = parser.parse_args()
+    os.umask(0o077)
     try:
         if not args.staging_directory:
             raise archive.VerificationError("staging directory is required")

@@ -1,5 +1,46 @@
 # Report gaps in the published application catalog
 
+## Run policy-based public ingestion
+
+Run `Invoke-TokenForgePublicCatalogIngestion.py` from a trusted local Linux
+checkout with the reviewed PowerShell 7.6.7 runtime on `PATH` and the complete
+approved Linux catalog projector package. Give each run a fresh directory under
+a private output root. The command reads the current `discovery-data` tip,
+checks all three public source file histories, downloads changed files by exact
+revision, and runs the same pinned-capture comparison used for review.
+
+```bash
+python3 -B scripts/Invoke-TokenForgePublicCatalogIngestion.py \
+  --repo /path/to/trusted-checkout --native /path/to/approved-package/tokenforge \
+  --output /private/ingestion/run-2026-12-15T060000Z
+```
+
+Policy v1 accepts up to 25 new exact AppIds per run. Each needs one projected
+EntraDocs claim from the configured public source with a plain display name
+and a resource-candidate flag. The entries are published as pending in the
+non-verified partition and carry the source revision and capture hash. Changes
+to existing records, removals, unsupported claims and over-limit batches go
+into `deferred.json`. The verified partition and ownership evidence remain
+outside the admission policy. Future runs can proceed when earlier cases are
+deferred. Source stamps advance through the normal catalog reconciliation path,
+so this additive workflow may compare the same input again. Already admitted
+IDs are excluded from new additions on reruns.
+
+The default prepares a local candidate. After enabling a local runner with
+authorized Git access to the catalog data branch, add `--publish` to apply
+the policy and publish one exact candidate without per-entry review. Use a
+fresh output directory for retries. The publisher verifies the generated diff
+digest, checks the expected remote parent, and confirms the resulting ref. The
+command records the candidate and review digest before attempting publication.
+If the push outcome is unclear, check the public ref against `candidate.json`
+before retrying. Output directories retain the captures, comparison, policy
+decisions, and publication result for audit. Schedule this command locally with
+the runner's existing Git identity and preserve its exit status for monitoring.
+
+To qualify the policy offline, supply `--baseline-commit`, `--observations`,
+and `--captures` using retained evidence. Offline runs are limited to local
+candidate creation.
+
 ## Publish a reviewed catalog update
 
 Publish the public application catalog to `discovery-data` in the existing

@@ -32,7 +32,7 @@ def load_tool(name):
 review = load_tool('Review-TokenForgeAppIdBatch')
 publisher = load_tool('Publish-TokenForgePublicCatalog')
 ISSUE = 151
-CONFIG_FIELDS = {'tenantId', 'clientId', 'modulePath', 'passkeyPath', 'xdrModulePath',
+CONFIG_FIELDS = {'tenantId', 'clientId', 'modulePath', 'passkeyPath',
                  'redirectUri', 'issueNodeId', 'issuer'}
 PRINCIPAL_FIELDS = {'principalId', 'principalName'}
 OUTCOMES = {'MicrosoftOwner', 'Missing', 'ManagedIdentity', 'OtherPrincipalType',
@@ -62,7 +62,7 @@ def load_config(path):
     if len(raw) > 16384:
         raise ValueError('Configuration exceeds 16 KiB')
     config = decode(raw)
-    if (not isinstance(config, dict) or config.keys() - PRINCIPAL_FIELDS != CONFIG_FIELDS
+    if (not isinstance(config, dict) or config.keys() - PRINCIPAL_FIELDS - {'xdrModulePath'} != CONFIG_FIELDS
             or len(config.keys() & PRINCIPAL_FIELDS) != 1):
         raise ValueError('Unexpected configuration fields')
     if (not all(app_id_is_canonical(config[key]) for key in ('tenantId', 'clientId'))
@@ -72,9 +72,10 @@ def load_config(path):
             or not re.fullmatch(r'[A-Za-z0-9_=-]{1,128}', config['issueNodeId'])
             or config['redirectUri'] != 'https://login.microsoftonline.com/common/oauth2/nativeclient'):
         raise ValueError('Invalid identity or callback configuration')
-    for key in ('modulePath', 'passkeyPath', 'xdrModulePath'):
+    for key in ('modulePath', 'passkeyPath'):
         if not Path(config[key]).is_absolute():
             raise ValueError('Use absolute installation and passkey paths')
+    config.pop('xdrModulePath', None)
     return config
 
 

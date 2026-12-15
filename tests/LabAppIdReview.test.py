@@ -25,7 +25,7 @@ class LabReviewTests(unittest.TestCase):
         self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.config = {'tenantId': APP, 'principalId': SECOND, 'clientId': THIRD,
                        'modulePath': str(self.state / 'Fixture.psm1'), 'passkeyPath': '/unused/passkey.json',
-                       'xdrModulePath': '/unused/XDRInternals.psd1', 'issueNodeId': 'fixture',
+                       'issueNodeId': 'fixture',
                        'issuer': 'fixture', 'redirectUri': 'https://login.microsoftonline.com/common/oauth2/nativeclient'}
 
     def test_partial_read_keeps_completed_findings_and_retries_the_remaining_id(self):
@@ -65,12 +65,28 @@ class LabReviewTests(unittest.TestCase):
         module = Path(self.config['modulePath'])
         module.write_text(r'''
 $script:MicrosoftOwnerTenants = @('11111111-1111-1111-1111-111111111111')
+Add-Type -TypeDefinition @'
+namespace TokenForge.Core
+{
+    public sealed class SoftwarePasskey : System.IDisposable
+    {
+        public static bool SupportsSharedCounter => true;
+        public static SoftwarePasskey Open(string path) => new SoftwarePasskey();
+        public Session Authenticate(System.Threading.CancellationToken cancellation) => new Session();
+        public void Dispose() {}
+    }
+    public sealed class Session : System.IDisposable
+    {
+        public System.Security.SecureString Cookie { get; } = new System.Security.SecureString();
+        public string CookieName => "ESTSAUTHPERSISTENT";
+        public void Dispose() => Cookie.Dispose();
+    }
+}
+'@
 function Get-TokenForgeFingerprint($value) { $value }
 function ConvertFrom-TokenForgeJwtPayload($AccessToken) { @{oid = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'} }
-function Get-TokenForgeEstsCookie($PasskeyPath, $XdrModulePath) {
-    ConvertTo-SecureString 'synthetic-only' -AsPlainText -Force
-}
-function Get-TokenForgeToken($Request, $EstsAuth, $WarningAction) {
+function Get-TokenForgeToken($Request, $EstsAuth, $CookieName, $WarningAction) {
+    if ($EstsAuth -isnot [securestring] -or $CookieName -cne 'ESTSAUTHPERSISTENT') { throw 'Expected native session' }
     $scopes = @('User.Read', 'Application.Read.All')
     if ($Request.Tenant.StartsWith('d')) { $scopes += 'Application.ReadWrite.All' }
     [pscustomobject]@{AccessToken = (ConvertTo-SecureString 'synthetic-token' -AsPlainText -Force)
@@ -91,7 +107,7 @@ function Invoke-TokenForgeGraph($AccessToken, $Uri, [switch]$AllowNotFound) {
     @{appId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; servicePrincipalType = 'Application'
       appOwnerOrganizationId = '11111111-1111-1111-1111-111111111111'; signInAudience = 'AzureADMyOrg'}
 }
-Export-ModuleMember -Function Get-TokenForgeEstsCookie, Get-TokenForgeToken
+Export-ModuleMember -Function Get-TokenForgeToken
 ''')
         rows = lab.readback(self.state, self.config, [APP])
         self.assertEqual(lab.validate_rows(rows, [APP]),

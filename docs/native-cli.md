@@ -204,6 +204,13 @@ It runs without PowerShell, returns only the usual sanitized token metadata, and
 neither the cookie nor access/refresh tokens. Explicit software-passkey profile login is described below; enrollment and implicit passkey login
 use the existing PowerShell workflow.
 
+For a local software credential that uses a nonzero signature counter, the
+native signer reserves the next value in the same `.browser-counter` file used
+by the Chromium sample. It saves the reservation before submitting the signed
+assertion and retains it if sign-in fails. Use the same credential path for
+both signers and run their sign-ins sequentially. Credentials with zero in
+both records continue to send zero.
+
 The flow is:
 
 1. Import the explicitly supplied local P-256 software key and credential metadata.

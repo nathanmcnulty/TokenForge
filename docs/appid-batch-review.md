@@ -8,16 +8,16 @@ Run `Invoke-TokenForgeLabAppIdReview.py` from cron on the Linux Paseo host. The
 worker reads open issue #151 and the current public `discovery-data` commit,
 skips already verified AppIDs, and selects up to five due IDs by default
 (maximum ten). An empty batch exits before Entra sign-in. The worker runs
-PowerShell noninteractively and uses the existing TokenForge software-passkey
-adapter in memory. It confirms the configured tenant and principal, validates
+PowerShell noninteractively and uses TokenForge's native software-passkey
+signer in memory. It confirms the configured tenant and principal, validates
 the client and delegated scopes, and confirms the identity with Graph `/me`
 before looking up exact application IDs. The approved public client must
 already have delegated `User.Read` and `Application.Read.All`. The worker
 refuses a Graph token with any additional delegated scopes.
 
 Use Python 3.10+, PowerShell 7.6+, a trusted Git checkout and an installed
-TokenForge module with its credential assembly. Configure an approved local
-software passkey and the trusted XDRInternals module. Put the settings JSON at
+TokenForge module with a shared-counter-capable credential assembly. Configure
+an approved local software passkey. Put the settings JSON at
 mode `0600` and use a private, owned `0700` state directory outside the
 checkout. Copy the issue's public GitHub API `node_id` into `issueNodeId` and
 set the exact authorized lab tenant ID, user's object ID and preauthorized
@@ -26,7 +26,10 @@ approved account is identified by its user principal name. The worker matches
 it to Graph `/me` before any candidate lookup. The client must support the
 Microsoft native callback shown here.
 Supply credential paths only. Keep the passkey's private key in its existing
-file and use the private permissions required by the TokenForge adapter.
+file and use the private permissions required by the TokenForge signer.
+When sharing a credential with Chromium, use the same credential path so
+both signers see the same `.browser-counter` file. Run Chromium and
+PowerShell sign-ins sequentially when they share a credential.
 
 ```json
 {
@@ -37,7 +40,6 @@ file and use the private permissions required by the TokenForge adapter.
   "issueNodeId": "<GitHub issue node ID>",
   "issuer": "<approved evidence producer name>",
   "modulePath": "/absolute/installed/TokenForge.psd1",
-  "xdrModulePath": "/absolute/installed/XDRInternals.psd1",
   "passkeyPath": "/absolute/private/passkey.json"
 }
 ```

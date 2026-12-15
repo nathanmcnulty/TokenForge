@@ -9,7 +9,7 @@ $PSDefaultParameterValues = @{Disabled = $true}
 $DebugPreference = $VerbosePreference = $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
 
-$cookie = $token = $null
+$signer = $session = $token = $null
 $phase = 'Configuration'
 try {
     $request = Get-Content -LiteralPath $RequestPath -Raw | ConvertFrom-Json -AsHashtable
@@ -31,7 +31,7 @@ try {
         }
     }
     if (@($ids | Select-Object -Unique).Count -ne $ids.Count) { throw 'Duplicate AppId.' }
-    foreach ($key in @('modulePath', 'passkeyPath', 'xdrModulePath')) {
+    foreach ($key in @('modulePath', 'passkeyPath')) {
         if ($config[$key] -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($config[$key])) {
             throw 'Expected an absolute installation or credential path.'
         }
@@ -41,6 +41,9 @@ try {
         throw 'Expected the registered Microsoft native client callback.'
     }
     $module = Import-Module -Name $config['modulePath'] -PassThru -WarningAction SilentlyContinue
+    if (-not [TokenForge.Core.SoftwarePasskey]::SupportsSharedCounter) {
+        throw 'The installed TokenForge runtime does not support shared passkey counters.'
+    }
     $graph = '00000003-0000-0000-c000-000000000000'
     $scopes = @('User.Read', 'Application.Read.All')
     $plan = [pscustomobject]@{
@@ -49,9 +52,10 @@ try {
         OAuthScopes = @($scopes | ForEach-Object { "$graph/$_" }); Spa = $false; Discovery = $false
     }
     $phase = 'PasskeyAuthentication'
-    $cookie = Get-TokenForgeEstsCookie -PasskeyPath $config['passkeyPath'] -XdrModulePath $config['xdrModulePath']
+    $signer = [TokenForge.Core.SoftwarePasskey]::Open($config['passkeyPath'])
+    $session = $signer.Authenticate([Threading.CancellationToken]::None)
     $phase = 'GraphAuthorization'
-    $token = Get-TokenForgeToken -EstsAuth $cookie -Request $plan -WarningAction SilentlyContinue
+    $token = Get-TokenForgeToken -EstsAuth $session.Cookie -CookieName $session.CookieName -Request $plan -WarningAction SilentlyContinue
     $phase = 'IdentityBinding'
     $result = & $module {
         param($config, $ids, $token, $plan, $guidPattern)
@@ -108,5 +112,6 @@ try {
         if ($token.AccessToken) { $token.AccessToken.Dispose() }
         if ($token.RefreshToken) { $token.RefreshToken.Dispose() }
     }
-    if ($cookie) { $cookie.Dispose() }
+    if ($session) { $session.Dispose() }
+    if ($signer) { $signer.Dispose() }
 }

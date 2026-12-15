@@ -2,6 +2,67 @@
 
 The local reviewer reconciles a saved TokenForge issue snapshot with an exact catalog commit and retained evidence. It keeps published catalog dispositions, local findings, and operator attention separate. Run it after a new snapshot or reviewed evidence arrives. The initial import records the batch. Subsequent runs surface material changes, such as an exact ownership finding, a managed identity, an authoritative audience, or a changed public claim. Issue labels and aggregate observations remain provenance.
 
+## Run the read-only lab worker on Paseo
+
+Run `Invoke-TokenForgeLabAppIdReview.py` from cron on the Linux Paseo host. The
+worker reads open issue #151 and the current public `discovery-data` commit,
+skips already verified AppIDs, and selects up to five due IDs by default
+(maximum ten). An empty batch exits before Entra sign-in. The worker runs
+PowerShell noninteractively and uses the existing TokenForge software-passkey
+adapter in memory. It confirms the configured tenant and principal, validates
+the client and delegated scopes, and confirms the identity with Graph `/me`
+before looking up exact application IDs. The approved public client must
+already have delegated `User.Read` and `Application.Read.All`. The worker
+refuses a Graph token with any additional delegated scopes.
+
+Use Python 3.10+, PowerShell 7.6+, a trusted Git checkout and an installed
+TokenForge module with its credential assembly. Configure an approved local
+software passkey and the trusted XDRInternals module. Put the settings JSON at
+mode `0600` and use a private, owned `0700` state directory outside the
+checkout. Copy the issue's public GitHub API `node_id` into `issueNodeId` and
+set the exact authorized lab tenant ID, user's object ID and preauthorized
+client ID. The client must support the Microsoft native callback shown here.
+Supply credential paths only. Keep the passkey's private key in its existing
+file and use the private permissions required by the TokenForge adapter.
+
+```json
+{
+  "tenantId": "<lab tenant GUID>",
+  "principalId": "<approved lab user object GUID>",
+  "clientId": "<preauthorized public client GUID>",
+  "redirectUri": "https://login.microsoftonline.com/common/oauth2/nativeclient",
+  "issueNodeId": "<GitHub issue node ID>",
+  "issuer": "<approved evidence producer name>",
+  "modulePath": "/absolute/installed/TokenForge.psd1",
+  "xdrModulePath": "/absolute/installed/XDRInternals.psd1",
+  "passkeyPath": "/absolute/private/passkey.json"
+}
+```
+
+Use the same command for a bounded manual check and cron. For example, this
+local crontab entry runs hourly on the host's configured timezone. Use a
+service account and PATH that can read the approved modules and credential
+file. Route the JSON summary and nonzero exit status to local monitoring.
+
+```cron
+PATH=/usr/local/bin:/usr/bin:/bin
+17 * * * * /usr/bin/python3 -B /checkout/scripts/Invoke-TokenForgeLabAppIdReview.py --repo /checkout --config /private/lab/settings.json --state-dir /private/lab/runs
+```
+
+Exit 0 means the batch completed or no work was due. On a lookup failure the
+worker saves the completed prefix and exits 2. A later run retries the remaining
+IDs. Setup and authentication failures exit 1. A local lock prevents concurrent
+runs. Recent Microsoft-owner and managed-identity findings have a 30-day
+cooldown. Other completed lookups have a seven-day cooldown.
+
+The private run directory contains the issue snapshot, a minimized readback
+receipt and an **unsigned** draft for the existing evidence format. Microsoft
+ownership, recognized configured audience, and managed identity can produce
+draft bindings. Missing or inconclusive lookups are retained as observations.
+Sign and admit eligible drafts with the separately trusted review signer before
+staging catalog changes. The worker performs read-only Graph calls for its
+fixed readback, and keeps tenant object IDs, passkeys and tokens out of receipts.
+
 ## Deliver a job
 
 Use Python 3.10 or later on Linux and a Git checkout containing the catalog objects. Keep the inbox, approved signer list, and state database in a private local directory. Use a separate state database per issue. Place the input files first, then atomically rename the finished manifest to a unique, chronologically sortable `*.job.json` filename in the inbox. Run the same command from a local service or manually.

@@ -32,8 +32,9 @@ def load_tool(name):
 review = load_tool('Review-TokenForgeAppIdBatch')
 publisher = load_tool('Publish-TokenForgePublicCatalog')
 ISSUE = 151
-CONFIG_FIELDS = {'tenantId', 'principalId', 'clientId', 'modulePath', 'passkeyPath', 'xdrModulePath',
+CONFIG_FIELDS = {'tenantId', 'clientId', 'modulePath', 'passkeyPath', 'xdrModulePath',
                  'redirectUri', 'issueNodeId', 'issuer'}
+PRINCIPAL_FIELDS = {'principalId', 'principalName'}
 OUTCOMES = {'MicrosoftOwner', 'Missing', 'ManagedIdentity', 'OtherPrincipalType',
             'OwnerUnavailable', 'OwnerOutsideRegistry'}
 AUDIENCES = {'AzureADMyOrg', 'AzureADMultipleOrgs', 'AzureADandPersonalMicrosoftAccount',
@@ -61,9 +62,12 @@ def load_config(path):
     if len(raw) > 16384:
         raise ValueError('Configuration exceeds 16 KiB')
     config = decode(raw)
-    if not isinstance(config, dict) or set(config) != CONFIG_FIELDS:
+    if (not isinstance(config, dict) or config.keys() - PRINCIPAL_FIELDS != CONFIG_FIELDS
+            or len(config.keys() & PRINCIPAL_FIELDS) != 1):
         raise ValueError('Unexpected configuration fields')
-    if (not all(app_id_is_canonical(config[key]) for key in ('tenantId', 'principalId', 'clientId'))
+    if (not all(app_id_is_canonical(config[key]) for key in ('tenantId', 'clientId'))
+            or ('principalId' in config and not app_id_is_canonical(config['principalId']))
+            or ('principalName' in config and not re.fullmatch(r'[^@\s]{1,160}@[^@\s]{1,159}', config['principalName']))
             or not re.fullmatch(r'[A-Za-z0-9_.@-]{1,100}', config['issuer'])
             or not re.fullmatch(r'[A-Za-z0-9_=-]{1,128}', config['issueNodeId'])
             or config['redirectUri'] != 'https://login.microsoftonline.com/common/oauth2/nativeclient'):
@@ -178,8 +182,8 @@ def run(args):
         except FileExistsError:
             pass
         private_path(db)
-        identity = hashlib.sha256('/'.join(config[key] for key in
-                                  ('tenantId', 'principalId', 'clientId')).encode()).hexdigest()
+        principal = config.get('principalId') or config['principalName'].casefold()
+        identity = hashlib.sha256('/'.join((config['tenantId'], principal, config['clientId'])).encode()).hexdigest()
         now = datetime.now(timezone.utc).replace(microsecond=0)
         with closing(sqlite3.connect(db)) as connection, connection:
             connection.execute('CREATE TABLE IF NOT EXISTS lookups (identity TEXT, app_id TEXT, '

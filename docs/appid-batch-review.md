@@ -21,7 +21,10 @@ software passkey and the trusted XDRInternals module. Put the settings JSON at
 mode `0600` and use a private, owned `0700` state directory outside the
 checkout. Copy the issue's public GitHub API `node_id` into `issueNodeId` and
 set the exact authorized lab tenant ID, user's object ID and preauthorized
-client ID. The client must support the Microsoft native callback shown here.
+client ID. You can supply `principalName` instead of `principalId` when the
+approved account is identified by its user principal name. The worker matches
+it to Graph `/me` before any candidate lookup. The client must support the
+Microsoft native callback shown here.
 Supply credential paths only. Keep the passkey's private key in its existing
 file and use the private permissions required by the TokenForge adapter.
 

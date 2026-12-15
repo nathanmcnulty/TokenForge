@@ -66,6 +66,7 @@ class LabReviewTests(unittest.TestCase):
         module.write_text(r'''
 $script:MicrosoftOwnerTenants = @('11111111-1111-1111-1111-111111111111')
 function Get-TokenForgeFingerprint($value) { $value }
+function ConvertFrom-TokenForgeJwtPayload($AccessToken) { @{oid = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'} }
 function Get-TokenForgeEstsCookie($PasskeyPath, $XdrModulePath) {
     ConvertTo-SecureString 'synthetic-only' -AsPlainText -Force
 }
@@ -81,8 +82,8 @@ function Get-TokenForgeToken($Request, $EstsAuth, $WarningAction) {
             Scopes = $scopes}}
 }
 function Invoke-TokenForgeGraph($AccessToken, $Uri, [switch]$AllowNotFound) {
-    if ($Uri -ceq 'https://graph.microsoft.com/v1.0/me?$select=id') {
-        return @{id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'}
+    if ($Uri -ceq 'https://graph.microsoft.com/v1.0/me?$select=id,userPrincipalName') {
+        return @{id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'; userPrincipalName = 'fixture@example.test'}
     }
     if (-not $AllowNotFound -or $Uri -cne "https://graph.microsoft.com/v1.0/servicePrincipals(appId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')?`$select=appId,servicePrincipalType,appOwnerOrganizationId,signInAudience") {
         throw 'Unexpected lookup URI'
@@ -95,6 +96,13 @@ Export-ModuleMember -Function Get-TokenForgeEstsCookie, Get-TokenForgeToken
         rows = lab.readback(self.state, self.config, [APP])
         self.assertEqual(lab.validate_rows(rows, [APP]),
                          [{'appId': APP, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMyOrg'}])
+        self.config.pop('principalId')
+        self.config['principalName'] = 'fixture@example.test'
+        self.assertEqual(lab.readback(self.state, self.config, [APP]), rows)
+        self.config['principalName'] = 'other@example.test'
+        with self.assertRaises(subprocess.CalledProcessError):
+            lab.readback(self.state, self.config, [APP])
+        self.config['principalName'] = 'fixture@example.test'
         self.config['tenantId'] = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
         with self.assertRaises(subprocess.CalledProcessError) as error:
             lab.readback(self.state, self.config, [APP])

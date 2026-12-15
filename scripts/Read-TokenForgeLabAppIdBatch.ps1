@@ -19,7 +19,13 @@ try {
         throw 'Expected a bounded Linux lookup batch.'
     }
     $guidPattern = '\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z'
-    foreach ($id in (@($config['tenantId'], $config['principalId'], $config['clientId']) + $ids)) {
+    $configurationIds = @($config['tenantId'], $config['clientId'])
+    if ($config.Contains('principalId')) { $configurationIds += $config['principalId'] }
+    if ($config.Contains('principalId') -eq $config.Contains('principalName') -or
+        ($config.Contains('principalName') -and $config['principalName'] -cnotmatch '\A[^@\s]{1,160}@[^@\s]{1,159}\z')) {
+        throw 'Configure exactly one principal binding.'
+    }
+    foreach ($id in ($configurationIds + $ids)) {
         if ($id -isnot [string] -or $id -cnotmatch $guidPattern -or [guid]$id -eq [guid]::Empty) {
             throw 'Expected canonical nonzero GUIDs.'
         }
@@ -48,21 +54,27 @@ try {
     $token = Get-TokenForgeToken -EstsAuth $cookie -Request $plan -WarningAction SilentlyContinue
     $phase = 'IdentityBinding'
     $result = & $module {
-        param($config, $ids, $token, $plan)
+        param($config, $ids, $token, $plan, $guidPattern)
         $claims = $token.TokenClaims
         $tenant = $config['tenantId']
-        $principal = $config['principalId']
+        $payload = ConvertFrom-TokenForgeJwtPayload -AccessToken $token.AccessToken
+        $principal = $payload['oid']
         if (-not $claims -or -not $claims.Readable -or -not $claims.HasDelegatedScopeClaim -or
             $claims.ClientId -cne $plan.ClientId -or
             $claims.Audience -cnotin @($plan.ResourceId, 'https://graph.microsoft.com', 'https://graph.microsoft.com/') -or
             $claims.TenantFingerprint -cne (Get-TokenForgeFingerprint $tenant) -or
+            $principal -cnotmatch $guidPattern -or [guid]$principal -eq [guid]::Empty -or
+            ($config.Contains('principalId') -and $principal -cne $config['principalId']) -or
             $claims.PrincipalFingerprint -cne (Get-TokenForgeFingerprint "$tenant/$principal") -or
             @($claims.Scopes | Where-Object { $_ -cnotin $plan.Scopes }).Count -ne 0 -or
             'Application.Read.All' -cnotin $claims.Scopes -or 'User.Read' -cnotin $claims.Scopes) {
             throw 'Graph credential does not match the configured read-only identity.'
         }
-        $me = Invoke-TokenForgeGraph -AccessToken $token.AccessToken -Uri 'https://graph.microsoft.com/v1.0/me?$select=id'
-        if ($me['id'] -cne $principal) { throw 'Graph account confirmation failed.' }
+        $me = Invoke-TokenForgeGraph -AccessToken $token.AccessToken -Uri 'https://graph.microsoft.com/v1.0/me?$select=id,userPrincipalName'
+        if ($me['id'] -cne $principal -or
+            ($config.Contains('principalName') -and $me['userPrincipalName'] -ine $config['principalName'])) {
+            throw 'Graph account confirmation failed.'
+        }
         $rows = [Collections.Generic.List[object]]::new()
         $failure = $null
         foreach ($id in $ids) {
@@ -86,7 +98,7 @@ try {
             } catch { $failure = 'LookupFailed'; break }
         }
         @{rows = $rows.ToArray(); failure = $failure}
-    } $config $ids $token $plan
+    } $config $ids $token $plan $guidPattern
     $result | ConvertTo-Json -Depth 6 -Compress
 } catch {
     [Console]::Error.WriteLine("Lab AppId verification stopped during $phase. Details suppressed.")

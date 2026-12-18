@@ -32,10 +32,11 @@ def load_tool(name):
 review = load_tool('Review-TokenForgeAppIdBatch')
 publisher = load_tool('Publish-TokenForgePublicCatalog')
 ISSUE = 151
+ISSUE_OWNER_ID = 6653432
 CONFIG_FIELDS = {'tenantId', 'clientId', 'principalName', 'modulePath', 'portalModulePath',
                  'dependencyLockPath', 'passkeyPath',
                  'redirectUri', 'issueNodeId', 'issuer'}
-OPTIONAL_FIELDS = {'principalId', 'passkeyModulePath'}
+OPTIONAL_FIELDS = {'principalId', 'passkeyModulePath', 'registrationLimit', 'registrationClientId'}
 OUTCOMES = {'MicrosoftOwner', 'Missing', 'ManagedIdentity', 'OtherPrincipalType',
             'OwnerUnavailable', 'OwnerOutsideRegistry'}
 AUDIENCES = {'AzureADMyOrg', 'AzureADMultipleOrgs', 'AzureADandPersonalMicrosoftAccount',
@@ -72,6 +73,12 @@ def load_config(path):
             or not re.fullmatch(r'[A-Za-z0-9_=-]{1,128}', config['issueNodeId'])
             or config['redirectUri'] != 'https://login.microsoftonline.com/common/oauth2/nativeclient'):
         raise ValueError('Invalid identity or callback configuration')
+    registration_limit = config.get('registrationLimit', 0)
+    if (type(registration_limit) is not int or not 0 <= registration_limit <= 10
+            or (registration_limit and ('principalId' not in config
+                or not app_id_is_canonical(config.get('registrationClientId'))
+                or config['registrationClientId'] == config['clientId']))):
+        raise ValueError('Registration requires a bounded limit, pinned principal and separate client')
     for key in ('modulePath', 'portalModulePath', 'dependencyLockPath', 'passkeyPath'):
         if not Path(config[key]).is_absolute():
             raise ValueError('Use absolute installation and passkey paths')
@@ -87,7 +94,8 @@ def read_queue(node_id):
     if len(raw) > 262144:
         raise ValueError('Issue snapshot exceeds 256 KiB')
     row = decode(raw)
-    if row.get('node_id') != node_id or row.get('state') != 'open' or 'pull_request' in row:
+    if (row.get('node_id') != node_id or row.get('state') != 'open' or 'pull_request' in row
+            or (row.get('user') or {}).get('id') != ISSUE_OWNER_ID):
         raise ValueError('The pinned review issue is unavailable')
     return {'issue': {key: row[key] for key in ('number', 'html_url', 'updated_at', 'body', 'node_id')}}
 
@@ -116,7 +124,7 @@ def validate_rows(result, selected):
     if not isinstance(result, dict) or result.keys() != {'rows', 'failure'} or not isinstance(result['rows'], list):
         raise ValueError('Invalid lookup response')
     rows, failure = result['rows'], result['failure']
-    if (failure is not None and failure != 'LookupFailed' or len(rows) > len(selected)
+    if (failure is not None and failure not in ('LookupFailed', 'RegistrationUncertain') or len(rows) > len(selected)
             or (failure is None) != (len(rows) == len(selected))):
         raise ValueError('Inconsistent lookup completion')
     for row, expected in zip(rows, selected):
@@ -137,10 +145,10 @@ def write_json(path, document):
     return hashlib.sha256(data).hexdigest()
 
 
-def readback(state, config, selected):
+def readback(state, config, selected, registration_ids=()):
     with tempfile.TemporaryDirectory(prefix='.auth-', dir=state) as work:
         request = Path(work) / 'request.json'
-        write_json(request, {'config': config, 'appIds': selected})
+        write_json(request, {'config': config, 'appIds': selected, 'registrationIds': list(registration_ids)})
         script = Path(__file__).with_name('Read-TokenForgeLabAppIdBatch.ps1')
         result = subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-File', str(script),
                                  '-RequestPath', str(request)], check=True, capture_output=True,
@@ -189,11 +197,33 @@ def run(args):
             connection.execute('CREATE TABLE IF NOT EXISTS lookups (identity TEXT, app_id TEXT, '
                                'next_check TEXT NOT NULL, PRIMARY KEY (identity, app_id))')
             last = dict(connection.execute('SELECT app_id, next_check FROM lookups WHERE identity=?', (identity,)))
+            pending = state / 'registration-pending.json'
+            registration_blocked = config.get('registrationLimit', 0) and (pending.exists() or pending.is_symlink())
             selected = select_batch(queue, verified, last, now.isoformat(), args.limit)
             if not selected:
-                return {'status': 'NoWork', 'lookedUp': 0}
-            result = readback(state, config, selected)
+                result = {'status': 'NoWork', 'lookedUp': 0}
+                if registration_blocked:
+                    result['registrationBlocked'] = True
+                return result
+            registration_ids = [app for app in selected
+                                if queue[app]['source'] in ('sign-in', 'sign-in and provisioning')]
+            registration_ids = registration_ids[:config.get('registrationLimit', 0)]
+            if registration_blocked:
+                registration_ids = []
+            if registration_ids:
+                # Exclusive creation also stops further writes after an interrupted attempt.
+                write_json(pending, {'appIds': registration_ids, 'catalogCommit': catalog_pin, 'startedAt': now.isoformat()})
+                try:
+                    result = readback(state, config, selected, registration_ids)
+                except subprocess.CalledProcessError as exc:
+                    if re.fullmatch(rb'Lab AppId verification stopped during (?:Configuration|PasskeyAuthentication|GraphAuthorization|IdentityBinding)\. Details suppressed\.\r?\n(?:AADSTS[0-9]{4,9}\r?\n)?', exc.stderr or b''):
+                        pending.unlink()
+                    raise
+            else:
+                result = readback(state, config, selected)
             rows = validate_rows(result, selected)
+            if registration_ids and result['failure'] != 'RegistrationUncertain':
+                pending.unlink()
             output = Path(tempfile.mkdtemp(prefix=now.strftime('%Y%m%dT%H%M%SZ-'), dir=state))
             write_json(output / 'issue.json', snapshot)
             checked = datetime.now(timezone.utc).replace(microsecond=0)
@@ -210,8 +240,11 @@ def run(args):
                 # The next selected ID failed. IDs after it were never attempted.
                 checks.append((identity, selected[len(rows)], (checked + timedelta(hours=6)).isoformat()))
             connection.executemany('INSERT OR REPLACE INTO lookups VALUES (?, ?, ?)', checks)
-            return {'status': 'Partial' if result['failure'] else 'Complete', 'lookedUp': len(rows),
-                    'selected': len(selected), 'reviewRecords': len(records), 'run': output.name}
+            summary = {'status': 'Partial' if result['failure'] else 'Complete', 'lookedUp': len(rows),
+                       'selected': len(selected), 'reviewRecords': len(records), 'run': output.name}
+            if registration_blocked or result['failure'] == 'RegistrationUncertain':
+                summary['registrationBlocked'] = True
+            return summary
 
 
 def main():

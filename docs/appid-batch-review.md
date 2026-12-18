@@ -104,6 +104,27 @@ staging catalog changes. The worker performs read-only Graph calls for its
 fixed readback, and keeps tenant object IDs, passkeys and tokens out of receipts.
 The scheduled job never publishes catalog changes.
 
+### Optional ShareMyLabs service-principal resolution
+
+Keep issue discovery on the existing GitHub Actions audit federation. Its
+Graph grants are read-only. Paseo can use a separate public client for
+registration with delegated `User.Read` and `Application.ReadWrite.All`
+consented for the Paseo account. The account also needs an Entra role
+authorized to create the eligible service principals.
+
+Set `registrationClientId` to that client, `principalId` to the exact Paseo
+object ID and `registrationLimit` to an integer from 1 through 10. With the
+default limit of 0 the worker uses its original read-only client. Only exact
+AppIds from sign-in or combined audit rows qualify for registration, and only
+after an exact read returns 404. The worker uses the existing lab registration
+command, grants no consent to candidates, and requires an independent readback
+of Microsoft ownership before producing a verification draft. Provisioning-only
+rows continue through readback.
+
+An unresolved registration leaves `registration-pending.json` in private state.
+Later runs can still read candidates using the original reader. Investigate
+the recorded AppIds in ShareMyLabs and clear the marker only after reconciling
+the effects. Keep the marker and confirmation in the private evidence archive.
 
 ## Deliver a job
 

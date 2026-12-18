@@ -82,6 +82,20 @@ try {
         }
     }
     if (@($ids | Select-Object -Unique).Count -ne $ids.Count) { throw 'Duplicate AppId.' }
+    $registrationIds = $request['registrationIds'] ?? @()
+    if ($registrationIds -isnot [array] -or
+        ($registrationIds.Count -and (-not $principalId -or
+            ($config['registrationLimit'] -isnot [long] -and $config['registrationLimit'] -isnot [int]) -or
+            $config['registrationLimit'] -gt 10 -or $registrationIds.Count -gt $config['registrationLimit'])) -or
+        @($registrationIds | Where-Object { $_ -isnot [string] -or $_ -cnotin $ids }).Count -or
+        @($registrationIds | Select-Object -Unique).Count -ne $registrationIds.Count) {
+        throw 'Unexpected registration cohort.'
+    }
+    if ($registrationIds.Count) {
+        $client = [string]$config['registrationClientId']
+        if ($client -cnotmatch $guidPattern -or [guid]$client -eq [guid]::Empty -or
+            $client -ceq $config['clientId']) { throw 'Expected a separate registration client.' }
+    }
     foreach ($key in @('modulePath', 'passkeyPath', 'portalModulePath', 'dependencyLockPath')) {
         if ($config[$key] -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($config[$key])) {
             throw 'Expected an absolute installation or credential path.'
@@ -100,7 +114,8 @@ try {
         throw 'An authentication dependency could not be loaded.'
     }
     $resource = 'https://graph.microsoft.com'
-    $scopes = @('User.Read', 'Application.Read.All')
+    $appScope = if ($registrationIds.Count) { 'Application.ReadWrite.All' } else { 'Application.Read.All' }
+    $scopes = @('User.Read', $appScope)
     $phase = 'PasskeyAuthentication'
     $session = & $portal {
         param($path)
@@ -141,8 +156,8 @@ try {
         } finally { $transport.Dispose() }
     } finally { $secret.Dispose() }
     $phase = 'IdentityBinding'
-    $result = & $module {
-        param($config, $ids, $token, $resource, $scopes, $principalId, $guidPattern)
+    & $module {
+        param($config, $client, $token, $resource, $scopes, $principalId, $guidPattern)
         $tenant = [string]$config['tenantId']
         $principalName = [string]$config['principalName']
         $payload = ConvertFrom-TokenForgeJwtPayload -AccessToken $token.AccessToken
@@ -153,13 +168,13 @@ try {
         $tokenClient = [string]($payload['appid'] ?? $payload['azp'])
         $audience = [string]$payload['aud']
         if ([string]$payload['tid'] -cne $tenant -or
-            $tokenClient -cne $config['clientId'] -or
+            $tokenClient -cne $client -or
             $audience -cnotin @($resource, "$resource/", '00000003-0000-0000-c000-000000000000') -or
             $principal -cnotmatch $guidPattern -or [guid]$principal -eq [guid]::Empty -or
             ($principalId -and $principal -cne $principalId) -or
             @($granted | Where-Object { $_ -cnotin $scopes -and $_ -cnotin $protocol }).Count -ne 0 -or
-            'Application.Read.All' -cnotin $granted -or 'User.Read' -cnotin $granted) {
-            throw 'Graph credential does not match the configured read-only identity.'
+            @($scopes | Where-Object { $_ -cnotin $granted }).Count) {
+            throw 'Graph credential does not match the configured lab identity and scopes.'
         }
         $me = Invoke-TokenForgeGraph -AccessToken $token.AccessToken -Uri 'https://graph.microsoft.com/v1.0/me?$select=id,userPrincipalName'
         if ($me -isnot [Collections.IDictionary] -or
@@ -167,12 +182,44 @@ try {
             [string]$me['userPrincipalName'] -ine $principalName) {
             throw 'Graph account confirmation failed.'
         }
+    } $config $client $token $resource $scopes $principalId $guidPattern
+    $phase = 'LabReadback'
+    $result = & $module {
+        param($ids, $registrationIds, $token)
         $rows = [Collections.Generic.List[object]]::new()
         $failure = $null
         foreach ($id in $ids) {
+            $attemptedRegistration = $false
             try {
                 $uri = 'https://graph.microsoft.com/v1.0/servicePrincipals(appId=''{0}'')?$select=appId,servicePrincipalType,appOwnerOrganizationId,signInAudience' -f $id
                 $row = Invoke-TokenForgeGraph -AccessToken $token.AccessToken -Uri $uri -AllowNotFound
+                if ($null -eq $row -and $id -cin $registrationIds) {
+                    $application = @{
+                        AppId = $id
+                        OwnerTenantId = $null
+                        Ownership = 'Unverified'
+                        Sources = @(@{Evidence = 'ObservedSignInNotOwnership'})
+                    }
+                    $attemptedRegistration = $true
+                    try {
+                        $null = Register-TokenForgeApplication -GraphToken $token.AccessToken -Application $application `
+                            -ResolveSignInCandidate -Confirm:$false
+                        $row = Invoke-TokenForgeGraph -AccessToken $token.AccessToken -Uri $uri -AllowNotFound
+                        if ($null -eq $row -or $row['appId'] -cne $id -or $row['servicePrincipalType'] -cne 'Application' -or
+                            $row['appOwnerOrganizationId'] -cnotin $script:MicrosoftOwnerTenants) {
+                            throw 'Registration readback did not confirm Microsoft ownership.'
+                        }
+                    } catch {
+                        if ($_.Exception.Data['TokenForgeOutcome'] -eq 'OwnerRejected') {
+                            $rows.Add(@{appId = $id; outcome = 'OwnerOutsideRegistry'; audience = $null})
+                            continue
+                        }
+                        if ($_.Exception.Message -cmatch '^Service principal creation failed \(HTTP (400|403|404)\);') {
+                            $attemptedRegistration = $false
+                        }
+                        throw
+                    }
+                }
                 $audience = $null
                 if ($null -eq $row) { $outcome = 'Missing' }
                 elseif ($row['appId'] -cne $id) { throw 'Graph returned a different AppId.' }
@@ -187,10 +234,13 @@ try {
                     }
                 } else { $outcome = 'OwnerOutsideRegistry' }
                 $rows.Add(@{appId = $id; outcome = $outcome; audience = $audience})
-            } catch { $failure = 'LookupFailed'; break }
+            } catch {
+                $failure = if ($attemptedRegistration) { 'RegistrationUncertain' } else { 'LookupFailed' }
+                break
+            }
         }
         @{rows = $rows.ToArray(); failure = $failure}
-    } $config $ids $token $resource $scopes $principalId $guidPattern
+    } $ids $registrationIds $token
     $result | ConvertTo-Json -Depth 6 -Compress
 } catch {
     [Console]::Error.WriteLine("Lab AppId verification stopped during $phase. Details suppressed.")

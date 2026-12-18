@@ -92,6 +92,33 @@ class LabReviewTests(unittest.TestCase):
             lab.validate_rows({'rows': [{'appId': APP, 'outcome': 'Missing',
                                           'audience': 'AzureADMyOrg'}], 'failure': None}, [APP])
 
+    def test_uncertain_registration_blocks_writes_after_restart_but_not_reads(self):
+        config = self.state / 'config.json'
+        config.touch(mode=0o600)
+        config.write_text(json.dumps(self.config | {'registrationLimit': 1, 'registrationClientId': MICROSOFT}))
+        snapshot = {'issue': {'number': 151, 'html_url': 'https://github.com/nathanmcnulty/TokenForge/issues/151',
+                              'updated_at': '2026-07-01T12:00:00Z', 'body': '<!-- tokenforge-signin-review:v3 -->\n'
+                              f'- `{APP}` | sign-in | audience unknown | publisher unknown\n'
+                              f'- `{SECOND}` | sign-in | audience unknown | publisher unknown'}}
+        args = SimpleNamespace(config=config, state_dir=self.state, repo='unused', limit=1)
+        pending = self.state / 'registration-pending.json'
+
+        def readback(state, settings, selected, registration_ids=()):
+            self.assertTrue(pending.is_file())
+            if registration_ids:
+                self.assertEqual((selected, registration_ids), ([APP], [APP]))
+                return {'rows': [], 'failure': 'RegistrationUncertain'}
+            self.assertEqual(selected, [SECOND])
+            return {'rows': [{'appId': SECOND, 'outcome': 'Missing', 'audience': None}], 'failure': None}
+
+        with (patch.object(lab, 'read_queue', return_value=snapshot),
+              patch.object(lab, 'current_catalog', return_value=('1' * 40, set())),
+              patch.object(lab, 'readback', side_effect=readback)):
+            self.assertTrue(lab.run(args)['registrationBlocked'])
+            self.assertTrue(lab.run(args)['registrationBlocked'])
+            self.assertEqual(lab.run(args), {'status': 'NoWork', 'lookedUp': 0, 'registrationBlocked': True})
+            self.assertEqual(json.loads(pending.read_text())['appIds'], [APP])
+
     def test_config_requires_the_dedicated_identity_and_pinned_auth_paths(self):
         config = self.state / 'config.json'
         config.touch(mode=0o600)
@@ -149,7 +176,8 @@ namespace TokenForge.Core.V0180 {
             if (mode != "Cookie" || cookie != "ESTSAUTHPERSISTENT" || secret.Length == 0 || exchange == null ||
                 plan.ResourceUri != "https://graph.microsoft.com" || plan.OAuthScopes.Length != 2 ||
                 plan.OAuthScopes[0] != "https://graph.microsoft.com/User.Read" ||
-                plan.OAuthScopes[1] != "https://graph.microsoft.com/Application.Read.All") {
+                (plan.OAuthScopes[1] != "https://graph.microsoft.com/Application.Read.All" &&
+                 plan.OAuthScopes[1] != "https://graph.microsoft.com/Application.ReadWrite.All")) {
                 throw new InvalidOperationException("Unexpected authorization request");
             }
             var token = new Token();
@@ -161,6 +189,7 @@ namespace TokenForge.Core.V0180 {
 }
 "@
 $script:MicrosoftOwnerTenants = @('11111111-1111-1111-1111-111111111111')
+$script:Registered = $false
 function ConvertFrom-TokenForgeJwtPayload {
     param([securestring]$AccessToken)
     $text = [Net.NetworkCredential]::new('', $AccessToken).Password
@@ -175,10 +204,20 @@ function Invoke-TokenForgeGraph {
         return @{id = $payload['oid']; userPrincipalName = $payload['upn']}
     }
     if ($AllowNotFound -and $Uri.AbsoluteUri -ceq "https://graph.microsoft.com/v1.0/servicePrincipals(appId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')?`$select=appId,servicePrincipalType,appOwnerOrganizationId,signInAudience") {
+        if ($payload['missing'] -and -not $script:Registered) { return $null }
         return @{appId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; servicePrincipalType = 'Application'
                  appOwnerOrganizationId = '11111111-1111-1111-1111-111111111111'; signInAudience = 'AzureADMyOrg'}
     }
     throw 'Unexpected lookup URI'
+}
+function Register-TokenForgeApplication {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([securestring]$GraphToken, $Application, [switch]$ResolveSignInCandidate)
+    $payload = ConvertFrom-TokenForgeJwtPayload $GraphToken
+    if (-not $ResolveSignInCandidate -or $Application.AppId -cne 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' -or
+        $payload['scp'] -cnotmatch 'Application.ReadWrite.All') { throw 'Unexpected registration' }
+    if ($payload['uncertain']) { throw 'Fixture registration response lost' }
+    $script:Registered = $true
 }
 Export-ModuleMember -Function Invoke-TokenForgeGraph
 ''')
@@ -223,6 +262,18 @@ Export-ModuleMember -Function Invoke-TokenForgeGraph
             lab.readback(self.state, self.config, [APP])
         self.assertIn(b'IdentityBinding', error.exception.stderr)
         self.assertEqual(error.exception.stdout, b'')
+
+        self.config.update(tenantId=APP, registrationLimit=1, registrationClientId=MICROSOFT)
+        token(missing=True)
+        self.assertEqual(lab.readback(self.state, self.config, [APP])['rows'][0]['outcome'], 'Missing')
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            lab.readback(self.state, self.config, [APP], [APP])
+        self.assertIn(b'IdentityBinding', error.exception.stderr)
+        token(appid=MICROSOFT, scp='User.Read Application.ReadWrite.All', missing=True)
+        self.assertEqual(lab.readback(self.state, self.config, [APP], [APP]), rows)
+        token(appid=MICROSOFT, scp='User.Read Application.ReadWrite.All', missing=True, uncertain=True)
+        self.assertEqual(lab.readback(self.state, self.config, [APP], [APP]),
+                         {'failure': 'RegistrationUncertain', 'rows': []})
 
         token()
         lock['dependencies']['M365Internals']['treeSha256'] = '0' * 64

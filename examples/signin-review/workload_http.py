@@ -76,13 +76,6 @@ def graph_reader(environment, *, include_directory_audit=False, directory_only=F
     if (not isinstance(credentials, dict) or credentials.get('token_type', '').lower() != 'bearer'
             or not isinstance(token, str) or not re.fullmatch(r'[!-~]{1,16384}', token)):
         raise ValueError('Invalid workload token response')
-    return graph_token_reader(token, include_directory_audit=include_directory_audit,
-                              directory_only=directory_only)
-
-
-def graph_token_reader(token, *, include_directory_audit=False, directory_only=False):
-    if not isinstance(token, str) or not re.fullmatch(r'[!-~]{1,16384}', token):
-        raise ValueError('Invalid Graph token')
     headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}
 
     def get(url):

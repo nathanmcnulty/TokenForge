@@ -106,11 +106,16 @@ def validate_issue(issue, number, node, *, labeled=False):
 
 def report(env, raw, api, *, workflow_ref=WORKFLOW_REF, categories=EVENTS, labeled=False, directory=False):
     """Future issue-only job entry point; the transport is supplied by its caller."""
+    candidates = validate_handoff(raw, env, workflow_ref=workflow_ref, categories=categories, labeled=labeled, directory=directory)
+    update_review_issue(env, candidates, api, labeled=labeled)
+
+
+def update_review_issue(env, candidates, api, *, labeled):
+    """Update the reserved queue from candidates already validated by the caller."""
     number = env['TF_REVIEW_ISSUE']
     node = env['TF_REVIEW_ISSUE_NODE']
     if not re.fullmatch(r'[1-9][0-9]{0,9}', number) or not re.fullmatch(r'[A-Za-z0-9_=-]{3,128}', node):
         raise ValueError('Expected one configured issue identity')
-    candidates = validate_handoff(raw, env, workflow_ref=workflow_ref, categories=categories, labeled=labeled, directory=directory)
     if not candidates:
         return
     target = f'repos/{REPOSITORY}/issues/{number}'

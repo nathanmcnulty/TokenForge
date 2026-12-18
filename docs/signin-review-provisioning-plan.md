@@ -53,6 +53,45 @@ Before opting in, verify the existing environment branch rules, read-only roles 
 
 GitHub can delay or drop scheduled runs. Compare saved coverage receipts and use one authorized 30-day manual combined run to backfill a gap that exceeds the rolling window. Advanced Hunting and live Sentinel queries are outside this change.
 
+## Run collection and delivery on a local host
+
+The nominally scheduled workflow may be disabled. The local Paseo readback
+worker consumes the queue and can run independently of the collector.
+The local collector reuses the combined workflow's 48-hour windows, paging
+checks, catalog exclusions and fixed public labels.
+
+Run the source from an exact reviewed release. Give the collector a separate,
+approved app-only Graph identity with `AuditLog.Read.All` and
+`Application.Read.All` for the intended audit tenant. The old GitHub workload
+federation requires a GitHub Actions assertion. The local collector receives
+a short-lived token on stdin from the host's approved credential provider.
+The collector rejects a delegated token and checks the tenant, client, issuer,
+audience, and exact roles before sending it to Graph. It completes every window
+before emitting a candidate packet. The packet carries only normalized
+candidates, coverage status, time window and the catalog commit.
+
+```bash
+set -euo pipefail
+umask 077
+approved-audit-token-provider |
+  python3 -B examples/signin-review/review_local.py --repo "$catalog_repo" \
+    collect --tenant "$audit_tenant_id" --client "$audit_client_id" > "$candidate_packet"
+```
+
+From a separate issue writer process, supply a repository-scoped issue credential
+through its approved provider as `GH_TOKEN`, with no audit credential in that
+process. Use the current catalog tip and the separately recorded SHA-256 for the
+packet. Delivery validates the pinned issue #151 node and owner, preserves
+existing entries, and writes only newly observed candidates. A stale packet or
+a catalog change requires a fresh collection. Schedule collection and delivery
+as a single serialized cycle so only one writer can update the reserved issue.
+
+```bash
+python3 -B examples/signin-review/review_local.py --repo "$catalog_repo" \
+  deliver --packet "$candidate_packet" --sha256 "$packet_sha256" \
+  --issue-node "$issue_node_id"
+```
+
 ### Compare saved coverage receipts offline
 
 Save the JSON object following `Graph discovery window receipt ` from each retained combined collector log to a separate local file. Use the object following `Graph discovery coverage receipt ` for older logs. The aggregate line retains its existing format. Supply the files and the UTC interval to check.

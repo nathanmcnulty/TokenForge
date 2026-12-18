@@ -119,6 +119,24 @@ class LabReviewTests(unittest.TestCase):
             self.assertEqual(lab.run(args), {'status': 'NoWork', 'lookedUp': 0, 'registrationBlocked': True})
             self.assertEqual(json.loads(pending.read_text())['appIds'], [APP])
 
+    def test_adding_a_principal_pin_preserves_previous_name_based_cooldowns(self):
+        config = self.state / 'config.json'
+        config.touch(mode=0o600)
+        snapshot = {'issue': {'number': 151, 'html_url': 'https://github.com/nathanmcnulty/TokenForge/issues/151',
+                              'updated_at': '2026-07-01T12:00:00Z', 'body': '<!-- tokenforge-signin-review:v3 -->\n'
+                              f'- `{APP}` | sign-in | audience unknown | publisher unknown'}}
+        args = SimpleNamespace(config=config, state_dir=self.state, repo='unused', limit=1)
+        unpinned = {key: value for key, value in self.config.items() if key != 'principalId'}
+        config.write_text(json.dumps(unpinned))
+        with (patch.object(lab, 'read_queue', return_value=snapshot),
+              patch.object(lab, 'current_catalog', return_value=('1' * 40, set())),
+              patch.object(lab, 'readback', return_value={'rows': [{'appId': APP, 'outcome': 'Missing',
+                                                                  'audience': None}], 'failure': None}) as transport):
+            self.assertEqual(lab.run(args)['lookedUp'], 1)
+            config.write_text(json.dumps(self.config | {'registrationLimit': 1, 'registrationClientId': MICROSOFT}))
+            self.assertEqual(lab.run(args), {'status': 'NoWork', 'lookedUp': 0})
+            transport.assert_called_once()
+
     def test_config_requires_the_dedicated_identity_and_pinned_auth_paths(self):
         config = self.state / 'config.json'
         config.touch(mode=0o600)
@@ -217,6 +235,7 @@ function Register-TokenForgeApplication {
     if (-not $ResolveSignInCandidate -or $Application.AppId -cne 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' -or
         $payload['scp'] -cnotmatch 'Application.ReadWrite.All') { throw 'Unexpected registration' }
     if ($payload['uncertain']) { throw 'Fixture registration response lost' }
+    if ($payload['refused']) { throw 'Service principal creation failed (HTTP 400); no consent was granted.' }
     $script:Registered = $true
 }
 Export-ModuleMember -Function Invoke-TokenForgeGraph
@@ -274,6 +293,12 @@ Export-ModuleMember -Function Invoke-TokenForgeGraph
         token(appid=MICROSOFT, scp='User.Read Application.ReadWrite.All', missing=True, uncertain=True)
         self.assertEqual(lab.readback(self.state, self.config, [APP], [APP]),
                          {'failure': 'RegistrationUncertain', 'rows': []})
+        token(appid=MICROSOFT, scp='User.Read Application.ReadWrite.All', missing=True, refused=True)
+        refused = lab.readback(self.state, self.config, [APP], [APP])
+        refusal_rows = lab.validate_rows(refused, [APP])
+        draft = lab.draft_records(refusal_rows, 'a' * 64, '2026-07-01')
+        self.assertEqual([(row['outcome'], row['source']) for row in draft],
+                         [('Inconclusive', 'CreationRefusal')])
 
         token()
         lock['dependencies']['M365Internals']['treeSha256'] = '0' * 64

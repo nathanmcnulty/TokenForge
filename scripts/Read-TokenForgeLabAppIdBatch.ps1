@@ -214,7 +214,11 @@ try {
                             $rows.Add(@{appId = $id; outcome = 'OwnerOutsideRegistry'; audience = $null})
                             continue
                         }
-                        if ($_.Exception.Message -cmatch '^Service principal creation failed \(HTTP (400|403|404)\);') {
+                        if ($_.Exception.Message -cmatch '^Service principal creation failed \(HTTP (400|404)\);') {
+                            $rows.Add(@{appId = $id; outcome = 'CreationRefused'; audience = $null})
+                            continue
+                        }
+                        if ($_.Exception.Message -cmatch '^Service principal creation failed \(HTTP 403\);') {
                             $attemptedRegistration = $false
                         }
                         throw

@@ -38,7 +38,7 @@ CONFIG_FIELDS = {'tenantId', 'clientId', 'principalName', 'modulePath', 'portalM
                  'redirectUri', 'issueNodeId', 'issuer'}
 OPTIONAL_FIELDS = {'principalId', 'passkeyModulePath', 'registrationLimit', 'registrationClientId'}
 OUTCOMES = {'MicrosoftOwner', 'Missing', 'ManagedIdentity', 'OtherPrincipalType',
-            'OwnerUnavailable', 'OwnerOutsideRegistry'}
+            'OwnerUnavailable', 'OwnerOutsideRegistry', 'CreationRefused'}
 AUDIENCES = {'AzureADMyOrg', 'AzureADMultipleOrgs', 'AzureADandPersonalMicrosoftAccount',
              'PersonalMicrosoftAccount'}
 
@@ -170,6 +170,9 @@ def draft_records(rows, pin, day):
         elif row['outcome'] == 'ManagedIdentity':
             records.append(dict(binding, outcome='ManagedIdentity', source='ServicePrincipalType',
                                 receiptId=f'{pin}-{index}-type'))
+        elif row['outcome'] == 'CreationRefused':
+            records.append(dict(binding, outcome='Inconclusive', source='CreationRefusal',
+                                receiptId=f'{pin}-{index}-creation'))
     return records
 
 
@@ -190,13 +193,16 @@ def run(args):
         except FileExistsError:
             pass
         private_path(db)
-        principal = config.get('principalId') or config['principalName'].casefold()
+        principal_name = config['principalName'].casefold()
+        principal = config.get('principalId') or principal_name
         identity = hashlib.sha256('/'.join((config['tenantId'], principal, config['clientId'])).encode()).hexdigest()
+        name_identity = hashlib.sha256('/'.join((config['tenantId'], principal_name, config['clientId'])).encode()).hexdigest()
         now = datetime.now(timezone.utc).replace(microsecond=0)
         with closing(sqlite3.connect(db)) as connection, connection:
             connection.execute('CREATE TABLE IF NOT EXISTS lookups (identity TEXT, app_id TEXT, '
                                'next_check TEXT NOT NULL, PRIMARY KEY (identity, app_id))')
-            last = dict(connection.execute('SELECT app_id, next_check FROM lookups WHERE identity=?', (identity,)))
+            last = dict(connection.execute('SELECT app_id, MAX(next_check) FROM lookups '
+                                           'WHERE identity IN (?, ?) GROUP BY app_id', (identity, name_identity)))
             pending = state / 'registration-pending.json'
             registration_blocked = config.get('registrationLimit', 0) and (pending.exists() or pending.is_symlink())
             selected = select_batch(queue, verified, last, now.isoformat(), args.limit)

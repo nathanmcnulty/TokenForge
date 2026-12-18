@@ -119,7 +119,8 @@ AppIds from sign-in or combined audit rows qualify for registration, and only
 after an exact read returns 404. The worker uses the existing lab registration
 command, grants no consent to candidates, and requires an independent readback
 of Microsoft ownership before producing a verification draft. Provisioning-only
-rows continue through readback.
+rows continue through readback. A definite creation refusal is retained as
+inconclusive evidence and the worker continues to other candidates.
 
 An unresolved registration leaves `registration-pending.json` in private state.
 Later runs can still read candidates using the original reader. Investigate

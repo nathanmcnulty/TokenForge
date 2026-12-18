@@ -7,58 +7,92 @@ The local reviewer reconciles a saved TokenForge issue snapshot with an exact ca
 Run `Invoke-TokenForgeLabAppIdReview.py` from cron on the Linux Paseo host. The
 worker reads open issue #151 and the current public `discovery-data` commit,
 skips already verified AppIDs, and selects up to five due IDs by default
-(maximum ten). An empty batch exits before Entra sign-in. The worker runs
-PowerShell noninteractively and uses TokenForge's native software-passkey
-signer in memory. It confirms the configured tenant and principal, validates
-the client and delegated scopes, and confirms the identity with Graph `/me`
-before looking up exact application IDs. The approved public client must
-already have delegated `User.Read` and `Application.Read.All`. The worker
-refuses a Graph token with any additional delegated scopes.
+(maximum ten). An empty batch exits before sign-in. The worker runs PowerShell
+noninteractively and completes the approved portal passkey sign-in, then uses
+the normal authorization-code flow for the dedicated public client. Pin and
+verify the two authentication modules before importing them. The worker
+confirms the configured tenant and principal, validates the client, Graph
+audience, and delegated Graph scopes, and confirms the identity with Graph
+`/me` before looking up exact application IDs. The approved public client must
+already have delegated `User.Read` and `Application.Read.All`. The token may
+also contain the standard OpenID Connect protocol scopes `openid`, `profile`,
+`email`, and `offline_access`; any other delegated scope is refused.
 
 Use Python 3.10+, PowerShell 7.6+, a trusted Git checkout and an installed
-TokenForge module with a shared-counter-capable credential assembly. Configure
-an approved local software passkey. Put the settings JSON at
-mode `0600` and use a private, owned `0700` state directory outside the
-checkout. Copy the issue's public GitHub API `node_id` into `issueNodeId` and
-set the exact authorized lab tenant ID, user's object ID and preauthorized
-client ID. You can supply `principalName` instead of `principalId` when the
-approved account is identified by its user principal name. The worker matches
-it to Graph `/me` before any candidate lookup. The client must support the
-Microsoft native callback shown here.
-Supply credential paths only. Keep the passkey's private key in its existing
-file and use the private permissions required by the TokenForge signer.
-When sharing a credential with Chromium, use the same credential path so
-both signers see the same `.browser-counter` file. Run Chromium and
+TokenForge module with a shared-counter-capable credential assembly. The
+PowerShell entry point uses these pinned local authentication modules:
+
+- [MSCloudInternals/M365Internals](https://github.com/MSCloudInternals/M365Internals)
+  at commit `9e743b4e4244f8b65d8c3243e29c4c1b000fbec1`.
+- [nathanmcnulty/research-passkeys](https://github.com/nathanmcnulty/research-passkeys)
+  at commit `a259c480df4732f427640c44098ecd853a79d02c`.
+
+`scripts/lab-auth-dependencies.json` records the source, commit and canonical
+tree SHA-256 for each module. The worker verifies both module trees before it
+imports or executes them. Install each module from its pinned commit into a
+private, owned `0700` directory; do not point the settings at a moving
+checkout. The tree digest covers every file below the module manifest's parent
+directory except `.git`, sorted by ordinal relative path as
+`path\0sha256\n`. The runbook's test fixture exercises the same digest and
+identity gates.
+
+Configure an approved local software passkey. Put the settings JSON at mode
+`0600` and use a private, owned `0700` state directory outside the checkout.
+Copy the issue's public GitHub API `node_id` into `issueNodeId` and set the
+exact authorized lab tenant ID, user principal name and preauthorized client
+ID. You can add the user's object ID as `principalId` for an additional strict
+binding. Supply credential and module paths only. Keep the passkey's private
+key in its existing file and use the private permissions required by the
+signer. When sharing a credential with Chromium, use the same credential path
+so both signers see the same `.browser-counter` file. Run Chromium and
 PowerShell sign-ins sequentially when they share a credential.
 
 ```json
 {
   "tenantId": "<lab tenant GUID>",
-  "principalId": "<approved lab user object GUID>",
+  "principalName": "<approved lab sign-in name>",
+  "principalId": "<optional approved user object GUID>",
   "clientId": "<preauthorized public client GUID>",
   "redirectUri": "https://login.microsoftonline.com/common/oauth2/nativeclient",
   "issueNodeId": "<GitHub issue node ID>",
   "issuer": "<approved evidence producer name>",
   "modulePath": "/absolute/installed/TokenForge.psd1",
+  "portalModulePath": "/absolute/pinned/M365Internals.psd1",
+  "passkeyModulePath": "/absolute/pinned/Passkey.psd1",
+  "dependencyLockPath": "/absolute/checkout/scripts/lab-auth-dependencies.json",
   "passkeyPath": "/absolute/private/passkey.json"
 }
 ```
 
 Use the same command for a bounded manual check and cron. For example, this
-local crontab entry runs hourly on the host's configured timezone. Use a
-service account and PATH that can read the approved modules and credential
-file. Route the JSON summary and nonzero exit status to local monitoring.
+wrapper sets the PATH needed by `pwsh` and appends only the worker's bounded
+JSON summary and sanitized phase markers to a private log. Use a service
+account that can read the approved modules and credential file. Route a
+nonzero exit status to local monitoring.
+
+```sh
+#!/bin/sh
+umask 077
+export HOME=/home/paseo
+export PATH=/home/paseo/.local/bin:/usr/local/bin:/usr/bin:/bin
+exec /usr/bin/python3 -B /checkout/scripts/Invoke-TokenForgeLabAppIdReview.py \
+  --repo /checkout \
+  --config /private/lab/settings.json \
+  --state-dir /private/lab/runs
+```
 
 ```cron
-PATH=/usr/local/bin:/usr/bin:/bin
-17 * * * * /usr/bin/python3 -B /checkout/scripts/Invoke-TokenForgeLabAppIdReview.py --repo /checkout --config /private/lab/settings.json --state-dir /private/lab/runs
+17 * * * * /private/lab/run-worker.sh >> /private/lab/worker.log 2>&1
 ```
 
 Exit 0 means the batch completed or no work was due. On a lookup failure the
 worker saves the completed prefix and exits 2. A later run retries the remaining
 IDs. Setup and authentication failures exit 1. A local lock prevents concurrent
-runs. Recent Microsoft-owner and managed-identity findings have a 30-day
-cooldown. Other completed lookups have a seven-day cooldown.
+runs and a second process exits before any sign-in. Recent Microsoft-owner and
+managed-identity findings have a 30-day cooldown. Other completed lookups have
+a seven-day cooldown. The SQLite state database is created inside the private
+state directory at mode `0600`; each run directory is `0700` and the JSON
+receipts are `0600`.
 
 The private run directory contains the issue snapshot, a minimized readback
 receipt and an **unsigned** draft for the existing evidence format. Microsoft
@@ -67,6 +101,8 @@ draft bindings. Missing or inconclusive lookups are retained as observations.
 Sign and admit eligible drafts with the separately trusted review signer before
 staging catalog changes. The worker performs read-only Graph calls for its
 fixed readback, and keeps tenant object IDs, passkeys and tokens out of receipts.
+The scheduled job never publishes catalog changes.
+
 
 ## Deliver a job
 

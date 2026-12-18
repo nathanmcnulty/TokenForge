@@ -1,0 +1,16 @@
+{
+  "format": "TokenForgeLabAuthDependencies",
+  "schemaVersion": 1,
+  "dependencies": {
+    "M365Internals": {
+      "source": "https://github.com/MSCloudInternals/M365Internals",
+      "commit": "9e743b4e4244f8b65d8c3243e29c4c1b000fbec1",
+      "treeSha256": "5daba63e9bcff14ebe50537d4152fa3a01f378836b103db41707cb0d19cb976e"
+    },
+    "Passkey": {
+      "source": "https://github.com/nathanmcnulty/research-passkeys",
+      "commit": "a259c480df4732f427640c44098ecd853a79d02c",
+      "treeSha256": "a4892ec72d0c16cc70ba17246ecaa0bbc56b1f045ed713f863e98b36e0a3c9a0"
+    }
+  }
+}

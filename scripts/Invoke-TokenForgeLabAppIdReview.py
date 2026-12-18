@@ -32,9 +32,10 @@ def load_tool(name):
 review = load_tool('Review-TokenForgeAppIdBatch')
 publisher = load_tool('Publish-TokenForgePublicCatalog')
 ISSUE = 151
-CONFIG_FIELDS = {'tenantId', 'clientId', 'modulePath', 'passkeyPath',
+CONFIG_FIELDS = {'tenantId', 'clientId', 'principalName', 'modulePath', 'portalModulePath',
+                 'passkeyModulePath', 'dependencyLockPath', 'passkeyPath',
                  'redirectUri', 'issueNodeId', 'issuer'}
-PRINCIPAL_FIELDS = {'principalId', 'principalName'}
+OPTIONAL_FIELDS = {'principalId'}
 OUTCOMES = {'MicrosoftOwner', 'Missing', 'ManagedIdentity', 'OtherPrincipalType',
             'OwnerUnavailable', 'OwnerOutsideRegistry'}
 AUDIENCES = {'AzureADMyOrg', 'AzureADMultipleOrgs', 'AzureADandPersonalMicrosoftAccount',
@@ -62,20 +63,19 @@ def load_config(path):
     if len(raw) > 16384:
         raise ValueError('Configuration exceeds 16 KiB')
     config = decode(raw)
-    if (not isinstance(config, dict) or config.keys() - PRINCIPAL_FIELDS - {'xdrModulePath'} != CONFIG_FIELDS
-            or len(config.keys() & PRINCIPAL_FIELDS) != 1):
+    if not isinstance(config, dict) or config.keys() - OPTIONAL_FIELDS != CONFIG_FIELDS:
         raise ValueError('Unexpected configuration fields')
     if (not all(app_id_is_canonical(config[key]) for key in ('tenantId', 'clientId'))
             or ('principalId' in config and not app_id_is_canonical(config['principalId']))
-            or ('principalName' in config and not re.fullmatch(r'[^@\s]{1,160}@[^@\s]{1,159}', config['principalName']))
+            or not re.fullmatch(r'[^@\s]{1,160}@[^@\s]{1,159}', config['principalName'])
             or not re.fullmatch(r'[A-Za-z0-9_.@-]{1,100}', config['issuer'])
             or not re.fullmatch(r'[A-Za-z0-9_=-]{1,128}', config['issueNodeId'])
             or config['redirectUri'] != 'https://login.microsoftonline.com/common/oauth2/nativeclient'):
         raise ValueError('Invalid identity or callback configuration')
-    for key in ('modulePath', 'passkeyPath'):
+    for key in ('modulePath', 'portalModulePath', 'passkeyModulePath',
+                'dependencyLockPath', 'passkeyPath'):
         if not Path(config[key]).is_absolute():
             raise ValueError('Use absolute installation and passkey paths')
-    config.pop('xdrModulePath', None)
     return config
 
 

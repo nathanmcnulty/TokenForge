@@ -1,5 +1,8 @@
+import base64
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,14 +21,36 @@ spec.loader.exec_module(lab)
 APP = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 SECOND = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 THIRD = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+MICROSOFT = '11111111-1111-1111-1111-111111111111'
+
+
+def tree_sha256(root):
+    rows = []
+    for path in sorted(Path(root).rglob('*'), key=lambda item: str(item.relative_to(root))):
+        if not path.is_file() or '.git' in path.relative_to(root).parts:
+            continue
+        relative = path.relative_to(root).as_posix()
+        rows.append(f'{relative}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n')
+    return hashlib.sha256(''.join(rows).encode()).hexdigest()
+
+
+def encoded(value):
+    return base64.urlsafe_b64encode(json.dumps(value, separators=(',', ':')).encode()).rstrip(b'=').decode()
+
+
+def jwt(claims):
+    return f'{encoded({"alg": "none", "typ": "JWT"})}.{encoded(claims)}.fixture'
 
 
 class LabReviewTests(unittest.TestCase):
     def setUp(self):
         self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.config = {'tenantId': APP, 'principalId': SECOND, 'clientId': THIRD,
-                       'modulePath': str(self.state / 'Fixture.psm1'), 'passkeyPath': '/unused/passkey.json',
-                       'issueNodeId': 'fixture',
+        self.config = {'tenantId': APP, 'principalId': SECOND, 'principalName': 'fixture@example.test',
+                       'clientId': THIRD, 'modulePath': str(self.state / 'Fixture.psm1'),
+                       'portalModulePath': str(self.state / 'Portal' / 'Portal.psm1'),
+                       'passkeyModulePath': str(self.state / 'Passkey' / 'Passkey.psm1'),
+                       'dependencyLockPath': str(self.state / 'dependencies.json'),
+                       'passkeyPath': '/unused/passkey.json', 'issueNodeId': 'fixture',
                        'issuer': 'fixture', 'redirectUri': 'https://login.microsoftonline.com/common/oauth2/nativeclient'}
 
     def test_partial_read_keeps_completed_findings_and_retries_the_remaining_id(self):
@@ -60,69 +85,120 @@ class LabReviewTests(unittest.TestCase):
             lab.validate_rows({'rows': [{'appId': APP, 'outcome': 'Missing',
                                           'audience': 'AzureADMyOrg'}], 'failure': None}, [APP])
 
+    def test_config_requires_the_dedicated_identity_and_pinned_auth_paths(self):
+        config = self.state / 'config.json'
+        config.touch(mode=0o600)
+        config.write_text(json.dumps(self.config))
+        self.assertEqual(lab.load_config(config)['clientId'], THIRD)
+        for key in ('principalName', 'portalModulePath', 'passkeyModulePath', 'dependencyLockPath'):
+            changed = dict(self.config)
+            changed.pop(key)
+            config.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, 'Unexpected configuration fields'):
+                lab.load_config(config)
+
     @unittest.skipUnless(shutil.which('pwsh'), 'PowerShell required')
     def test_powershell_binds_identity_before_exact_readback(self):
+        portal = self.state / 'Portal'
+        passkeys = self.state / 'Passkey'
+        portal.mkdir()
+        passkeys.mkdir()
+        portal_module = portal / 'Portal.psm1'
+        passkey_module = passkeys / 'Passkey.psm1'
+        portal_module.write_text(r'''
+function Invoke-M365PasskeyAuthentication {
+    param([Parameter(Mandatory)][string]$KeyFilePath)
+    $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+    $session.UserAgent = 'fixture-agent'
+    $session
+}
+''')
+        passkey_module.write_text(r'''
+function New-EntraPkceChallenge { @{Verifier = 'verifier'; Challenge = 'challenge'; State = 'state'} }
+function Get-EntraAuthorizationCodeFromSession { param($WebSession, $Authority, $ClientId, $RedirectUri, $Scopes, $UserPrincipalName, $Pkce, $UserAgent) 'fixture-code' }
+function Request-EntraTokenByAuthorizationCode {
+    param($Authority, $ClientId, $Code, $RedirectUri, $CodeVerifier, $Scopes, $UserAgent)
+    @{access_token = Get-Content -LiteralPath $env:TOKENFORGE_LAB_TEST_TOKEN_FILE -Raw; refresh_token = $null}
+}
+''')
+        lock = {'format': 'TokenForgeLabAuthDependencies', 'schemaVersion': 1, 'dependencies': {
+            'M365Internals': {'source': 'https://github.com/MSCloudInternals/M365Internals',
+                              'commit': 'a' * 40, 'treeSha256': tree_sha256(portal)},
+            'Passkey': {'source': 'https://github.com/nathanmcnulty/research-passkeys',
+                        'commit': 'b' * 40, 'treeSha256': tree_sha256(passkeys)}}}
+        Path(self.config['dependencyLockPath']).write_text(json.dumps(lock))
         module = Path(self.config['modulePath'])
         module.write_text(r'''
 $script:MicrosoftOwnerTenants = @('11111111-1111-1111-1111-111111111111')
-Add-Type -TypeDefinition @'
-namespace TokenForge.Core
-{
-    public sealed class SoftwarePasskey : System.IDisposable
-    {
-        public static bool SupportsSharedCounter => true;
-        public static SoftwarePasskey Open(string path) => new SoftwarePasskey();
-        public Session Authenticate(System.Threading.CancellationToken cancellation) => new Session();
-        public void Dispose() {}
-    }
-    public sealed class Session : System.IDisposable
-    {
-        public System.Security.SecureString Cookie { get; } = new System.Security.SecureString();
-        public string CookieName => "ESTSAUTHPERSISTENT";
-        public void Dispose() => Cookie.Dispose();
-    }
+function ConvertFrom-TokenForgeJwtPayload {
+    param([securestring]$AccessToken)
+    $text = [Net.NetworkCredential]::new('', $AccessToken).Password
+    $part = $text.Split('.')[1].Replace('-', '+').Replace('_', '/')
+    $part += '=' * ((4 - $part.Length % 4) % 4)
+    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($part)) | ConvertFrom-Json -AsHashtable
 }
-'@
-function Get-TokenForgeFingerprint($value) { $value }
-function ConvertFrom-TokenForgeJwtPayload($AccessToken) { @{oid = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'} }
-function Get-TokenForgeToken($Request, $EstsAuth, $CookieName, $WarningAction) {
-    if ($EstsAuth -isnot [securestring] -or $CookieName -cne 'ESTSAUTHPERSISTENT') { throw 'Expected native session' }
-    $scopes = @('User.Read', 'Application.Read.All')
-    if ($Request.Tenant.StartsWith('d')) { $scopes += 'Application.ReadWrite.All' }
-    [pscustomobject]@{AccessToken = (ConvertTo-SecureString 'synthetic-token' -AsPlainText -Force)
-        RefreshToken = $null
-        TokenClaims = [pscustomobject]@{Readable = $true; HasDelegatedScopeClaim = $true
-            ClientId = $Request.ClientId; Audience = $Request.ResourceId
-            TenantFingerprint = $Request.Tenant
-            PrincipalFingerprint = "$($Request.Tenant)/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-            Scopes = $scopes}}
-}
-function Invoke-TokenForgeGraph($AccessToken, $Uri, [switch]$AllowNotFound) {
-    if ($Uri -ceq 'https://graph.microsoft.com/v1.0/me?$select=id,userPrincipalName') {
-        return @{id = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'; userPrincipalName = 'fixture@example.test'}
+function Invoke-TokenForgeGraph {
+    param([securestring]$AccessToken, [uri]$Uri, [switch]$AllowNotFound)
+    $payload = ConvertFrom-TokenForgeJwtPayload $AccessToken
+    if ($Uri.AbsoluteUri -ceq 'https://graph.microsoft.com/v1.0/me?$select=id,userPrincipalName') {
+        return @{id = $payload['oid']; userPrincipalName = $payload['upn']}
     }
-    if (-not $AllowNotFound -or $Uri -cne "https://graph.microsoft.com/v1.0/servicePrincipals(appId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')?`$select=appId,servicePrincipalType,appOwnerOrganizationId,signInAudience") {
-        throw 'Unexpected lookup URI'
+    if ($AllowNotFound -and $Uri.AbsoluteUri -ceq "https://graph.microsoft.com/v1.0/servicePrincipals(appId='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')?`$select=appId,servicePrincipalType,appOwnerOrganizationId,signInAudience") {
+        return @{appId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; servicePrincipalType = 'Application'
+                 appOwnerOrganizationId = '11111111-1111-1111-1111-111111111111'; signInAudience = 'AzureADMyOrg'}
     }
-    @{appId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; servicePrincipalType = 'Application'
-      appOwnerOrganizationId = '11111111-1111-1111-1111-111111111111'; signInAudience = 'AzureADMyOrg'}
+    throw 'Unexpected lookup URI'
 }
-Export-ModuleMember -Function Get-TokenForgeToken
+Export-ModuleMember -Function Invoke-TokenForgeGraph
 ''')
+        token_file = self.state / 'token.jwt'
+        old_token = os.environ.get('TOKENFORGE_LAB_TEST_TOKEN_FILE')
+        os.environ['TOKENFORGE_LAB_TEST_TOKEN_FILE'] = str(token_file)
+        self.addCleanup(lambda: os.environ.pop('TOKENFORGE_LAB_TEST_TOKEN_FILE', None) if old_token is None
+                        else os.environ.__setitem__('TOKENFORGE_LAB_TEST_TOKEN_FILE', old_token))
+
+        def token(**overrides):
+            claims = {'tid': APP, 'appid': THIRD, 'aud': 'https://graph.microsoft.com',
+                      'oid': SECOND, 'upn': 'fixture@example.test',
+                      'scp': 'User.Read Application.Read.All openid profile email'}
+            claims.update(overrides)
+            token_file.write_text(jwt(claims))
+
+        token()
         rows = lab.readback(self.state, self.config, [APP])
         self.assertEqual(lab.validate_rows(rows, [APP]),
                          [{'appId': APP, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMyOrg'}])
+
         self.config.pop('principalId')
-        self.config['principalName'] = 'fixture@example.test'
         self.assertEqual(lab.readback(self.state, self.config, [APP]), rows)
         self.config['principalName'] = 'other@example.test'
         with self.assertRaises(subprocess.CalledProcessError):
             lab.readback(self.state, self.config, [APP])
         self.config['principalName'] = 'fixture@example.test'
+        self.config['principalId'] = SECOND
+
+        for claims in ({'tid': SECOND}, {'appid': APP}, {'aud': 'https://management.azure.com'},
+                       {'oid': THIRD}, {'scp': 'User.Read openid profile email'},
+                       {'scp': 'User.Read Application.Read.All Mail.Read'}):
+            token(**claims)
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                lab.readback(self.state, self.config, [APP])
+            self.assertIn(b'IdentityBinding', error.exception.stderr)
+            self.assertEqual(error.exception.stdout, b'')
+
+        token()
         self.config['tenantId'] = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
         with self.assertRaises(subprocess.CalledProcessError) as error:
             lab.readback(self.state, self.config, [APP])
         self.assertIn(b'IdentityBinding', error.exception.stderr)
+        self.assertEqual(error.exception.stdout, b'')
+
+        token()
+        lock['dependencies']['Passkey']['treeSha256'] = '0' * 64
+        Path(self.config['dependencyLockPath']).write_text(json.dumps(lock))
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            lab.readback(self.state, self.config, [APP])
+        self.assertIn(b'Configuration', error.exception.stderr)
         self.assertEqual(error.exception.stdout, b'')
 
 

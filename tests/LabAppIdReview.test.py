@@ -1,4 +1,5 @@
 import base64
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -48,12 +49,11 @@ class LabReviewTests(unittest.TestCase):
         self.config = {'tenantId': APP, 'principalId': SECOND, 'principalName': 'fixture@example.test',
                        'clientId': THIRD, 'modulePath': str(self.state / 'Fixture.psm1'),
                        'portalModulePath': str(self.state / 'Portal' / 'Portal.psm1'),
-                       'passkeyModulePath': str(self.state / 'Passkey' / 'Passkey.psm1'),
                        'dependencyLockPath': str(self.state / 'dependencies.json'),
                        'passkeyPath': '/unused/passkey.json', 'issueNodeId': 'fixture',
                        'issuer': 'fixture', 'redirectUri': 'https://login.microsoftonline.com/common/oauth2/nativeclient'}
 
-    def test_partial_read_keeps_completed_findings_and_retries_the_remaining_id(self):
+    def test_partial_read_keeps_findings_and_defers_only_the_failed_id(self):
         config = self.state / 'config.json'
         config.touch(mode=0o600)
         config.write_text(json.dumps(self.config))
@@ -64,10 +64,14 @@ class LabReviewTests(unittest.TestCase):
         args = SimpleNamespace(config=config, state_dir=self.state, repo='unused', limit=2)
         microsoft = {'appId': APP, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}
         missing = {'appId': SECOND, 'outcome': 'Missing', 'audience': None}
+        later = {'appId': THIRD, 'outcome': 'Missing', 'audience': None}
         with (patch.object(lab, 'read_queue', return_value=snapshot),
-              patch.object(lab, 'current_catalog', return_value=('1' * 40, {THIRD})),
+              patch.object(lab, 'current_catalog', return_value=('1' * 40, set())),
+              patch.object(lab, 'datetime') as clock,
               patch.object(lab, 'readback', side_effect=[{'rows': [microsoft], 'failure': 'LookupFailed'},
+                                                       {'rows': [later], 'failure': None},
                                                        {'rows': [missing], 'failure': None}]) as transport):
+            clock.now.return_value = datetime(2026, 7, 1, 12, tzinfo=timezone.utc)
             first = lab.run(args)
             self.assertEqual((first['status'], first['lookedUp']), ('Partial', 1))
             draft = self.state / first['run'] / 'reviewed-draft.json'
@@ -75,7 +79,10 @@ class LabReviewTests(unittest.TestCase):
             self.assertEqual({row['outcome'] for row in admitted.values()}, {'MicrosoftOwner', 'Audience'})
             self.assertEqual(lab.run(args)['status'], 'Complete')
             self.assertEqual(lab.run(args)['status'], 'NoWork')
-            self.assertEqual([call.args[2] for call in transport.call_args_list], [[APP, SECOND], [SECOND]])
+            clock.now.return_value = datetime(2026, 7, 1, 18, tzinfo=timezone.utc)
+            self.assertEqual(lab.run(args)['status'], 'Complete')
+            self.assertEqual([call.args[2] for call in transport.call_args_list],
+                             [[APP, SECOND], [THIRD], [SECOND]])
 
     def test_mismatched_appid_and_inapplicable_audience_are_refused(self):
         with self.assertRaisesRegex(ValueError, 'Unexpected AppId'):
@@ -90,7 +97,7 @@ class LabReviewTests(unittest.TestCase):
         config.touch(mode=0o600)
         config.write_text(json.dumps(self.config))
         self.assertEqual(lab.load_config(config)['clientId'], THIRD)
-        for key in ('principalName', 'portalModulePath', 'passkeyModulePath', 'dependencyLockPath'):
+        for key in ('principalName', 'portalModulePath', 'dependencyLockPath'):
             changed = dict(self.config)
             changed.pop(key)
             config.write_text(json.dumps(changed))
@@ -100,35 +107,59 @@ class LabReviewTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('pwsh'), 'PowerShell required')
     def test_powershell_binds_identity_before_exact_readback(self):
         portal = self.state / 'Portal'
-        passkeys = self.state / 'Passkey'
         portal.mkdir()
-        passkeys.mkdir()
         portal_module = portal / 'Portal.psm1'
-        passkey_module = passkeys / 'Passkey.psm1'
         portal_module.write_text(r'''
 function Invoke-M365PasskeyAuthentication {
     param([Parameter(Mandatory)][string]$KeyFilePath)
     $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
     $session.UserAgent = 'fixture-agent'
+        $cookie = [Net.Cookie]::new('ESTSAUTHPERSISTENT', 'fixture', '/', 'login.microsoftonline.com')
+        $cookie.Secure = $true
+        $session.Cookies.Add($cookie)
     $session
-}
-''')
-        passkey_module.write_text(r'''
-function New-EntraPkceChallenge { @{Verifier = 'verifier'; Challenge = 'challenge'; State = 'state'} }
-function Get-EntraAuthorizationCodeFromSession { param($WebSession, $Authority, $ClientId, $RedirectUri, $Scopes, $UserPrincipalName, $Pkce, $UserAgent) 'fixture-code' }
-function Request-EntraTokenByAuthorizationCode {
-    param($Authority, $ClientId, $Code, $RedirectUri, $CodeVerifier, $Scopes, $UserAgent)
-    @{access_token = Get-Content -LiteralPath $env:TOKENFORGE_LAB_TEST_TOKEN_FILE -Raw; refresh_token = $null}
 }
 ''')
         lock = {'format': 'TokenForgeLabAuthDependencies', 'schemaVersion': 1, 'dependencies': {
             'M365Internals': {'source': 'https://github.com/MSCloudInternals/M365Internals',
-                              'commit': 'a' * 40, 'treeSha256': tree_sha256(portal)},
-            'Passkey': {'source': 'https://github.com/nathanmcnulty/research-passkeys',
-                        'commit': 'b' * 40, 'treeSha256': tree_sha256(passkeys)}}}
+                              'commit': 'a' * 40, 'treeSha256': tree_sha256(portal)}}}
         Path(self.config['dependencyLockPath']).write_text(json.dumps(lock))
         module = Path(self.config['modulePath'])
         module.write_text(r'''
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Security;
+namespace TokenForge.Core.V0180 {
+    public class OAuthRequest {
+        public string ClientId, Tenant, RedirectUri, ResourceId, ResourceUri;
+        public string[] Scopes, OAuthScopes;
+    }
+    public class OAuthHttpResponse { }
+    public class Token : IDisposable {
+        public SecureString AccessToken = new SecureString();
+        public void Dispose() { AccessToken.Dispose(); }
+    }
+    public static class OAuthTransport {
+        public static Token AcquireForAdapter(OAuthRequest plan, string mode, SecureString secret,
+            SecureString verifier, string redirect, string cookie,
+            Func<HttpClient,Uri,Dictionary<string,string>,string,OAuthHttpResponse> exchange) {
+            if (mode != "Cookie" || cookie != "ESTSAUTHPERSISTENT" || secret.Length == 0 || exchange == null ||
+                plan.ResourceUri != "https://graph.microsoft.com" || plan.OAuthScopes.Length != 2 ||
+                plan.OAuthScopes[0] != "https://graph.microsoft.com/User.Read" ||
+                plan.OAuthScopes[1] != "https://graph.microsoft.com/Application.Read.All") {
+                throw new InvalidOperationException("Unexpected authorization request");
+            }
+            var token = new Token();
+            foreach (char value in File.ReadAllText(Environment.GetEnvironmentVariable("TOKENFORGE_LAB_TEST_TOKEN_FILE")))
+                token.AccessToken.AppendChar(value);
+            return token;
+        }
+    }
+}
+"@
 $script:MicrosoftOwnerTenants = @('11111111-1111-1111-1111-111111111111')
 function ConvertFrom-TokenForgeJwtPayload {
     param([securestring]$AccessToken)
@@ -194,7 +225,7 @@ Export-ModuleMember -Function Invoke-TokenForgeGraph
         self.assertEqual(error.exception.stdout, b'')
 
         token()
-        lock['dependencies']['Passkey']['treeSha256'] = '0' * 64
+        lock['dependencies']['M365Internals']['treeSha256'] = '0' * 64
         Path(self.config['dependencyLockPath']).write_text(json.dumps(lock))
         with self.assertRaises(subprocess.CalledProcessError) as error:
             lab.readback(self.state, self.config, [APP])

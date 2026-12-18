@@ -82,7 +82,7 @@ try {
         }
     }
     if (@($ids | Select-Object -Unique).Count -ne $ids.Count) { throw 'Duplicate AppId.' }
-    foreach ($key in @('modulePath', 'passkeyPath', 'portalModulePath', 'passkeyModulePath', 'dependencyLockPath')) {
+    foreach ($key in @('modulePath', 'passkeyPath', 'portalModulePath', 'dependencyLockPath')) {
         if ($config[$key] -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($config[$key])) {
             throw 'Expected an absolute installation or credential path.'
         }
@@ -93,13 +93,10 @@ try {
     }
     $lock = Get-Content -LiteralPath $config['dependencyLockPath'] -Raw | ConvertFrom-Json -AsHashtable
     Assert-LabDependency $lock 'M365Internals' $config['portalModulePath']
-    Assert-LabDependency $lock 'Passkey' $config['passkeyModulePath']
     $module = Import-Module -Name $config['modulePath'] -PassThru -WarningAction SilentlyContinue
     $portal = Import-Module -Name $config['portalModulePath'] -PassThru -WarningAction SilentlyContinue
-    $passkeys = Import-Module -Name $config['passkeyModulePath'] -PassThru -WarningAction SilentlyContinue
     if ($module -isnot [Management.Automation.PSModuleInfo] -or
-        $portal -isnot [Management.Automation.PSModuleInfo] -or
-        $passkeys -isnot [Management.Automation.PSModuleInfo]) {
+        $portal -isnot [Management.Automation.PSModuleInfo]) {
         throw 'An authentication dependency could not be loaded.'
     }
     $resource = 'https://graph.microsoft.com'
@@ -113,19 +110,36 @@ try {
         throw 'Portal sign-in did not return a web session.'
     }
     $phase = 'GraphAuthorization'
-    $access = & $passkeys {
-        param($session, $tenant, $client, $redirect, $principalName, $resource, $scopes)
-        $fullScopes = @($scopes | ForEach-Object { "$resource/$_" })
-        $pkce = New-EntraPkceChallenge
-        $code = Get-EntraAuthorizationCodeFromSession -WebSession $session -Authority $tenant -ClientId $client `
-            -RedirectUri $redirect -Scopes $fullScopes -UserPrincipalName $principalName -Pkce $pkce `
-            -UserAgent $session.UserAgent
-        $payload = Request-EntraTokenByAuthorizationCode -Authority $tenant -ClientId $client -Code $code `
-            -RedirectUri $redirect -CodeVerifier $pkce.Verifier -Scopes $fullScopes -UserAgent $session.UserAgent
-        try { ConvertTo-SecureString $payload.access_token -AsPlainText -Force }
-        finally { $payload.access_token = $null; $payload.refresh_token = $null }
-    } $session $tenant $client $redirect.AbsoluteUri $principalName $resource $scopes
-    $token = [pscustomobject]@{ AccessToken = $access; RefreshToken = $null }
+    $plan = [TokenForge.Core.V0180.OAuthRequest]::new()
+    $plan.ClientId = $client
+    $plan.Tenant = $tenant
+    $plan.RedirectUri = $redirect.AbsoluteUri
+    $plan.ResourceId = '00000003-0000-0000-c000-000000000000'
+    $plan.ResourceUri = $resource
+    $plan.Scopes = $scopes
+    $plan.OAuthScopes = @($scopes | ForEach-Object { "$resource/$_" })
+    $cookie = $session.Cookies.GetCookies([uri]'https://login.microsoftonline.com/')['ESTSAUTHPERSISTENT']
+    if (-not $cookie -or -not $cookie.Secure -or $cookie.Expired -or -not $cookie.Value) {
+        throw 'Expected an active identity session.'
+    }
+    $secret = ConvertTo-SecureString $cookie.Value -AsPlainText -Force
+    try {
+        $handler = [Net.Http.HttpClientHandler]::new()
+        $handler.AllowAutoRedirect = $false
+        # The authorize endpoint needs the portal's full session cookie jar.
+        $handler.CookieContainer = $session.Cookies
+        $transport = [Net.Http.HttpClient]::new($handler)
+        try {
+            $transport.Timeout = [TimeSpan]::FromSeconds(30)
+            $transport.DefaultRequestHeaders.UserAgent.ParseAdd($session.UserAgent)
+            $exchange = [Func[Net.Http.HttpClient, uri, Collections.Generic.Dictionary[string,string], string, TokenForge.Core.V0180.OAuthHttpResponse]]{
+                param($unused, $uri, $fields, $origin)
+                [TokenForge.Core.V0180.OAuthTransport]::Send($transport, $uri, $fields, $origin)
+            }
+            $token = [TokenForge.Core.V0180.OAuthTransport]::AcquireForAdapter(
+                $plan, 'Cookie', $secret, $null, $null, $cookie.Name, $exchange)
+        } finally { $transport.Dispose() }
+    } finally { $secret.Dispose() }
     $phase = 'IdentityBinding'
     $result = & $module {
         param($config, $ids, $token, $resource, $scopes, $principalId, $guidPattern)
@@ -184,9 +198,6 @@ try {
     if ($safe.Success) { [Console]::Error.WriteLine($safe.Value) }
     exit 1
 } finally {
-    if ($token) {
-        if ($token.AccessToken) { $token.AccessToken.Dispose() }
-        if ($token.RefreshToken) { $token.RefreshToken.Dispose() }
-    }
+    if ($token) { $token.Dispose() }
     if ($session) { $session.Dispose() }
 }

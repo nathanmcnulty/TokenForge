@@ -9,8 +9,9 @@ worker reads open issue #151 and the current public `discovery-data` commit,
 skips already verified AppIDs, and selects up to five due IDs by default
 (maximum ten). An empty batch exits before sign-in. The worker runs PowerShell
 noninteractively and completes the approved portal passkey sign-in, then uses
-the normal authorization-code flow for the dedicated public client. Pin and
-verify the two authentication modules before importing them. The worker
+TokenForge's own authorization-code flow for the dedicated public client.
+The worker verifies the pinned sign-in module before importing it and passes
+the full in-memory portal session to TokenForge's OAuth transport. The worker
 confirms the configured tenant and principal, validates the client, Graph
 audience, and delegated Graph scopes, and confirms the identity with Graph
 `/me` before looking up exact application IDs. The approved public client must
@@ -19,17 +20,14 @@ also contain the standard OpenID Connect protocol scopes `openid`, `profile`,
 `email`, and `offline_access`; any other delegated scope is refused.
 
 Use Python 3.10+, PowerShell 7.6+, a trusted Git checkout and an installed
-TokenForge module with a shared-counter-capable credential assembly. The
-PowerShell entry point uses these pinned local authentication modules:
+TokenForge module with the native OAuth transport. The PowerShell entry point
+uses one pinned local module for passkey sign-in:
 
 - [MSCloudInternals/M365Internals](https://github.com/MSCloudInternals/M365Internals)
   at commit `9e743b4e4244f8b65d8c3243e29c4c1b000fbec1`.
-- [nathanmcnulty/research-passkeys](https://github.com/nathanmcnulty/research-passkeys)
-  at commit `a259c480df4732f427640c44098ecd853a79d02c`.
 
 `scripts/lab-auth-dependencies.json` records the source, commit and canonical
-tree SHA-256 for each module. The worker verifies both module trees before it
-imports or executes them. Install each module from its pinned commit into a
+tree SHA-256. Install the module from its pinned commit into a
 private, owned `0700` directory; do not point the settings at a moving
 checkout. The tree digest covers every file below the module manifest's parent
 directory except `.git`, sorted by ordinal relative path as
@@ -58,12 +56,14 @@ PowerShell sign-ins sequentially when they share a credential.
   "issuer": "<approved evidence producer name>",
   "modulePath": "/absolute/installed/TokenForge.psd1",
   "portalModulePath": "/absolute/pinned/M365Internals.psd1",
-  "passkeyModulePath": "/absolute/pinned/Passkey.psd1",
   "dependencyLockPath": "/absolute/checkout/scripts/lab-auth-dependencies.json",
   "passkeyPath": "/absolute/private/passkey.json"
 }
 ```
 
+Export the reviewed commit into a dedicated private release directory and
+point cron and `dependencyLockPath` at that same release. Keep the writable Git
+repository used for fetching the catalog separate from the executable files.
 Use the same command for a bounded manual check and cron. For example, this
 wrapper sets the PATH needed by `pwsh` and appends only the worker's bounded
 JSON summary and sanitized phase markers to a private log. Use a service
@@ -75,8 +75,8 @@ nonzero exit status to local monitoring.
 umask 077
 export HOME=/home/paseo
 export PATH=/home/paseo/.local/bin:/usr/local/bin:/usr/bin:/bin
-exec /usr/bin/python3 -B /checkout/scripts/Invoke-TokenForgeLabAppIdReview.py \
-  --repo /checkout \
+exec /usr/bin/python3 -B /private/lab/releases/REVIEWED_COMMIT/scripts/Invoke-TokenForgeLabAppIdReview.py \
+  --repo /private/lab/catalog.git \
   --config /private/lab/settings.json \
   --state-dir /private/lab/runs
 ```
@@ -86,8 +86,9 @@ exec /usr/bin/python3 -B /checkout/scripts/Invoke-TokenForgeLabAppIdReview.py \
 ```
 
 Exit 0 means the batch completed or no work was due. On a lookup failure the
-worker saves the completed prefix and exits 2. A later run retries the remaining
-IDs. Setup and authentication failures exit 1. A local lock prevents concurrent
+worker saves the completed prefix, defers the failed AppId for six hours, and
+exits 2. A later run can attempt the remaining IDs while the failed item is
+deferred. Setup and authentication failures exit 1. A local lock prevents concurrent
 runs and a second process exits before any sign-in. Recent Microsoft-owner and
 managed-identity findings have a 30-day cooldown. Other completed lookups have
 a seven-day cooldown. The SQLite state database is created inside the private

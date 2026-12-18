@@ -33,9 +33,9 @@ review = load_tool('Review-TokenForgeAppIdBatch')
 publisher = load_tool('Publish-TokenForgePublicCatalog')
 ISSUE = 151
 CONFIG_FIELDS = {'tenantId', 'clientId', 'principalName', 'modulePath', 'portalModulePath',
-                 'passkeyModulePath', 'dependencyLockPath', 'passkeyPath',
+                 'dependencyLockPath', 'passkeyPath',
                  'redirectUri', 'issueNodeId', 'issuer'}
-OPTIONAL_FIELDS = {'principalId'}
+OPTIONAL_FIELDS = {'principalId', 'passkeyModulePath'}
 OUTCOMES = {'MicrosoftOwner', 'Missing', 'ManagedIdentity', 'OtherPrincipalType',
             'OwnerUnavailable', 'OwnerOutsideRegistry'}
 AUDIENCES = {'AzureADMyOrg', 'AzureADMultipleOrgs', 'AzureADandPersonalMicrosoftAccount',
@@ -72,8 +72,7 @@ def load_config(path):
             or not re.fullmatch(r'[A-Za-z0-9_=-]{1,128}', config['issueNodeId'])
             or config['redirectUri'] != 'https://login.microsoftonline.com/common/oauth2/nativeclient'):
         raise ValueError('Invalid identity or callback configuration')
-    for key in ('modulePath', 'portalModulePath', 'passkeyModulePath',
-                'dependencyLockPath', 'passkeyPath'):
+    for key in ('modulePath', 'portalModulePath', 'dependencyLockPath', 'passkeyPath'):
         if not Path(config[key]).is_absolute():
             raise ValueError('Use absolute installation and passkey paths')
     return config
@@ -203,10 +202,14 @@ def run(args):
             records = draft_records(rows, pin, checked.date().isoformat())
             write_json(output / 'reviewed-draft.json', {'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1,
                        'issue': ISSUE, 'issuer': config['issuer'], 'records': records})
-            connection.executemany('INSERT OR REPLACE INTO lookups VALUES (?, ?, ?)', [
+            checks = [
                 (identity, row['appId'],
                  (checked + timedelta(days=30 if row['outcome'] in ('MicrosoftOwner', 'ManagedIdentity') else 7)).isoformat())
-                for row in rows])
+                for row in rows]
+            if result['failure']:
+                # The next selected ID failed. IDs after it were never attempted.
+                checks.append((identity, selected[len(rows)], (checked + timedelta(hours=6)).isoformat()))
+            connection.executemany('INSERT OR REPLACE INTO lookups VALUES (?, ?, ?)', checks)
             return {'status': 'Partial' if result['failure'] else 'Complete', 'lookedUp': len(rows),
                     'selected': len(selected), 'reviewRecords': len(records), 'run': output.name}
 

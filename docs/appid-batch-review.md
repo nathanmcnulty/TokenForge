@@ -2,6 +2,156 @@
 
 The local reviewer reconciles a saved TokenForge issue snapshot with an exact catalog commit and retained evidence. It keeps published catalog dispositions, local findings, and operator attention separate. Run it after a new snapshot or reviewed evidence arrives. The initial import records the batch. Subsequent runs surface material changes, such as an exact ownership finding, a managed identity, an authoritative audience, or a changed public claim. Issue labels and aggregate observations remain provenance.
 
+## Run the read-only lab worker on Paseo
+
+Run `Invoke-TokenForgeLabAppIdReview.py` from cron on the Linux Paseo host. The
+worker reads open issue #151 and the current public `discovery-data` commit,
+skips already verified AppIDs, and selects up to five due IDs by default
+(maximum ten). An empty batch exits before sign-in. The worker runs PowerShell
+noninteractively and completes the approved portal passkey sign-in, then uses
+TokenForge's own authorization-code flow for the dedicated public client.
+The worker verifies the pinned sign-in module before importing it and passes
+the full in-memory portal session to TokenForge's OAuth transport. The worker
+confirms the configured tenant and principal, validates the client, Graph
+audience, and delegated Graph scopes, and confirms the identity with Graph
+`/me` before looking up exact application IDs. The approved public client must
+already have delegated `User.Read` and `Application.Read.All`. The token may
+also contain the standard OpenID Connect protocol scopes `openid`, `profile`,
+`email`, and `offline_access`; any other delegated scope is refused.
+
+Use Python 3.10+, PowerShell 7.6+, a trusted Git checkout and an installed
+TokenForge module with the native OAuth transport. The PowerShell entry point
+uses one pinned local module for passkey sign-in:
+
+- [MSCloudInternals/M365Internals](https://github.com/MSCloudInternals/M365Internals)
+  at commit `9e743b4e4244f8b65d8c3243e29c4c1b000fbec1`.
+
+`scripts/lab-auth-dependencies.json` records the source, commit and canonical
+tree SHA-256. Install the module from its pinned commit into a
+private, owned `0700` directory; do not point the settings at a moving
+checkout. The tree digest covers every file below the module manifest's parent
+directory except `.git`, sorted by ordinal relative path as
+`path\0sha256\n`. The runbook's test fixture exercises the same digest and
+identity gates.
+
+Configure an approved local software passkey. Put the settings JSON at mode
+`0600` and use a private, owned `0700` state directory outside the checkout.
+Copy the issue's public GitHub API `node_id` into `issueNodeId` and set the
+exact authorized lab tenant ID, user principal name and preauthorized client
+ID. You can add the user's object ID as `principalId` for an additional strict
+binding. Supply credential and module paths only. Keep the passkey's private
+key in its existing file and use the private permissions required by the
+signer. When sharing a credential with Chromium, use the same credential path
+so both signers see the same `.browser-counter` file. Run Chromium and
+PowerShell sign-ins sequentially when they share a credential.
+
+```json
+{
+  "tenantId": "<lab tenant GUID>",
+  "principalName": "<approved lab sign-in name>",
+  "principalId": "<optional approved user object GUID>",
+  "clientId": "<preauthorized public client GUID>",
+  "redirectUri": "https://login.microsoftonline.com/common/oauth2/nativeclient",
+  "issueNodeId": "<GitHub issue node ID>",
+  "issuer": "<approved evidence producer name>",
+  "modulePath": "/absolute/installed/TokenForge.psd1",
+  "portalModulePath": "/absolute/pinned/M365Internals.psd1",
+  "dependencyLockPath": "/absolute/checkout/scripts/lab-auth-dependencies.json",
+  "passkeyPath": "/absolute/private/passkey.json"
+}
+```
+
+Export the reviewed commit into a dedicated private release directory and
+point cron and `dependencyLockPath` at that same release. Keep the writable Git
+repository used for fetching the catalog separate from the executable files.
+Use the same command for a bounded manual check and cron. For example, this
+wrapper sets the PATH needed by `pwsh` and appends only the worker's bounded
+JSON summary and sanitized phase markers to a private log. Use a service
+account that can read the approved modules and credential file. Route a
+nonzero exit status to local monitoring.
+
+```sh
+#!/bin/sh
+umask 077
+export HOME=/home/paseo
+export PATH=/home/paseo/.local/bin:/usr/local/bin:/usr/bin:/bin
+exec /usr/bin/python3 -B /private/lab/releases/REVIEWED_COMMIT/scripts/Invoke-TokenForgeLabAppIdReview.py \
+  --repo /private/lab/catalog.git \
+  --config /private/lab/settings.json \
+  --state-dir /private/lab/runs
+```
+
+```cron
+17 * * * * /private/lab/run-worker.sh >> /private/lab/worker.log 2>&1
+```
+
+Exit 0 means the batch completed or no work was due. On a lookup failure the
+worker saves the completed prefix, defers the failed AppId for six hours, and
+exits 2. A later run can attempt the remaining IDs while the failed item is
+deferred. Setup and authentication failures exit 1. A local lock prevents concurrent
+runs and a second process exits before any sign-in. Recent Microsoft-owner and
+managed-identity findings have a 30-day cooldown. Other completed lookups have
+a seven-day cooldown. The SQLite state database is created inside the private
+state directory at mode `0600`; each run directory is `0700` and the JSON
+receipts are `0600`.
+
+The private run directory contains the issue snapshot, a minimized readback
+receipt and an **unsigned** draft for the existing evidence format. Microsoft
+ownership, recognized configured audience, and managed identity can produce
+draft bindings. Missing or inconclusive lookups are retained as observations.
+The readback worker keeps tenant object IDs, passkeys and tokens out of receipts.
+Its scheduled launcher can pass completed readback receipts to the automatic
+catalog publisher below.
+
+### Optional ShareMyLabs service-principal resolution
+
+Keep issue discovery on the existing GitHub Actions audit federation. Its
+Graph grants are read-only. Paseo can use a separate public client for
+registration with delegated `User.Read` and `Application.ReadWrite.All`
+consented for the Paseo account. The account also needs an Entra role
+authorized to create the eligible service principals.
+
+Set `registrationClientId` to that client, `principalId` to the exact Paseo
+object ID and `registrationLimit` to an integer from 1 through 10. With the
+default limit of 0 the worker uses its original read-only client. Only exact
+AppIds from sign-in or combined audit rows qualify for registration, and only
+after an exact read returns 404. The worker uses the existing lab registration
+command, grants no consent to candidates, and requires an independent readback
+of Microsoft ownership before producing a verification draft. Provisioning-only
+rows continue through readback. A definite creation refusal is retained as
+inconclusive evidence and the worker continues to other candidates.
+
+An unresolved registration leaves `registration-pending.json` in private state.
+Later runs can still read candidates using the original reader. Investigate
+the recorded AppIds in ShareMyLabs and clear the marker only after reconciling
+the effects. Keep the marker and confirmation in the private evidence archive.
+
+### Automatic publication to TokenForge
+
+Run `scripts/Invoke-TokenForgeLabCatalogPublication.py` from the same pinned
+release after the local worker. Give it the worker config, state directory and
+catalog Git repository, a private publication journal, and the dedicated local
+signing key and allowed-signers entry for the worker issuer. Use
+`--publish` in the scheduled invocation. Omitting it prepares a private
+candidate and receipt.
+
+The publisher matches completed lookups, including the returned prefix of a
+partial batch, to the reserved issue snapshot and its exact draft. It requires
+the receipt's catalog commit in the current
+catalog history, and verifies the candidate is still queued and unverified.
+An exact Graph Microsoft-owner finding with no contradictory finding or
+audience conflict can promote an entry. The publisher signs the evidence,
+compares the Git diff against the admitted AppIds and writes the reviewed
+digest to the private journal before pushing the validated catalog commit.
+The existing reviewed-parent lease and remote commit readback apply on every
+push. The policy needs no per-candidate human approval for TokenForge's
+`discovery-data` branch.
+
+The journal also records which pinned upstream source snapshots lack each
+promoted AppId. Use the latest upstream revision and that project's required
+public field evidence for a PR. Creating a PR in someone else's repository
+requires explicit human approval.
+
 ## Deliver a job
 
 Use Python 3.10 or later on Linux and a Git checkout containing the catalog objects. Keep the inbox, approved signer list, and state database in a private local directory. Use a separate state database per issue. Place the input files first, then atomically rename the finished manifest to a unique, chronologically sortable `*.job.json` filename in the inbox. Run the same command from a local service or manually.

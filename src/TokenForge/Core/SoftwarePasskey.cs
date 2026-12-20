@@ -1,6 +1,8 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -21,9 +23,14 @@ namespace TokenForge.Core;
 public sealed class SoftwarePasskey : IDisposable
 {
     private readonly ECDsa key;
-    private readonly string credential, handle, username;
-    private SoftwarePasskey(ECDsa key,string credential,string handle,string username)
-    {this.key=key;this.credential=credential;this.handle=handle;this.username=username;}
+    private readonly string credential, handle, username, keyPath;
+    private readonly uint credentialCounter;
+    private SoftwarePasskey(ECDsa key,string credential,string handle,string username,string keyPath,uint credentialCounter)
+    {
+        this.key=key;this.credential=credential;this.handle=handle;this.username=username;
+        this.keyPath=keyPath;this.credentialCounter=credentialCounter;
+    }
+    public static bool SupportsSharedCounter => true;
     internal string FileHash {get;private set;} = "";
     internal string ReceiptCredentialId {get;private set;} = "";
     public static SoftwarePasskey Open(string path)=>OpenCore(path,false);
@@ -53,7 +60,13 @@ public sealed class SoftwarePasskey : IDisposable
             string rp=OptionalAlias(root,"relyingParty","rpId") ?? "login.microsoft.com";
             string origin=Optional(root,"url") ?? "https://login.microsoft.com";
             if(rp!="login.microsoft.com" || origin is not ("https://login.microsoft.com" or "https://login.microsoft.com/") || user.Length is <3 or >320 || user.Any(char.IsControl))throw new InvalidOperationException();
-            foreach(string counter in new[]{"counter","signCount"})if(root.TryGetProperty(counter,out var count) && (!count.TryGetUInt32(out uint value) || value!=0))throw new InvalidOperationException();
+            uint credentialCounter=0;
+            foreach(string counter in new[]{"signatureCounter","signCount","counter"})
+            {
+                if(!root.TryGetProperty(counter,out var count))continue;
+                if(!count.TryGetUInt32(out uint value))throw new InvalidOperationException();
+                credentialCounter=Math.Max(credentialCounter,value);
+            }
             if(Guid.TryParseExact(id,"D",out var guid))id=Encode(Convert.FromHexString(guid.ToString("N")));
             id=Normalize(id,1024);string userHandle=Normalize(Alias(root,"userHandle",null),64);
             key=ECDsa.Create();
@@ -64,24 +77,86 @@ public sealed class SoftwarePasskey : IDisposable
                 try{key.ImportPkcs8PrivateKey(der,out int read);if(read!=der.Length)throw new InvalidOperationException();}finally{CryptographicOperations.ZeroMemory(der);}
             }
             if(key.KeySize!=256 || key.ExportParameters(false).Curve.Oid.Value!="1.2.840.10045.3.1.7")throw new InvalidOperationException();
-            var result=new SoftwarePasskey(key,id,userHandle,user){FileHash=fileHash,ReceiptCredentialId=receiptId};key=null;return result;
+            var result=new SoftwarePasskey(key,id,userHandle,user,path,credentialCounter){FileHash=fileHash,ReceiptCredentialId=receiptId};key=null;return result;
         }
         catch{throw new InvalidOperationException("Unsupported or inaccessible software passkey. Details suppressed.");}
         finally{key?.Dispose();if(bytes!=null)CryptographicOperations.ZeroMemory(bytes);}
     }
     public string CreateAssertion(string serverChallenge)
     {
+        ValidateChallenge(serverChallenge);
+        using var reservation=ReserveCounter(out uint count);
+        return SignAssertion(serverChallenge,count);
+    }
+    private static void ValidateChallenge(string serverChallenge)
+    {
         if(serverChallenge.Length is <1 or >4096 || serverChallenge.Any(c=>c<33 || c>126))throw new InvalidOperationException("Invalid software passkey challenge.");
+    }
+    private string SignAssertion(string serverChallenge,uint count)
+    {
         byte[] auth=new byte[37],client=Array.Empty<byte>(),signed=Array.Empty<byte>(),signature=Array.Empty<byte>();
         try
         {
             SHA256.HashData(Encoding.ASCII.GetBytes("login.microsoft.com")).CopyTo(auth,0);auth[32]=5;
+            BinaryPrimitives.WriteUInt32BigEndian(auth.AsSpan(33),count);
             client=JsonSerializer.SerializeToUtf8Bytes(new{challenge=Encode(Encoding.ASCII.GetBytes(serverChallenge)),crossOrigin=false,origin="https://login.microsoft.com",type="webauthn.get"});
             signed=new byte[69];auth.CopyTo(signed,0);SHA256.HashData(client).CopyTo(signed,37);
             signature=key.SignData(signed,HashAlgorithmName.SHA256,DSASignatureFormat.Rfc3279DerSequence);
             return JsonSerializer.Serialize(new{id=credential,clientDataJSON=Encode(client),authenticatorData=Encode(auth),signature=Encode(signature),userHandle=handle});
         }
         finally{foreach(byte[] b in new[]{auth,client,signed,signature})CryptographicOperations.ZeroMemory(b);}
+    }
+    private static uint ReadCounter(string path)
+    {
+        FileStream stream;
+        try { stream=new FileStream(PrivateFiles.Resolve(path,false),FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete); }
+        catch(FileNotFoundException) { return 0; }
+        using(stream)
+        {
+            Span<byte> buffer=stackalloc byte[64];
+            int bytes=stream.ReadAtLeast(buffer,buffer.Length,false);
+            string text=Encoding.ASCII.GetString(buffer[..bytes]).Trim(' ','\t','\r','\n');
+            if(bytes==buffer.Length || text.Length is <1 or >10 || (text.Length>1 && text[0]=='0')
+                || text.Any(digit=>digit is <'0' or >'9')
+                || !uint.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out uint value))
+                throw new InvalidOperationException("Invalid software passkey counter state.");
+            return value;
+        }
+    }
+    private FileStream? ReserveCounter(out uint count)
+    {
+        string sidecar=keyPath+".browser-counter";
+        uint observed=Math.Max(credentialCounter,ReadCounter(sidecar));
+        count=0;
+        // Zero-only credentials retain their existing counterless behavior.
+        if(observed==0)return null;
+
+        string lockPath=PrivateFiles.Resolve(sidecar+".lock",false);
+        FileStream? lease=null;
+        string? temporary=null;
+        try
+        {
+            lease=PrivateFiles.Open(lockPath,!File.Exists(lockPath));
+            PrivateFiles.Resolve(lockPath,false);
+            count=checked(Math.Max(observed,ReadCounter(sidecar))+1);
+            string candidate=sidecar+"."+Guid.NewGuid().ToString("N")+".tmp";
+            using(var output=PrivateFiles.Open(candidate,true))
+            {
+                temporary=candidate;
+                output.Write(Encoding.ASCII.GetBytes(count.ToString(CultureInfo.InvariantCulture)+"\n"));
+                output.Flush(true);
+            }
+            File.Move(temporary,PrivateFiles.Resolve(sidecar,false),true);
+            temporary=null;
+            var reservation=lease;
+            lease=null;
+            return reservation;
+        }
+        finally
+        {
+            lease?.Dispose();
+            if(temporary!=null)File.Delete(temporary);
+        }
     }
     public SoftwarePasskeySession Authenticate(CancellationToken cancellation=default)
     {
@@ -96,19 +171,28 @@ public sealed class SoftwarePasskey : IDisposable
             using var first=Config(Send(client,new Uri(auth),null,deadline.Token));var initial=first.RootElement;
             var credentialType=initial.GetProperty("oGetCredTypeResult");var credentials=credentialType.GetProperty("Credentials");
             if(credentials.GetProperty("HasFido").ValueKind!=JsonValueKind.True)throw new InvalidOperationException();
-            string assertion=CreateAssertion(Text(initial,"sFidoChallenge"));
+            string challenge=Text(initial,"sFidoChallenge");
+            ValidateChallenge(challenge);
             var allow=credentials.GetProperty("FidoParams").GetProperty("AllowList");
             if(allow.ValueKind!=JsonValueKind.Array || allow.GetArrayLength()>256)throw new InvalidOperationException();
             string allowed=string.Join(",",allow.EnumerateArray().Select(v=>v.GetString() ?? throw new InvalidOperationException()));
             var pre=new Dictionary<string,string>{["allowedIdentities"]="2",["canary"]=Text(initial,"sFT"),["ServerChallenge"]=Text(initial,"sFT"),["postBackUrl"]=Text(initial,"urlPost"),["postBackUrlAad"]=Text(initial,"urlPostAad"),["postBackUrlMsa"]=Text(initial,"urlPostMsa"),["cancelUrl"]=Text(initial,"urlRefresh"),["resumeUrl"]=Text(initial,"urlResume"),["correlationId"]=Text(initial,"correlationId"),["credentialsJson"]=allowed,["ctx"]=Text(initial,"sCtx"),["username"]=username,["loginCanary"]=Text(initial,"canary")};
             stage="Preverification";
             using var verified=Config(Send(client,new Uri("https://login.microsoft.com/common/fido/get?uiflavor=Web"),pre,deadline.Token));var info=verified.RootElement;
-            var post=new Dictionary<string,string>{["type"]="23",["ps"]="23",["assertion"]=assertion,["lmcCanary"]=Text(info,"sCrossDomainCanary"),["hpgrequestid"]=Text(info,"sessionId"),["ctx"]=Text(info,"sCtx"),["canary"]=Text(info,"canary"),["flowToken"]=Text(info,"sFT")};
-            stage="Assertion";
-            Send(client,new Uri("https://login.microsoftonline.com/common/login"),post,deadline.Token);
-            post["flowToken"]=Text(credentialType,"FlowToken");
-            stage="Finalization";
-            var final=Send(client,new Uri("https://login.microsoftonline.com/common/login?sso_reload=true"),post,deadline.Token);
+            var post=new Dictionary<string,string>{["type"]="23",["ps"]="23",["lmcCanary"]=Text(info,"sCrossDomainCanary"),["hpgrequestid"]=Text(info,"sessionId"),["ctx"]=Text(info,"sCtx"),["canary"]=Text(info,"canary"),["flowToken"]=Text(info,"sFT")};
+            string finalFlowToken=Text(credentialType,"FlowToken");
+            OAuthHttpResponse final;
+            stage="CounterReservation";
+            using(var reservation=ReserveCounter(out uint count))
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                post["assertion"]=SignAssertion(challenge,count);
+                stage="Assertion";
+                Send(client,new Uri("https://login.microsoftonline.com/common/login"),post,deadline.Token);
+                post["flowToken"]=finalFlowToken;
+                stage="Finalization";
+                final=Send(client,new Uri("https://login.microsoftonline.com/common/login?sso_reload=true"),post,deadline.Token);
+            }
             var cookie=CompleteSession(client,handler.CookieContainer,final,deadline.Token,ref stage);
             deadline.Token.ThrowIfCancellationRequested();return new SoftwarePasskeySession(cookie.Name,cookie.Value);
         }

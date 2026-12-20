@@ -167,7 +167,14 @@ def stage(args):
     if not changed:
         raise ValueError('No semantic catalog changes: ' + '; '.join(
             f'{app_id}: {reason}' for app_id, reason in skipped.items()))
+    candidate = finish_candidate(base, documents, changed, dispositions_before, when, args.commit_message)
+    receipt = publisher.review(args.repo, args.expected_parent, candidate)
+    return {'expectedParent': args.expected_parent, 'candidate': candidate,
+            'reviewSha256': reviewer.digest(receipt), 'stagedAppIds': staged, 'skipped': skipped}
 
+
+def finish_candidate(base, documents, changed, dispositions_before, when, message):
+    verified, excluded, _ = [doc['Applications'] for doc in documents]
     summary = documents[1].get('Summary')
     if summary is not None and 0 in changed:
         after = Counter(row['Disposition'] for row in excluded.values())
@@ -181,10 +188,7 @@ def stage(args):
         if 'UpdatedAt' in doc and parse_time(doc['UpdatedAt']) < when:
             doc['UpdatedAt'] = stamp(when)
 
-    candidate = candidate_commit(base, documents, changed, when, args.commit_message)
-    receipt = publisher.review(args.repo, args.expected_parent, candidate)
-    return {'expectedParent': args.expected_parent, 'candidate': candidate,
-            'reviewSha256': reviewer.digest(receipt), 'stagedAppIds': staged, 'skipped': skipped}
+    return candidate_commit(base, documents, changed, when, message)
 
 
 def main():

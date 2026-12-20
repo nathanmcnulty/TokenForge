@@ -32,7 +32,48 @@ static class SoftwarePasskeyChecks
     check(!assertion.Contains("PRIVATE KEY") && JsonSerializer.Serialize(signer)=="{}");
     reject(()=>signer.CreateAssertion(""));reject(()=>signer.CreateAssertion("secret\n"));reject(()=>signer.CreateAssertion(new string('a',4097)));
    }
-   foreach(var entry in new[]{("relyingParty",(object)"evil.test"),("url",(object)"https://login.microsoft.com@evil.test"),("counter",(object)1),("userHandle",(object)"AR"),("userName",(object)"other@example.test"),("keyVault",(object)new {vaultName="private"})})
+   string sidecar=path+".browser-counter";
+   check(!File.Exists(sidecar));
+   void WriteCount(string value)
+   {
+    using var file=PrivateFiles.Open(sidecar,!File.Exists(sidecar));
+    file.SetLength(0);file.Write(Encoding.ASCII.GetBytes(value));
+   }
+   uint SignCount(SoftwarePasskey signer)
+   {
+    using var assertion=JsonDocument.Parse(signer.CreateAssertion("synthetic-counter"));
+    var auth=Decode(assertion.RootElement.GetProperty("authenticatorData").GetString()!);
+    return System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(auth.AsSpan(33));
+   }
+   WriteCount("40\n");
+   using(var signer=SoftwarePasskey.Open(path))
+   {
+    check(SignCount(signer)==41 && File.ReadAllText(sidecar)=="41\n");
+    WriteCount("45\n");
+    check(SignCount(signer)==46 && File.ReadAllText(sidecar)=="46\n");
+    using(var held=PrivateFiles.Open(sidecar+".lock",false))reject(()=>SignCount(signer));
+    check(File.ReadAllText(sidecar)=="46\n");
+    var reserve=typeof(SoftwarePasskey).GetMethod("ReserveCounter",BindingFlags.NonPublic|BindingFlags.Instance)!;
+    object[] reservationArgs={0u};
+    using((FileStream)reserve.Invoke(signer,reservationArgs)!)check((uint)reservationArgs[0]==47);
+    check(File.ReadAllText(sidecar)=="47\n" && SignCount(signer)==48);
+    WriteCount("4294967295\n");reject(()=>SignCount(signer));
+    check(File.ReadAllText(sidecar)=="4294967295\n");
+    WriteCount("invalid\n");reject(()=>SignCount(signer));
+    check(File.ReadAllText(sidecar)=="invalid\n");
+    if(OperatingSystem.IsLinux())
+    {
+     File.Delete(sidecar);File.CreateSymbolicLink(sidecar,Path.Combine(root,"missing"));
+     reject(()=>SignCount(signer));File.Delete(sidecar);
+    }
+   }
+   File.Delete(sidecar);
+   var seeded=new Dictionary<string,object>(data){["signCount"]=52};
+   Write(JsonSerializer.Serialize(seeded));
+   using(var signer=SoftwarePasskey.Open(path))
+    check(SignCount(signer)==53 && File.ReadAllText(sidecar)=="53\n");
+   File.Delete(sidecar);
+   foreach(var entry in new[]{("relyingParty",(object)"evil.test"),("url",(object)"https://login.microsoft.com@evil.test"),("counter",(object)(-1)),("userHandle",(object)"AR"),("userName",(object)"other@example.test"),("keyVault",(object)new {vaultName="private"})})
    {var copy=new Dictionary<string,object>(data);copy[entry.Item1]=entry.Item2;Write(JsonSerializer.Serialize(copy));reject(()=>SoftwarePasskey.Open(path).Dispose());}
    Write(JsonSerializer.Serialize(data).Replace("{","{\"username\":\"duplicate@example.test\",",StringComparison.Ordinal));reject(()=>SoftwarePasskey.Open(path).Dispose());
    using var wrong=ECDsa.Create(ECCurve.NamedCurves.nistP384);var invalid=new Dictionary<string,object>(data);invalid["privateKey"]=wrong.ExportPkcs8PrivateKeyPem();Write(JsonSerializer.Serialize(invalid));reject(()=>SoftwarePasskey.Open(path).Dispose());

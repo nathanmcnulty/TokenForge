@@ -2,6 +2,10 @@
 
 ## Publish a reviewed catalog update
 
+The [scheduled Paseo publication policy](appid-batch-review.md#automatic-publication-to-tokenforge)
+automatically admits narrow, unambiguous Microsoft-owner readbacks. The
+procedure below is for manually reviewed catalog updates.
+
 Publish the public application catalog to `discovery-data` in the existing
 TokenForge repository. Prepare the reviewed update as one local Git commit
 directly on the fetched data-branch tip. The publication helper accepts changes

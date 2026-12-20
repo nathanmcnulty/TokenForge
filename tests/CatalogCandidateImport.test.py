@@ -7,13 +7,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 spec = importlib.util.spec_from_file_location('delta', ROOT / 'scripts/Diff-TokenForgePublicCatalog.py')
 delta = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(delta)
+spec = importlib.util.spec_from_file_location('ingestion', ROOT / 'scripts/Invoke-TokenForgePublicCatalogIngestion.py')
+ingestion = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ingestion)
 VERIFIED = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 NONVERIFIED = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 NEW = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
@@ -70,6 +75,90 @@ class CatalogCandidateTests(unittest.TestCase):
 
     def observations(self):
         return {name: {'revision': OLD, 'checkedAt': TIME} for name in NAMES}
+
+    def test_policy_ingestion_stages_only_new_public_rows_and_is_idempotent(self):
+        self.verified['Applications'][VERIFIED]['AppId'] = VERIFIED
+        self.nonverified['Applications'][NONVERIFIED]['CatalogRecord']['AppId'] = NONVERIFIED
+        for stamp in self.nonverified['Upstream']:
+            repo, branch, path = ingestion.SOURCES[stamp['source']]
+            stamp['url'] = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
+        ledger = self.repo / 'applications.verified-evidence.json'
+        ledger.write_text(json.dumps({'Format': 'TokenForgeVerifiedApplicationEvidence', 'SchemaVersion': 1,
+                                      'Applications': {VERIFIED: {'EvidenceSource': 'Fixture',
+                                                                  'ObservedAtUtc': TIME}}}))
+        for path, doc in zip(self.catalog_files, (self.verified, self.nonverified)):
+            path.write_text(json.dumps(doc))
+        self.git('add', '--', *(p.name for p in [*self.catalog_files, ledger]))
+        self.git('-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid',
+                 '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Complete fixture catalog')
+        parent = self.git('rev-parse', 'HEAD').stdout.strip()
+        url = next(row['url'] for row in self.nonverified['Upstream'] if row['source'] == 'microsoftApps')
+        public_claim = {'Location': url, 'SourceName': url, 'Evidence': 'PublishedEntraDocs',
+                        'Name': 'Fixture application', 'IsResourceCandidate': False}
+        changed = projection({NEW: [public_claim], VERIFIED: [public_claim]})
+        observations = self.observations()
+        captures = self.repo / 'inputs'
+        captures.mkdir()
+        raw = b'[]'
+        (captures / 'microsoftApps.json').write_bytes(raw)
+        observations['microsoftApps'].update(revision=NEW_REVISION, sha256=hashlib.sha256(raw).hexdigest())
+        obs_path = self.repo / 'observations.json'
+        obs_path.write_text(json.dumps(observations))
+        args = SimpleNamespace(repo=str(self.repo), baseline_commit=parent, native=Path('/unused'),
+                               observations=obs_path, captures=captures, output=self.repo / 'first', publish=False)
+        git_read = subprocess.check_output
+
+        def mock_project(command, **kwargs):
+            return json.dumps(changed).encode() if command[0] == 'pwsh' else git_read(command, **kwargs)
+
+        with patch.object(subprocess, 'check_output', side_effect=mock_project):
+            result = ingestion.run(args)
+            self.assertEqual(result['stagedAppIds'], [NEW])
+            self.assertEqual(result['deferredCount'], 1)
+            candidate = result['candidate']
+            self.assertEqual(self.git('diff-tree', '--no-commit-id', '--name-only', '-r', candidate).stdout.strip(),
+                             'applications.non-verified.json')
+            new_doc = json.loads(self.git('show', f'{candidate}:applications.non-verified.json').stdout)
+            self.assertEqual(new_doc['Applications'][NEW]['Disposition'], 'Pending')
+            self.assertEqual(new_doc['Applications'][NONVERIFIED], self.nonverified['Applications'][NONVERIFIED])
+            self.assertEqual(hashlib.sha256((args.output / 'review.json').read_bytes()).hexdigest(),
+                             result['reviewSha256'])
+            remote = self.repo / 'remote.git'
+            subprocess.run(['git', 'init', '--bare', '--quiet', str(remote)], check=True)
+            self.git('push', str(remote), f'{parent}:{ingestion.publisher.DATA_REF}')
+
+            def collect(_stamps, output, _checked_at):
+                (output / 'microsoftApps.json').write_bytes(raw)
+                return observations
+
+            online = SimpleNamespace(repo=args.repo, baseline_commit=None, native=args.native,
+                                     observations=None, captures=None, output=self.repo / 'online', publish=True)
+            with patch.object(ingestion.publisher, 'DATA_URL', str(remote)), patch.object(ingestion, 'collect', collect):
+                self.assertEqual(ingestion.run(online)['status'], 'Published')
+                self.assertEqual(ingestion.publisher.remote_tip(online.repo), candidate)
+                online.output = self.repo / 'again'
+                self.assertEqual(ingestion.run(online)['status'], 'NoChange')
+        args.publish, args.output = True, self.repo / 'must-not-exist'
+        with self.assertRaisesRegex(ValueError, 'Publication requires captures'):
+            ingestion.run(args)
+        self.assertFalse(args.output.exists())
+
+    def test_policy_ingestion_refuses_incomplete_and_over_limit_batches(self):
+        repo, branch, path = ingestion.SOURCES['microsoftApps']
+        url = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
+        claim = {'Location': url, 'SourceName': url, 'Evidence': 'PublishedEntraDocs',
+                 'Name': 'Fixture application', 'IsResourceCandidate': True}
+        evidence = [{'source': 'microsoftApps', 'url': url, 'currentClaims': [claim],
+                     'checkedAt': TIME, 'revision': NEW_REVISION, 'captureSha256': NEW_HASH}]
+        batch = {f'aaaaaaaa-aaaa-aaaa-aaaa-{index:012x}': evidence for index in range(26)}
+        documents = [{'Applications': {}}, {'Applications': {}}]
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            ingestion.apply_policy(documents, {'complete': False}, batch)
+        accepted, deferred = ingestion.apply_policy(documents, {'complete': True}, batch)
+        self.assertEqual(accepted, {})
+        self.assertEqual(set(deferred.values()), {'BatchLimitExceeded'})
+        claim['Name'] = 'internal@example.test'
+        self.assertIsNone(ingestion.candidate_row(NEW, evidence))
 
     def test_unchanged_stamps_skip_projection_and_ledger(self):
         def unexpected(*args):

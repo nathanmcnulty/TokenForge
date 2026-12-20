@@ -99,10 +99,9 @@ The private run directory contains the issue snapshot, a minimized readback
 receipt and an **unsigned** draft for the existing evidence format. Microsoft
 ownership, recognized configured audience, and managed identity can produce
 draft bindings. Missing or inconclusive lookups are retained as observations.
-Sign and admit eligible drafts with the separately trusted review signer before
-staging catalog changes. The worker performs read-only Graph calls for its
-fixed readback, and keeps tenant object IDs, passkeys and tokens out of receipts.
-The scheduled job never publishes catalog changes.
+The readback worker keeps tenant object IDs, passkeys and tokens out of receipts.
+Its scheduled launcher can pass completed readback receipts to the automatic
+catalog publisher below.
 
 ### Optional ShareMyLabs service-principal resolution
 
@@ -126,6 +125,31 @@ An unresolved registration leaves `registration-pending.json` in private state.
 Later runs can still read candidates using the original reader. Investigate
 the recorded AppIds in ShareMyLabs and clear the marker only after reconciling
 the effects. Keep the marker and confirmation in the private evidence archive.
+
+### Automatic publication to TokenForge
+
+Run `scripts/Invoke-TokenForgeLabCatalogPublication.py` from the same pinned
+release after the local worker. Give it the worker config, state directory and
+catalog Git repository, a private publication journal, and the dedicated local
+signing key and allowed-signers entry for the worker issuer. Use
+`--publish` in the scheduled invocation. Omitting it prepares a private
+candidate and receipt.
+
+The publisher matches each completed receipt to the reserved issue snapshot
+and its exact draft, requires the receipt's catalog commit in the current
+catalog history, and verifies the candidate is still queued and unverified.
+An exact Graph Microsoft-owner finding with no contradictory finding or
+audience conflict can promote an entry. The publisher signs the evidence,
+compares the Git diff against the admitted AppIds and writes the reviewed
+digest to the private journal before pushing the validated catalog commit.
+The existing reviewed-parent lease and remote commit readback apply on every
+push. The policy needs no per-candidate human approval for TokenForge's
+`discovery-data` branch.
+
+The journal also records which pinned upstream source snapshots lack each
+promoted AppId. Use the latest upstream revision and that project's required
+public field evidence for a PR. Creating a PR in someone else's repository
+requires explicit human approval.
 
 ## Deliver a job
 

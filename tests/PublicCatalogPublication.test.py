@@ -4,10 +4,12 @@ import hashlib
 import importlib.util
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +19,9 @@ sys.path.insert(0, str(SCRIPTS))
 spec = importlib.util.spec_from_file_location('publisher', SCRIPTS / 'Publish-TokenForgePublicCatalog.py')
 publisher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publisher)
+auto_spec = importlib.util.spec_from_file_location('auto_publisher', SCRIPTS / 'Invoke-TokenForgeLabCatalogPublication.py')
+auto_publisher = importlib.util.module_from_spec(auto_spec)
+auto_spec.loader.exec_module(auto_publisher)
 
 APP_ID = '00000001-0000-0000-c000-000000000000'
 OTHER_APP_ID = '00000002-0000-0000-c000-000000000000'
@@ -85,6 +90,65 @@ class PublicCatalogPublication(unittest.TestCase):
         self.assertEqual(publisher.publish(self.repo, self.parent, candidate, digest)['status'], 'Published')
         self.assertEqual(publisher.publish(self.repo, self.parent, candidate, digest)['status'], 'AlreadyPublished')
         self.assertEqual(publisher.remote_tip(self.repo), candidate)
+
+    def test_paseo_publication_promotes_only_unambiguous_matching_readbacks(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state, journal = root / 'state', root / 'journal'
+        state.mkdir(mode=0o700)
+        journal.mkdir(mode=0o700)
+        checked = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5)
+        snapshot = {'issue': {'number': 151, 'html_url': 'https://github.com/nathanmcnulty/TokenForge/issues/151',
+                              'node_id': 'fixture', 'updated_at': checked.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                              'body': '<!-- tokenforge-signin-review:v3 -->\n' + '\n'.join(
+                                  f'- `{app}` | sign-in | audience unknown | publisher unknown'
+                                  for app in (APP_ID, OTHER_APP_ID))}}
+        config = {'issueNodeId': 'fixture', 'issuer': 'fixture'}
+
+        def private_file(path, document):
+            digest = auto_publisher.lab.write_json(path, document)
+            path.chmod(0o600)
+            return digest
+
+        def run(timestamp, rows):
+            path = state / (timestamp.strftime('%Y%m%dT%H%M%SZ') + '-fixture')
+            path.mkdir(mode=0o700)
+            private_file(path / 'issue.json', snapshot)
+            digest = private_file(path / 'readback.json', {
+                'checkedAt': timestamp.isoformat(), 'catalogCommit': self.parent,
+                'issue': 151, 'rows': rows, 'failure': None})
+            records = auto_publisher.lab.draft_records(rows, digest, timestamp.date().isoformat())
+            private_file(path / 'reviewed-draft.json', {
+                'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1, 'issue': 151,
+                'issuer': config['issuer'], 'records': records})
+
+        run(checked, [{'appId': app, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}
+                      for app in (APP_ID, OTHER_APP_ID)])
+        run(checked + timedelta(minutes=1), [{'appId': OTHER_APP_ID, 'outcome': 'ManagedIdentity', 'audience': None}])
+        key, signers = root / 'key', root / 'signers'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+        signers.write_text('fixture namespaces="tokenforge-appid-review" ' + key.with_suffix('.pub').read_text())
+        signers.chmod(0o600)
+        args = SimpleNamespace(repo=self.repo, state=state, journal=journal, config=None,
+                               signing_key=key, allowed_signers=signers, publish=True)
+        with (patch.object(auto_publisher.publisher, 'DATA_URL', self.remote),
+              patch.object(auto_publisher.lab, 'load_config', return_value=config),
+              patch.object(auto_publisher.lab, 'read_queue', return_value=snapshot)):
+            draft = state / (checked.strftime('%Y%m%dT%H%M%SZ') + '-fixture') / 'reviewed-draft.json'
+            original = draft.read_bytes()
+            altered = json.loads(original)
+            altered['records'][0]['receiptSha256'] = '0' * 64
+            draft.write_bytes(json.dumps(altered).encode())
+            with self.assertRaisesRegex(ValueError, 'disagrees with its exact readback'):
+                auto_publisher.publish_ready(args)
+            self.assertEqual(auto_publisher.publisher.remote_tip(self.repo), self.parent)
+            draft.write_bytes(original)
+            result = auto_publisher.publish_ready(args)
+            self.assertEqual((result['status'], result['promotions']), ('Published', 1))
+            self.assertEqual(auto_publisher.publish_ready(args)['status'], 'NoWork')
+        published = auto_publisher.publisher.PublicCatalogReview(self.repo, result['commit']).snapshot()[0]
+        self.assertEqual(set(published[0]['Applications']), {APP_ID})
+        self.assertEqual(published[2]['Applications'][APP_ID]['SignInAudience'], 'AzureADMultipleOrgs')
+        self.assertTrue((journal / result['receipt'] / 'reviewed.json.sig').is_file())
 
     def test_rejects_rewritten_read_or_push_destination(self):
         candidate, receipt = self.candidate()

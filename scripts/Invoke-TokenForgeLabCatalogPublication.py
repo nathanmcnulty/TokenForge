@@ -51,14 +51,17 @@ def collect_evidence(state, config, base, current, now):
                 or receipt['issue'] != lab.ISSUE
                 or not re.fullmatch(r'[0-9a-f]{40}', receipt['catalogCommit'])):
             raise ValueError('Invalid worker receipt')
-        if receipt['failure'] is not None:
-            continue
+        failure = receipt['failure']
+        if failure is not None and failure not in ('LookupFailed', 'RegistrationUncertain'):
+            raise ValueError('Unexpected readback completion status')
         checked = datetime.fromisoformat(receipt['checkedAt'])
         if checked.utcoffset() != timezone.utc.utcoffset(None) or checked > now:
             raise ValueError('Invalid worker receipt time')
         ids = [row['appId'] for row in receipt['rows']]
         rows = lab.validate_rows({'rows': receipt['rows'], 'failure': None}, ids)
-        if not 1 <= len(ids) <= 10 or len(set(ids)) != len(ids) or not all(map(lab.app_id_is_canonical, ids)):
+        maximum = 9 if failure else 10
+        if (len(ids) > maximum or (not ids and not failure)
+                or len(set(ids)) != len(ids) or not all(map(lab.app_id_is_canonical, ids))):
             raise ValueError('Invalid completed readback cohort')
         snapshot, _ = read_private(run / 'issue.json')
         historical, updated, _ = reviewer.read_snapshot(snapshot, lab.ISSUE)

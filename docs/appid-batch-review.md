@@ -135,8 +135,9 @@ signing key and allowed-signers entry for the worker issuer. Use
 `--publish` in the scheduled invocation. Omitting it prepares a private
 candidate and receipt.
 
-The publisher matches each completed receipt to the reserved issue snapshot
-and its exact draft, requires the receipt's catalog commit in the current
+The publisher matches completed lookups, including the returned prefix of a
+partial batch, to the reserved issue snapshot and its exact draft. It requires
+the receipt's catalog commit in the current
 catalog history, and verifies the candidate is still queued and unverified.
 An exact Graph Microsoft-owner finding with no contradictory finding or
 audience conflict can promote an entry. The publisher signs the evidence,

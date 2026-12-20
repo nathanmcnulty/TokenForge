@@ -109,20 +109,20 @@ class PublicCatalogPublication(unittest.TestCase):
             path.chmod(0o600)
             return digest
 
-        def run(timestamp, rows):
+        def run(timestamp, rows, failure=None):
             path = state / (timestamp.strftime('%Y%m%dT%H%M%SZ') + '-fixture')
             path.mkdir(mode=0o700)
             private_file(path / 'issue.json', snapshot)
             digest = private_file(path / 'readback.json', {
                 'checkedAt': timestamp.isoformat(), 'catalogCommit': self.parent,
-                'issue': 151, 'rows': rows, 'failure': None})
+                'issue': 151, 'rows': rows, 'failure': failure})
             records = auto_publisher.lab.draft_records(rows, digest, timestamp.date().isoformat())
             private_file(path / 'reviewed-draft.json', {
                 'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1, 'issue': 151,
                 'issuer': config['issuer'], 'records': records})
 
         run(checked, [{'appId': app, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}
-                      for app in (APP_ID, OTHER_APP_ID)])
+                      for app in (APP_ID, OTHER_APP_ID)], failure='LookupFailed')
         run(checked + timedelta(minutes=1), [{'appId': OTHER_APP_ID, 'outcome': 'ManagedIdentity', 'audience': None}])
         key, signers = root / 'key', root / 'signers'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)

@@ -204,7 +204,7 @@ def check_protocol(executable, snapshot, revision):
         '{"jsonrpc":"2.0","jsonrpc":"2.0","method":"ping","id":2}',
         r'{"jsonrpc":"2.0","method":"ping","id":2,"\u0069d":3}',
         '{"jsonrpc":"2.0","method":"ping","params":{},"params":{},"id":2}',
-        *(request("ping", bad_id) for bad_id in (None, False, [], {}, "\ud800", "\udc00")),
+        *(request("ping", bad_id) for bad_id in (None, False, 1.5, -0.125, [], {}, "\ud800", "\udc00")),
     ]
     errors = [
         ("", None, -32700),
@@ -228,6 +228,7 @@ def check_protocol(executable, snapshot, revision):
         {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": False}},
         request("ping", "ready \U0001f680"),
         request("ping", 9007199254740993, params={}),
+        request("ping", -(2**100)),
         request("ping", 0, params=None),
         request("unknown", 1),
         request("tools/list", 2, params=True),
@@ -242,7 +243,7 @@ def check_protocol(executable, snapshot, revision):
         }}),
     ])
     expected = [(request_id, code) for _, request_id, code in errors] + [
-        (45, None), (46, -32601), ("ready \U0001f680", None), (9007199254740993, None),
+        (45, None), (46, -32601), ("ready \U0001f680", None), (9007199254740993, None), (-(2**100), None),
         (0, -32602), (1, -32601), (2, -32602), (3, -32602), (4, -32602),
         (5, -32602), (6, None), (7, None), (8, None),
     ]

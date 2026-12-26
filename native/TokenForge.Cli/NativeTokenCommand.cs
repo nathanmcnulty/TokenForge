@@ -31,7 +31,8 @@ internal static class NativeTokenCommand
             for(int i=6;i<args.Length;i++){
                 string option=args[i];if(!seen.Add(option))throw new InvalidOperationException();
                 if(option=="--interactive"){interactive=true;continue;}
-                if(option is not ("--login-hint" or "--timeout-seconds") || ++i>=args.Length)throw new InvalidOperationException();
+                if(option is not ("--login-hint" or "--timeout-seconds") || ++i>=args.Length ||
+                    string.IsNullOrWhiteSpace(args[i]) || args[i].StartsWith('-'))throw new InvalidOperationException();
                 if(option=="--login-hint"){hint=args[i];if(hint.Length>320 || hint.Any(char.IsControl))throw new InvalidOperationException();}
                 else if(!int.TryParse(args[i],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out timeout) || timeout is <30 or >900)throw new InvalidOperationException();
             }

@@ -41,8 +41,15 @@ internal static class NativeProfileTokenCommand
   string storage=p.GetProperty("Storage").GetString()!;
   bool memoryPasskey=options.ContainsKey("--passkey-file");
   if(memoryPasskey && (storage!="Memory" || stdin || prompt || browser || options.ContainsKey("--login-hint") || options.ContainsKey("--timeout-seconds")))throw new InvalidOperationException();
-  if(storage=="Memory"){if(stdin || prompt)throw new InvalidOperationException();if(!memoryPasskey)return false;}
-  if(storage=="Passphrase" && !stdin && !prompt)return false;
+  if(storage=="Memory" && (stdin || prompt))throw new InvalidOperationException();
+  if((storage=="Memory" && !memoryPasskey) || (storage=="Passphrase" && !stdin && !prompt))
+  {
+   // The adapter forwards --login-hint, but cannot honor native browser or planning controls.
+   if(browser || options.ContainsKey("--resource-id") || options.ContainsKey("--timeout-seconds") ||
+      options.ContainsKey("--max-candidates") || options.ContainsKey("--max-redirects"))
+       throw new NativeTokenException("UnsupportedAdapterOption", "Native token options require a native profile route.");
+   return false;
+  }
   if(storage=="OperatingSystem" && (stdin || prompt))throw new InvalidOperationException();
   using SecureString? password=storage=="Passphrase"?NativeTokenCommand.ReadCredential(stdin,12,1024,"Vault passphrase (hidden): "):null;
   using var cancellation=new CancellationTokenSource();ConsoleCancelEventHandler cancel=(_,e)=>{e.Cancel=true;cancellation.Cancel();};

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using TokenForge.Core;
@@ -85,7 +86,7 @@ internal static class NativeCatalogMcpServer
     private static readonly JsonElement ScopeEvidenceTool = JsonSerializer.Deserialize<JsonElement>("""
         {
           "name":"get_scope_evidence",
-          "description":"Get published claims and dated anonymous observations for an exact app and resource. includeNonVerified applies to published claims.",
+          "description":"Get scope evidence for an exact app and resource. includeNonVerified applies to published claims.",
           "annotations":{"readOnlyHint":true,"openWorldHint":false},
           "inputSchema":{
             "type":"object","additionalProperties":false,"required":["appId","resourceId"],
@@ -245,18 +246,29 @@ internal static class NativeCatalogMcpServer
     private static JsonSerializerOptions BoundedOutputOptions(int maxDepth) =>
         new() { MaxDepth = maxDepth, Converters = { new BoundedStringConverter(), new CatalogBatchConverter() } };
 
-    public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults, bool batchLookups, bool evidenceSummary)
+    private static JsonElement DescribeScopeTool(JsonElement tool, bool privateAudit)
+    {
+        string mode = privateAudit
+            ? "Private audit results include Audit metadata, tenant consent evidence and source provenance where available."
+            : "Public export results include published claims and dated anonymous observations.";
+        var descriptor = tool.Deserialize<JsonObject>()!;
+        descriptor["description"] = tool.GetProperty("description").GetString() + " " + mode;
+        return JsonSerializer.SerializeToElement(descriptor);
+    }
+
+    public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults,
+        bool batchLookups, bool evidenceSummary, bool privateAudit)
     {
         var tools = CatalogToolList.GetProperty("tools").EnumerateArray().ToList();
         if (authorizedClient.HasValue)
             tools.Add(PlanTool);
         if (catalog.HasScopeEvidence)
-            tools.Add(ScopeEvidenceTool);
+            tools.Add(DescribeScopeTool(ScopeEvidenceTool, privateAudit));
         if (batchLookups)
         {
             tools.Add(BatchLookupTool);
             if (catalog.HasScopeEvidence)
-                tools.Add(BatchScopeEvidenceTool);
+                tools.Add(DescribeScopeTool(BatchScopeEvidenceTool, privateAudit));
         }
         object toolList = authorizedClient.HasValue || catalog.HasScopeEvidence || batchLookups
             ? new { tools }
@@ -286,8 +298,10 @@ internal static class NativeCatalogMcpServer
 
                 if (request.TryGetProperty("id", out var requestId))
                 {
-                    if (requestId.ValueKind is not (JsonValueKind.String or JsonValueKind.Number))
-                        throw new InvalidOperationException("Expected a string or numeric request ID.");
+                    // Check the JSON token directly to preserve integers of any width without rounding.
+                    if (requestId.ValueKind is not (JsonValueKind.String or JsonValueKind.Number) ||
+                        requestId.ValueKind == JsonValueKind.Number && requestId.GetRawText().AsSpan().ContainsAny('.', 'e', 'E'))
+                        throw new InvalidOperationException("Expected a string or integer request ID.");
                     // JsonDocument defers decoding strings, including malformed Unicode escapes.
                     if (requestId.ValueKind == JsonValueKind.String)
                         _ = requestId.GetString();

@@ -24,7 +24,6 @@ For your own snapshot, pass its directory and full 40-character revision to
 as `trusted_manifest` to verify the requested revision and all three files on
 every query.
 
-Use the native `catalog check` command for a separate validation step.
 The [interface comparison](../docs/a1-catalog-search.md#catalog-capabilities-by-interface)
 lists the supported operations and limits. Native `catalog get-many` accepts
 up to 100 IDs. Python, PowerShell and MCP accept up to 25. PowerShell search
@@ -55,6 +54,32 @@ application's asyncio child watcher. An interrupt during collection runs
 the same bounded cleanup before propagating `KeyboardInterrupt`. To keep
 an asyncio loop responsive, use
 `await asyncio.to_thread(catalog.search, page_size=25)`.
+
+## Check a snapshot
+
+Use `catalog.check()` in Python or `Find-TokenForgeApplicationEvidence -Check`
+in PowerShell to run the native `catalog check` before querying. Both return
+a schema v1 summary with `Succeeded`, `CatalogRevision`, `ManifestValidated`,
+`VerifiedApplicationCount`, `NonVerifiedApplicationCount` and `ScopeEvidenceLoaded`.
+Without a manifest, the revision is a caller-supplied label and
+`ManifestValidated` is false.
+
+```python
+summary = catalog.check()
+print(summary["VerifiedApplicationCount"], summary["NonVerifiedApplicationCount"])
+```
+
+```powershell
+Find-TokenForgeApplicationEvidence -Check -SnapshotPath ./snapshot `
+    -CatalogRevision $revision -NativeExecutablePath ./tokenforge `
+    -TrustedManifestPath ./trusted/catalog.json
+```
+
+To check scope evidence, use a trusted version 2 manifest with
+`catalog.check(public_scope_export="scopes.json")` or `-PublicScopeExportPath`.
+For a private audit, use a trusted version 3 manifest with
+`catalog.check(private_scope_audit="audit.json")` or `-PrivateScopeAuditPath`.
+Supply only one scope input. Each later query validates its inputs again.
 
 ## Browse compact pages
 

@@ -5,7 +5,7 @@ function Find-TokenForgeApplicationEvidence {
 
     .DESCRIPTION
     Query a local published snapshot offline in PowerShell 7.6 or later.
-    Search, exact lookup and batch lookup require SnapshotPath, CatalogRevision, and
+    All snapshot operations require SnapshotPath, CatalogRevision, and
     NativeExecutablePath. Use Lookup with AppId to retrieve a single application
     by exact ID. Use AppIds for a batch or search with the available filters.
 
@@ -48,6 +48,10 @@ function Find-TokenForgeApplicationEvidence {
     exact bytes of all three snapshot files before querying. ScopePairs
     requires this parameter. Ordinary queries without a manifest use a
     caller-supplied revision label.
+
+    .PARAMETER Check
+    Validate the snapshot and return partition counts, manifest validation and
+    scope evidence status. Optionally supply one pinned scope evidence input.
 
     .PARAMETER Lookup
     Selects exact AppId lookup in the published snapshot. Use IncludeNonVerified
@@ -153,14 +157,17 @@ function Find-TokenForgeApplicationEvidence {
         [ValidateCount(1,64)][ValidatePattern('^[A-Za-z0-9_.:/-]{1,256}$')][string[]]$Scope,
         [Parameter(Position=6, ParameterSetName='Ledger')][ValidateRange(1,8760)][int]$MaxAgeHours=168,
         [Parameter(Position=7, ParameterSetName='Ledger')]
+        [Parameter(Mandatory, ParameterSetName='PublishedCheck')]
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
         [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedScopeBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][string]$NativeExecutablePath,
+        [Parameter(Mandatory, ParameterSetName='PublishedCheck')]
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
         [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedScopeBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][string]$SnapshotPath,
+        [Parameter(Mandatory, ParameterSetName='PublishedCheck')]
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
         [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedScopeBatch')]
@@ -170,9 +177,13 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedScopeBatch')]
         [Parameter(ParameterSetName='PublishedLookup')]
+        [Parameter(ParameterSetName='PublishedCheck')]
         [ValidateNotNullOrEmpty()][string]$TrustedManifestPath,
+        [Parameter(ParameterSetName='PublishedCheck')]
         [Parameter(ParameterSetName='PublishedScopeBatch')][ValidateNotNullOrEmpty()][string]$PublicScopeExportPath,
+        [Parameter(ParameterSetName='PublishedCheck')]
         [Parameter(ParameterSetName='PublishedScopeBatch')][ValidateNotNullOrEmpty()][string]$PrivateScopeAuditPath,
+        [Parameter(Mandatory, ParameterSetName='PublishedCheck')][switch]$Check,
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][switch]$Lookup,
         [Parameter(ParameterSetName='PublishedScopeBatch')]
         [Parameter(ParameterSetName='PublishedLookup')][switch]$EvidenceSummary,
@@ -189,6 +200,7 @@ function Find-TokenForgeApplicationEvidence {
 
     if ($PSCmdlet.ParameterSetName -ne 'Ledger') {
         $operation = switch ($PSCmdlet.ParameterSetName) {
+            PublishedCheck { 'check' }
             PublishedBatch { 'get-many' }
             PublishedScopeBatch { 'get-scope-many' }
             PublishedLookup { 'get' }
@@ -202,7 +214,9 @@ function Find-TokenForgeApplicationEvidence {
         }
         if ($PSBoundParameters.ContainsKey('AppId')) { $arguments += @('--id', $AppId.ToString()) }
         foreach ($batchId in $AppIds) { $arguments += @('--id', $batchId.ToString()) }
-        if ($operation -eq 'get-scope-many') {
+        $hasScopeInput = $PublicScopeExportPath -or $PrivateScopeAuditPath
+        if ($operation -eq 'get-scope-many' -or $hasScopeInput) {
+            if (!$TrustedManifestPath) { throw 'Scope evidence requires TrustedManifestPath.' }
             if ([bool]$PublicScopeExportPath -eq [bool]$PrivateScopeAuditPath) {
                 throw 'Supply exactly one public scope export or private scope audit.'
             }
@@ -230,6 +244,7 @@ function Find-TokenForgeApplicationEvidence {
         return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments `
             -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset -Projection $Projection `
             -EvidenceSummary:$EvidenceSummary -ManifestExpected:($PSBoundParameters.ContainsKey('TrustedManifestPath')) `
+            -Check:($operation -eq 'check') -ScopeEvidenceExpected:$hasScopeInput `
             -ExpectedAppId $expectedAppId -BatchAppIds $AppIds -BatchScopePairs $ScopePairs -PrivateScopeAuditExpected:([bool]$PrivateScopeAuditPath)
     }
     if ($Scope -cmatch '[:/]') {

@@ -14,6 +14,25 @@ REVISION = CATALOG["PIN"]
 PUBLIC_FIXTURE = Path(__file__).with_name("fixtures") / "publication/public-canary/scopes.json"
 
 
+def check_schema(valid, invalid):
+    # Resolve the sibling catalog-result schema from the schema file, as in OfflineCatalog.Tests.ps1.
+    schema_dir = Path(__file__).resolve().parents[1] / "docs/schemas"
+    script = """
+        $ErrorActionPreference = 'Stop'
+        while ($null -ne ($line = [Console]::ReadLine())) {
+            Test-Json -Json $line -SchemaFile ./catalog-scope-evidence.schema.json -ErrorAction SilentlyContinue
+        }
+        # The final deliberately invalid row would otherwise set the process exit status.
+        exit 0
+    """
+    data = "".join(json.dumps(row) + "\n" for row in valid + invalid)
+    process = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                             cwd=schema_dir, input=data, capture_output=True, text=True, timeout=30)
+    assert process.returncode == 0 and not process.stderr, process
+    assert process.stdout.splitlines() == ["True"] * len(valid) + ["False"] * len(invalid), process.stdout
+    print(f"Scope schema v{valid[0]['SchemaVersion']} accepted {len(valid)} native results and rejected {len(invalid)} mutations")
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -161,6 +180,14 @@ def check(directory, command):
     assert json.loads(summarized_mcp.stdout.splitlines()[2])["result"]["structuredContent"] == summarized
     miss = json.loads(run("get", "--id", OTHER, "--resource", OTHER, "--evidence-summary").stdout)
     assert miss["EvidenceSummary"]["TokenScopeStatus"] == "noMatchInSuppliedExport"
+    check_schema([result, only_observed, nonverified_match, missing, summarized, miss], [
+        dict(result, SchemaVersion=2), dict(result, Audit={}), dict(result, PublicScopeExportSha256=None),
+        dict(result, AnonymousObservations=[dict(observations[0], SignatureValidated=True)]),
+        dict(result, AnonymousObservations=[dict(observations[0], SourcePath="private")]),
+        dict(result, PublishedClaims=dict(result["PublishedClaims"], Count=2)),
+        dict(result, PublishedClaims=dict(result["PublishedClaims"], Applications=[{"MatchingEvidence": []}])),
+        dict(result, EvidenceSummary=dict(summarized["EvidenceSummary"], TenantConsentStatus="observed")),
+    ])
     plain = json.loads(run("get", "--id", APP, "--evidence-summary", with_export=False).stdout)
     assert plain["EvidenceSummary"]["SnapshotTrust"] == "callerLabelled"
     structured_only = run("mcp", "--structured-catalog-results", data=handshake + calls)
@@ -325,6 +352,14 @@ def check_private_audit(directory, command):
     assert miss["Metadata"] == metadata and miss["TenantConsentEvidence"] is None
     pairs = [(APP, OTHER), (RESOURCE, RESOURCE), (APP, RESOURCE), (APP, RESOURCE)]
     batch_args, expected = check_batch(run, pairs, "--evidence-summary")
+    summarized = [row["Result"] for row in expected["Results"]]
+    check_schema([result, *summarized[:3]], [
+        dict(result, PublicScopeExportSha256="a" * 64), dict(result, Audit=None),
+        dict(result, Audit=dict(evidence, TokenScopeObservations=result["AnonymousObservations"])),
+        dict(result, Audit=dict(evidence, ScopeSourceSha256={"path": "bad"})),
+        dict(result, Audit=dict(evidence, TenantConsentEvidence=dict(consent, status="unknown"))),
+        dict(result, EvidenceSummary=dict(summarized[2]["EvidenceSummary"], TokenScopeStatus="noMatchInSuppliedExport")),
+    ])
     check_mcp_scope_batch(run, pairs, expected, "--evidence-summary")
 
     original = consent["observations"][0]

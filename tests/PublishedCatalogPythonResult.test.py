@@ -1,6 +1,7 @@
 """Check catalog parsing and subprocess handling with synthetic local data."""
 
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,67 @@ class CatalogResultTests(unittest.TestCase):
     def query(self, stdout, **options):
         with patch("tokenforge_catalog._run_catalog", return_value=stdout):
             return self.catalog.search(**options)
+
+    def test_check_summary(self):
+        summary = dict(SchemaVersion=1, Succeeded=True, CatalogRevision=REVISION, ManifestValidated=False,
+                       VerifiedApplicationCount=3, NonVerifiedApplicationCount=0, ScopeEvidenceLoaded=False)
+        with patch("tokenforge_catalog._run_catalog", return_value=json.dumps(summary).encode()):
+            self.assertEqual(self.catalog.check(), summary)
+        for field, value in (("SchemaVersion", True), ("Succeeded", 1), ("Succeeded", False),
+                             ("CatalogRevision", "b" * 40), ("ManifestValidated", True),
+                             ("ScopeEvidenceLoaded", 0), ("ScopeEvidenceLoaded", True),
+                             ("VerifiedApplicationCount", -1), ("NonVerifiedApplicationCount", True),
+                             ("VerifiedApplicationCount", 2**31), ("NonVerifiedApplicationCount", 0.0),
+                             ("Applications", [])):
+            invalid = {**summary, field: value}
+            with self.subTest(field=field, value=value), patch(
+                    "tokenforge_catalog._run_catalog", return_value=json.dumps(invalid).encode()):
+                with self.assertRaises(CatalogResultError):
+                    self.catalog.check()
+
+    def test_check_scope_arguments(self):
+        pinned = PublishedCatalog("snapshot", REVISION.upper(), executable="tokenforge", trusted_manifest="pins")
+        summary = dict(SchemaVersion=1, Succeeded=True, CatalogRevision=REVISION, ManifestValidated=True,
+                       VerifiedApplicationCount=0, NonVerifiedApplicationCount=1, ScopeEvidenceLoaded=True)
+        with patch("tokenforge_catalog._run_catalog", return_value=json.dumps(summary).encode()) as run:
+            with self.assertRaises(ValueError):
+                self.catalog.check(public_scope_export="export")
+            with self.assertRaises(ValueError):
+                pinned.check(public_scope_export="export", private_scope_audit="audit")
+            run.assert_not_called()
+            for field in ("public_scope_export", "private_scope_audit"):
+                self.assertEqual(pinned.check(**{field: "evidence file"}), summary)
+                run.assert_called_with([
+                    os.path.abspath("tokenforge"), "catalog", "check", "--snapshot", os.path.abspath("snapshot"),
+                    "--revision", REVISION, "--" + field.replace("_", "-"), os.path.abspath("evidence file"),
+                    "--trusted-manifest", os.path.abspath("pins"),
+                ])
+            with self.assertRaises(CatalogResultError):
+                pinned.check()
+
+    @unittest.skipUnless(os.environ.get("TOKENFORGE_TEST_NATIVE"), "requires local native executable")
+    def test_check_native(self):
+        executable = os.environ["TOKENFORGE_TEST_NATIVE"]
+        examples = Path(__file__).resolve().parents[1] / "docs/examples"
+        snapshot = examples / "catalog"
+        trusted = examples / "catalog-trusted.json"
+        pins = json.loads(trusted.read_bytes())
+        revision = pins["CatalogRevision"]
+        expected = dict(SchemaVersion=1, Succeeded=True, CatalogRevision=revision, ManifestValidated=False,
+                        VerifiedApplicationCount=3, NonVerifiedApplicationCount=0, ScopeEvidenceLoaded=False)
+        self.assertEqual(PublishedCatalog(snapshot, revision, executable=executable).check(), expected)
+        expected["ManifestValidated"] = True
+        pinned = PublishedCatalog(snapshot, revision, executable=executable, trusted_manifest=trusted)
+        self.assertEqual(pinned.check(), expected)
+        export = Path(__file__).parent / "fixtures/publication/public-canary/scopes.json"
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "public pins.json"
+            manifest.write_text(json.dumps(dict(pins, SchemaVersion=2,
+                                               PublicScopeExportSha256=hashlib.sha256(export.read_bytes()).hexdigest())))
+            catalog = PublishedCatalog(snapshot, revision, executable=executable, trusted_manifest=manifest)
+            self.assertEqual(catalog.check(public_scope_export=export), dict(expected, ScopeEvidenceLoaded=True))
+            with self.assertRaises(subprocess.CalledProcessError):
+                catalog.check(public_scope_export=trusted)
 
     def test_pages_require_consistent_metadata(self):
         page = dict(self.envelope, Count=3, PageSize=1, Offset=1, NextOffset=2)

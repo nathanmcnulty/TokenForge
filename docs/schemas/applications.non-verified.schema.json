@@ -6,6 +6,24 @@
   "properties": {
     "Format": {"const": "TokenForgeNonVerifiedApplications"},
     "SchemaVersion": {"const": 1},
+    "PublicAdditions": {
+      "description": "Optional provenance index keyed by canonical AppId. Each addition pins the baseline capture, the later source revision and capture, and the claims contributed for this application.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+        "not": {"const": "00000000-0000-0000-0000-000000000000"}
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["baseSha256", "revision", "sha256", "claimsSha256"],
+        "properties": {
+          "baseSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "claimsSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    },
     "Applications": {
       "type": "object",
       "propertyNames": {

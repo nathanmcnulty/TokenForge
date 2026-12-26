@@ -101,6 +101,36 @@ def check_discovery(client, fixture):
         check_compact(client, full, exact, names)
 
 
+def check_filtered_pages(command, client, resource, expected_ids):
+    filters = {"name": "sample", "resourceId": resource, "scopes": ["Read", "Prøfile.Read"]}
+    offset, seen = 0, []
+    for size, projection in ((1, "compact"), (2, "full"), (3, "compact")):
+        arguments = dict(filters, offset=offset, pageSize=size, projection=projection)
+        if offset:
+            arguments.update(name="SAMPLE", resourceId=resource.upper(), scopes=["Prøfile.Read", "Read", "Read"])
+        result = client.call("search_applications", arguments)["result"]
+        cli = subprocess.check_output([
+            *command("search"), "--name", "sample", "--resource", resource, "--scope", "Read",
+            "--scope", "Prøfile.Read", "--projection", projection, "--offset", str(offset),
+            "--page-size", str(size),
+        ], timeout=15)
+        assert result["content"][0]["text"].encode() == cli.rstrip(b"\n")
+        page = result["structuredContent"]
+        assert page == json.loads(cli)
+        seen.extend(row["AppId"] for row in page["Applications"])
+        offset = page["NextOffset"]
+    assert seen == expected_ids and offset is None
+
+    for change in ({"name": "ſample"}, {"scopes": ["read"]}, {"scopes": ["Read,Prøfile.Read"]},
+                   {"resourceId": MCP["CATALOG"]["OTHER"]}, {"tenancyEvidence": "owner-outside-target-tenant"}):
+        assert client.result("search_applications", {**filters, **change})["Count"] == 0
+    # Push the original filter out of the 64-entry FIFO, then replay its final page.
+    for index in range(65):
+        assert client.result("search_applications", {"name": f"missing-{index}"})["Count"] == 0
+    assert client.call("search_applications", arguments)["result"] == result
+    print("Three filtered pages match CLI bytes across projections, page sizes and FIFO turnover")
+
+
 def check_projection(directory):
     ids = [f"abcdef00-0000-0000-0000-{index:012d}" for index in range(1, 8)]
     projected = ids[2:4]
@@ -124,7 +154,8 @@ def check_projection(directory):
         }).replace('"Read"', r'"R\u0065ad"')
         (directory / file).write_text(payload, encoding="utf-8")
 
-    with catalog(directory) as (_, client):
+    with catalog(directory) as (command, client):
+        check_filtered_pages(command, client, resource, [key for key in ids if names.get(key) != "Unrelated"])
         for filters, offset, count in (
             ({}, 2, 7),
             ({"resourceId": resource}, 2, 7),
@@ -151,6 +182,18 @@ def check_projection(directory):
         assert unicode_match["Applications"][0]["AppId"] == ids[2]
         assert unicode_match["Applications"][0]["MatchedNames"] == ["Sample Édition"]
     print("Projection bounds passed for two-row pages and empty pages; off-page matches counted")
+
+    # The same cached filter must survive an oversized full frame and a compact retry.
+    applications[ids[0]]["Records"]["Fixture"]["Attributes"]["SourceClaims"][0]["Extra"] = "x" * (5 * 1024 * 1024)
+    path = directory / "applications.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_bytes()), Applications=applications)), encoding="utf-8")
+    with catalog(directory) as (_, client):
+        args = {"name": "sample", "pageSize": 1}
+        compact = client.result("search_applications", dict(args, projection="compact"))
+        error = client.call("search_applications", args)["error"]
+        assert error["code"] == -32603 and error["message"].startswith("Catalog response exceeds 8 MiB.")
+        assert client.result("search_applications", dict(args, projection="compact")) == compact
+        assert client.result("search_applications", dict(args, offset=1))["Applications"][0]["AppId"] == ids[2]
 
     # Malformed claims in the excluded partition still fail startup.
     nonverified_file = directory / "applications.non-verified.json"

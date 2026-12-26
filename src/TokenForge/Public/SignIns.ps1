@@ -16,6 +16,9 @@ function Get-TokenForgeSignInApplications {
     )
     if($Since -ge $Until -or ($Until-$Since).TotalDays -gt 31 -or $Until -gt [DateTimeOffset]::UtcNow.AddMinutes(5)){throw 'Choose an ordered sign-in window of at most 31 days, ending no later than now.'}
     if(-not $EventTypes.Count){throw 'Select at least one sign-in event type.'}
+    $supportedTypes=@(Get-TokenForgeSignInSummaryValues EventTypeCounts)
+    $EventTypes=@($supportedTypes|Where-Object {$_ -in $EventTypes})
+    $restricted=$EventTypes.Count -lt $supportedTypes.Count
     $claims=Get-TokenForgeTokenClaims -AccessToken $GraphToken
     if(-not $claims.TenantFingerprint -or $claims.TenantFingerprint -ne $Inventory.TenantFingerprint){throw 'Graph token tenant does not match inventory.'}
     # Match row validation and the checkpoint's exact window. Optional fractions
@@ -48,18 +51,34 @@ function Get-TokenForgeSignInApplications {
         Save-TokenForgeSignInCheckpoint $CheckpointPath ([ordered]@{Binding=$binding;Enumeration=$enumeration;CapturedAt=$capturedAt;EventCoverage=$eventCoverage;Counts=$counts;Summaries=$summaries;Resources=$resourceCounts;Identifiers=$identifierCounts;Records=$records;Invalid=$invalid;Pages=$pages;Requests=$requestCount;Next=$next;Seen=@($seen)})
     }
     while($next){
-        $u=[uri]$next
-        if($u.Scheme -ne 'https' -or $u.Host -ne 'graph.microsoft.com' -or $u.Port -ne 443 -or $u.UserInfo -or $u.Fragment -or $u.AbsolutePath -cne '/beta/auditLogs/signIns'){throw 'Sign-in pagination left its endpoint boundary.'}
+        $u=ConvertTo-TokenForgeSignInPageUri $next
         if($requestCount -ge $MaxPages -or $seen.Contains($next)){throw 'Sign-in page limit or pagination loop reached; no complete discovery returned.'}
         $requestCount++; & $save 'Partial'
-        $response=Invoke-TokenForgeGraph -AccessToken $GraphToken -Uri $u -IncludeUnknownEnumMembers;$pages++;$null=$seen.Add($next)
+        $response=& {
+            # Preserve the original timestamp precision in the shared Graph JSON decoder.
+            $PSDefaultParameterValues=@{'ConvertFrom-Json:DateKind'='String'}
+            Invoke-TokenForgeGraph -AccessToken $GraphToken -Uri $u -IncludeUnknownEnumMembers
+        }
+        $pages++;$null=$seen.Add($next)
         if($response -isnot [Collections.IDictionary] -or -not $response.Contains('value') -or $response['value'] -isnot [array] -or $response['value'].Count -gt 1000){throw 'Invalid sign-in collection response.'}
+        $continuation=$response['@odata.nextLink']
+        if($response.Contains('@odata.nextLink')){$null=ConvertTo-TokenForgeSignInPageUri $continuation}
         foreach($row in $response['value']){
-            $records++;$id=[guid]::Empty
+            $id=[guid]::Empty
             if($row -is [Collections.IDictionary]){
+                $labels=$row['signInEventTypes']
+                # All-types discovery historically accepts missing or unknown text labels.
+                if(($row.Contains('signInEventTypes') -and ($labels -isnot [array] -or -not $labels.Count)) -or
+                   ($restricted -and $null -eq $labels)){throw 'Invalid sign-in event types.'}
+                foreach($label in $labels){
+                    if($label -isnot [string] -or ($restricted -and $label -cnotin $supportedTypes)){
+                        throw 'Invalid sign-in event types.'
+                    }
+                }
+                $types=@($EventTypes|Where-Object {$_ -cin $labels})
+                if($restricted -and -not $types.Count){throw 'Sign-in event type outside requested coverage.'}
                 $rawResource=ConvertTo-TokenForgeSignInResourceIdentifier $row['resourceId']
                 $resourceObject=ConvertTo-TokenForgeSignInGuid ([string]$row['resourceServicePrincipalId'])
-                $types=@($row['signInEventTypes']|Where-Object {$_ -cin @('interactiveUser','nonInteractiveUser','servicePrincipal','managedIdentity')}|Sort-Object -Unique)
                 $observedAt=[DateTimeOffset]::MinValue
                 $timestamp=$row['createdDateTime'];$hasObservedAt=$false
                 # ConvertFrom-Json can materialize ISO dates as DateTime. A string
@@ -69,12 +88,13 @@ function Get-TokenForgeSignInApplications {
                     if($timestamp.Kind -eq [DateTimeKind]::Unspecified){throw 'Sign-in event timestamp has no timezone context.'}
                     $observedAt=[DateTimeOffset]::new($timestamp);$hasObservedAt=$true
                 }elseif($null -ne $timestamp){
-                    if($timestamp -isnot [string] -or $timestamp -cnotmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})\z' -or -not [DateTimeOffset]::TryParse($timestamp,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$observedAt)){throw 'Sign-in event timestamp has no valid timezone context.'}
+                    if($timestamp -isnot [string] -or
+                       $timestamp -cnotmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?(?:Z|[+-][0-9]{2}:[0-9]{2})\z' -or
+                       -not [DateTimeOffset]::TryParse($timestamp,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$observedAt)){throw 'Sign-in event timestamp has no valid timezone context.'}
                     $hasObservedAt=$true
                 }
                 if($hasObservedAt -and ($observedAt -lt $Since -or $observedAt -gt $Until)){throw 'Sign-in event timestamp is outside requested coverage.'}
                 foreach($type in $types){
-                    if(-not $eventCoverage.Contains($type)){continue}
                     $eventCoverage[$type].RecordCount++
                     if($hasObservedAt){
                         $eventCoverage[$type].TimestampedRecordCount++
@@ -84,7 +104,7 @@ function Get-TokenForgeSignInApplications {
                     }
                 }
                 foreach($field in @('appId','servicePrincipalId','resourceId','resourceServicePrincipalId')){
-                    $value=if($field -ceq 'resourceId'){ConvertTo-TokenForgeSignInResourceIdentifier $row[$field]}else{ConvertTo-TokenForgeSignInGuid ([string]$row[$field])};if(-not $value){continue}
+                    $value=if($field -ceq 'resourceId'){$rawResource}else{ConvertTo-TokenForgeSignInGuid ([string]$row[$field])};if(-not $value){continue}
                     $identity=$field+'/'+$value
                     if(-not $identifierCounts.Contains($identity)){$identifierCounts[$identity]=@{Field=$field;Value=$value;Count=0}}
                     $identifierCounts[$identity].Count++
@@ -99,6 +119,7 @@ function Get-TokenForgeSignInApplications {
                     foreach($type in $types){if(-not $resourceCounts[$resourceKey].EventTypeCounts.Contains($type)){$resourceCounts[$resourceKey].EventTypeCounts[$type]=0};$resourceCounts[$resourceKey].EventTypeCounts[$type]++}
                 }
             }
+            $records++
             if($row -isnot [Collections.IDictionary] -or -not [guid]::TryParse([string]$row['appId'],[ref]$id) -or $id -eq [guid]::Empty){$invalid++;continue}
             $key=$id.ToString();if(-not $counts.Contains($key)){$counts[$key]=0;$summaries[$key]=@{Protocols=@{};ClientTypes=@{};EventTypes=@{};Resources=@{};CredentialTypes=@{};IncomingTokenTypes=@{};AuthenticationMethods=@{};Outcomes=@{Succeeded=0;Failed=0;Unknown=0}}};$counts[$key]++
             $summary=$summaries[$key]
@@ -118,15 +139,15 @@ function Get-TokenForgeSignInApplications {
             }
             $methods=@($row['authenticationMethodsUsed']|ForEach-Object {if($_ -cin $allowedMethods){$_}else{'Unknown'}}|Sort-Object -Unique)
             foreach($value in $methods){if(-not $summary.AuthenticationMethods.Contains($value)){$summary.AuthenticationMethods[$value]=0};$summary.AuthenticationMethods[$value]++}
-            foreach($value in @($row['signInEventTypes']|Where-Object {$_ -cin @('interactiveUser','nonInteractiveUser','servicePrincipal','managedIdentity')}|Sort-Object -Unique)){if(-not $summary.EventTypes.Contains($value)){$summary.EventTypes[$value]=0};$summary.EventTypes[$value]++}
+            foreach($value in $types){if(-not $summary.EventTypes.Contains($value)){$summary.EventTypes[$value]=0};$summary.EventTypes[$value]++}
             $resource=[guid]::Empty
-            if([guid]::TryParse([string]$row['resourceId'],[ref]$resource) -and $resource -ne [guid]::Empty){$resourceKey=$resource.ToString();if(-not $summary.Resources.Contains($resourceKey)){$summary.Resources[$resourceKey]=0};$summary.Resources[$resourceKey]++}
+            if([guid]::TryParse($rawResource,[ref]$resource) -and $resource -ne [guid]::Empty){$resourceKey=$resource.ToString();if(-not $summary.Resources.Contains($resourceKey)){$summary.Resources[$resourceKey]=0};$summary.Resources[$resourceKey]++}
             $status=$row['status'];$errorCode=0
             $outcome=if($status -is [Collections.IDictionary] -and $status.Contains('errorCode') -and [int]::TryParse([string]$status['errorCode'],[ref]$errorCode)){if($errorCode -eq 0){'Succeeded'}else{'Failed'}}else{'Unknown'}
             $summary.Outcomes[$outcome]++
         }
         Write-Verbose "Sign-in extraction: $pages pages, $records records, $($counts.Count) unique client IDs."
-        $next=[string]$response['@odata.nextLink'];$response=$null;$row=$null
+        $next=$continuation;$response=$null;$row=$null
         & $save $(if($next){'Partial'}else{'Complete'})
     }
     $known=@{};foreach($app in $Inventory.Applications){$known[$app.AppId]=$app}

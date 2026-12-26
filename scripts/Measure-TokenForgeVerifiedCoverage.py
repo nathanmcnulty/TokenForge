@@ -10,7 +10,7 @@ import re
 import subprocess
 
 from tokenforge_offline_catalog import (
-    CATALOG_PATHS, DISCLAIMER, SUPPLEMENTAL_SCOPE_PATH, WEEKLY_SCOPE_PATH, OfflineCatalog, app_id_is_canonical,
+    CATALOG_PATHS, DISCLAIMER, SUPPLEMENTAL_SCOPE_PATH, WEEKLY_SCOPE_PATH, OfflineCatalog,
     read_export, regular_files, scope_rows, utc_timestamp,
 )
 
@@ -23,6 +23,8 @@ RECEIPT_COUNTS = {
 }
 SELECTION_COUNTS = {'SourceCatalogApplications', 'SelectedApplications', 'PublishedCallbackCandidates'}
 DEEP_COUNTS = {'DeepSelectionHistoryApplications', 'NeverDeepSelectedCallbackCandidates'}
+GRAPH_RESOURCE = '00000003-0000-0000-c000-000000000000'
+ARM_RESOURCE = '797f4846-ba00-4fd7-ba43-dac1f8f63013'
 PAIR_COUNTS = {'SelectedPairs', 'AssessedPairs', 'SuccessfulPairs'}
 RECEIPT_TIMINGS = {'MedianBatchSeconds', 'P95BatchSeconds', 'EstimatedRemainingRunnerSeconds'}
 
@@ -56,12 +58,6 @@ def receipt(document, mode):
     for field in ASSESSMENT_DATES:
         if document[field] is not None:
             utc_timestamp(document[field])
-    if version == 3:
-        resources = document['ResourceIds']
-        if (not isinstance(resources, list) or not resources
-                or not all(app_id_is_canonical(value) for value in resources)
-                or len(resources) != len(set(resources))):
-            raise ValueError('Invalid aggregate receipt resource IDs')
     for field in counts | nullable_counts:
         value = document[field]
         if field in nullable_counts and value is None:
@@ -74,7 +70,51 @@ def receipt(document, mode):
             continue
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError('Invalid aggregate receipt timing')
+    # Keep archived versions compatible with Assert-TfCiReport in TokenForgeCiState.ps1.
+    if not document['SuccessfulApplications'] <= document['AssessedApplications'] <= document['PublishedApplications']:
+        raise ValueError('Invalid application coverage')
+    if version >= 2:
+        validate_selection(document)
+    if version == 3:
+        validate_pairs(document)
     return document
+
+
+def validate_selection(document):
+    pending = document['PendingBatches']
+    if (document['CompletedBatches'] + pending != document['TotalBatches']
+            or document['ExhaustedBatches'] > pending or document['Complete'] != (pending == 0)):
+        raise ValueError('Invalid batch coverage')
+
+    source = document['SourceCatalogApplications']
+    selected = document['SelectedApplications']
+    callbacks = document['PublishedCallbackCandidates']
+    shallow = document['Mode'] == 'Shallow'
+    if (source > 100_000 or selected != document['PublishedApplications'] or selected > source
+            or callbacks > source or (shallow and selected != source)):
+        raise ValueError('Invalid selection coverage')
+
+    history = document['DeepSelectionHistoryApplications']
+    never = document['NeverDeepSelectedCallbackCandidates']
+    if (history is None) != (never is None) or (shallow and history is not None):
+        raise ValueError('Invalid selection history')
+    if history is not None and (not selected <= history <= source
+                                or not max(0, callbacks - history) <= never <= min(callbacks, source - history)):
+        raise ValueError('Invalid deep selection coverage')
+
+
+def validate_pairs(document):
+    resources = document['ResourceIds']
+    if (resources not in ([GRAPH_RESOURCE], [ARM_RESOURCE], [GRAPH_RESOURCE, ARM_RESOURCE])
+            or (document['Mode'] == 'Shallow' and resources != [GRAPH_RESOURCE])):
+        raise ValueError('Invalid aggregate receipt resource IDs')
+    count = len(resources)
+    successful = document['SuccessfulApplications']
+    if (document['SelectedPairs'] != document['SelectedApplications'] * count
+            or document['AssessedPairs'] != document['AssessedApplications'] * count
+            or not successful <= document['SuccessfulPairs'] <= successful * count
+            or document['SuccessfulPairs'] > document['AssessedPairs']):
+        raise ValueError('Invalid pair coverage')
 
 
 def build_report(catalog, scope_chunks, coverage_receipts):

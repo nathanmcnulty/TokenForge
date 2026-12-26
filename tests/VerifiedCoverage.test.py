@@ -22,6 +22,8 @@ SUPPLEMENTAL = 'observations/scopes-012345abcdef.json'
 FLOW = 'observations/flows-012345abcdef.json'
 SHALLOW = 'coverage-shallow.json'
 DEEP = 'coverage-deep.json'
+GRAPH = '00000003-0000-0000-c000-000000000000'
+ARM = '797f4846-ba00-4fd7-ba43-dac1f8f63013'
 WHEN = '2026-10-12T01:23:38.4266724+00:00'
 
 
@@ -43,8 +45,10 @@ def chunk(*rows):
 def receipt(mode, pairs):
     return {
         'SchemaVersion': 3, 'Week': '2026-W42', 'Mode': mode, 'GeneratedAt': WHEN,
-        'ResourceIds': [RESOURCE], 'SelectedPairs': pairs, 'AssessedPairs': pairs, 'SuccessfulPairs': 1,
-        'SourceCatalogApplications': 12, 'SelectedApplications': 3, 'PublishedCallbackCandidates': 4,
+        'ResourceIds': [GRAPH] if mode == 'Shallow' else [GRAPH, ARM],
+        'SelectedPairs': pairs, 'AssessedPairs': pairs, 'SuccessfulPairs': 1,
+        'SourceCatalogApplications': 3 if mode == 'Shallow' else 12,
+        'SelectedApplications': 3, 'PublishedCallbackCandidates': 3,
         'DeepSelectionHistoryApplications': None, 'NeverDeepSelectedCallbackCandidates': None,
         'PublishedApplications': 3, 'AssessedApplications': 3, 'SuccessfulApplications': 1,
         'TotalBatches': 2, 'CompletedBatches': 2, 'PendingBatches': 0, 'ExhaustedBatches': 0, 'Complete': True,
@@ -408,10 +412,48 @@ class VerifiedCoverageTests(unittest.TestCase):
         self.assertEqual(missing['current']['status'], 'missing')
         self.assertIsNone(missing['newlyPublishedObservations'])
 
+    def test_version_specific_receipt_invariants(self):
+        deep = receipt('Deep', 6)
+        v2 = {**deep, 'SchemaVersion': 2}
+        for key in ('SelectedPairs', 'AssessedPairs', 'SuccessfulPairs', 'ResourceIds'):
+            del v2[key]
+        v1 = {**v2, 'SchemaVersion': 1}
+        for key in ('SourceCatalogApplications', 'SelectedApplications', 'PublishedCallbackCandidates',
+                    'DeepSelectionHistoryApplications', 'NeverDeepSelectedCallbackCandidates'):
+            del v1[key]
+        for valid in (v1, v2, {**deep, 'DeepSelectionHistoryApplications': 8,
+                               'NeverDeepSelectedCallbackCandidates': 2},
+                      {**deep, 'PendingBatches': 1, 'CompletedBatches': 1, 'Complete': False}):
+            self.write(DEEP, valid)
+            self.commit()
+            self.run_cli(receipts=(DEEP,))
+
+        shallow = receipt('Shallow', 3)
+        for base, changes in (
+            (v1, dict(SuccessfulApplications=4)), (v1, dict(AssessedApplications=4)),
+            (v2, dict(TotalBatches=3)), (v2, dict(ExhaustedBatches=1)),
+            (v2, dict(SelectedApplications=2)), (v2, dict(SourceCatalogApplications=100001)),
+            (v2, dict(PublishedCallbackCandidates=13)), (v2, dict(DeepSelectionHistoryApplications=3)),
+            (v2, dict(DeepSelectionHistoryApplications=11, NeverDeepSelectedCallbackCandidates=2)),
+            (v2, dict(DeepSelectionHistoryApplications=3, NeverDeepSelectedCallbackCandidates=0,
+                      PublishedCallbackCandidates=4)),
+            (shallow, dict(DeepSelectionHistoryApplications=3, NeverDeepSelectedCallbackCandidates=0)),
+            (shallow, dict(SourceCatalogApplications=4)), (shallow, dict(ResourceIds=[ARM])),
+            (deep, dict(PendingBatches=1, CompletedBatches=1)), (deep, dict(Complete=False)),
+            (deep, dict(ResourceIds=[GRAPH, RESOURCE])), (deep, dict(ResourceIds=[ARM, GRAPH])),
+            (deep, dict(SelectedPairs=5)), (deep, dict(AssessedPairs=5)),
+            (deep, dict(SuccessfulPairs=0)), (deep, dict(SuccessfulPairs=3)), (deep, dict(SuccessfulPairs=7)),
+        ):
+            with self.subTest(version=base['SchemaVersion'], changes=changes):
+                path = SHALLOW if base is shallow else DEEP
+                self.write(path, {**base, **changes})
+                self.commit()
+                self.assertIn(path, self.run_cli(receipts=(path,), ok=False).stderr)
+
     def test_corrupt_receipts(self):
         for updates in ({'Extra': 1}, {'Mode': 'Shallow'}, {'Week': '2026-W99'},
                         {'GeneratedAt': '2026-13-01T00:00:00Z'}, {'SelectedPairs': True},
-                        {'MedianBatchSeconds': float('nan')}, {'ResourceIds': [RESOURCE, RESOURCE]}):
+                        {'MedianBatchSeconds': float('nan')}, {'ResourceIds': [GRAPH, GRAPH]}):
             with self.subTest(updates=updates):
                 self.write(DEEP, {**receipt('Deep', 6), **updates})
                 self.commit()

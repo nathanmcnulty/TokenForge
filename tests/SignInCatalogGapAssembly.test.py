@@ -49,6 +49,38 @@ class AssemblyTests(unittest.TestCase):
              '--catalog-repo', str(self.repo), '--catalog-commit', self.commit, '--since', start,
              '--until', end, '--graph-version', version, *map(str, reports)], text=True, capture_output=True, timeout=10)
 
+    def test_present_invalid_continuation_is_incomplete(self):
+        for i, link in enumerate((None, '', ' ', 12, [], 'https://graph.microsoft.com/v1.0/auditLogs/signIns?bad query')):
+            with self.subTest(link=link):
+                page = {'value': [], '@odata.nextLink': link}
+                path = self.replay_pages(f'bad-link-{i}', SINCE, MIDDLE, [page], expected_exit=2)
+                report = json.loads(path.read_bytes())
+                self.assertFalse(report['ReplayComplete'])
+                self.assertEqual(report['Windows'][0]['Status'], 'InvalidNextLink')
+
+    def test_malformed_times_are_not_rounded_to_the_boundary(self):
+        stamps = ['12:00:00Z', '2026-01-05T23:59:59.99999999Z', '2026-01-05 12:00:00Z',
+                  '2026-01-05T23:59:59.9999999Z', '2026-01-06T01:00:00+01:00']
+        page = {'value': [{'id': str(i), 'createdDateTime': stamp, 'isInteractive': True}
+                          for i, stamp in enumerate(stamps)]}
+        path = self.replay_pages('timestamps', SINCE, MIDDLE, [page], expected_exit=2)
+        window, = json.loads(path.read_bytes())['Windows']
+        self.assertEqual(window['Status'], 'MalformedEvents')
+        self.assertEqual((window['MalformedEvents'], window['UniqueEvents'], window['BoundaryEventsSkipped']),
+                         (3, 1, 1))
+
+    def test_complete_single_window_cannot_have_only_duplicates(self):
+        path = self.replay_pages('empty', SINCE, MIDDLE, [{'value': []}], expected_exit=0)
+        self.assertEqual(self.merge(path, end=MIDDLE).returncode, 0)
+        document = json.loads(path.read_bytes())
+        document['Windows'][0]['DuplicateEvents'] = 1
+        for source in ('LocalPageReplay', 'LocalSnapshot', 'InMemorySnapshot'):
+            with self.subTest(source=source):
+                path.write_text(json.dumps({**document, 'Source': source}))
+                result = self.merge(path, end=MIDDLE)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse(result.stdout)
+
     def test_adjacent_reports_and_duplicate_copy_are_deterministic(self):
         first = self.report('first', SINCE, MIDDLE, '2026-01-05T23:59:59.9999999Z')
         second = self.report('second', MIDDLE, UNTIL)

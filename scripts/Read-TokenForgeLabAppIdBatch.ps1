@@ -185,7 +185,20 @@ try {
     } $config $client $token $resource $scopes $principalId $guidPattern
     $phase = 'LabReadback'
     $result = & $module {
-        param($ids, $registrationIds, $token)
+        param($ids, $registrationIds, $token, $work)
+        function Add-LabRow($Evidence) {
+            # Rename only complete records so a killed process leaves a contiguous prefix.
+            $path = [IO.Path]::Combine($work, "row-$($rows.Count).json")
+            $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Evidence -Compress))
+            $stream = [IO.File]::Open("$path.tmp", [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            try {
+                [IO.File]::SetUnixFileMode("$path.tmp", [IO.UnixFileMode]384)
+                $stream.Write($bytes)
+                $stream.Flush($true)
+            } finally { $stream.Dispose() }
+            [IO.File]::Move("$path.tmp", $path)
+            $rows.Add($Evidence)
+        }
         $rows = [Collections.Generic.List[object]]::new()
         $failure = $null
         foreach ($id in $ids) {
@@ -211,11 +224,11 @@ try {
                         }
                     } catch {
                         if ($_.Exception.Data['TokenForgeOutcome'] -eq 'OwnerRejected') {
-                            $rows.Add(@{appId = $id; outcome = 'OwnerOutsideRegistry'; audience = $null})
+                            Add-LabRow @{appId = $id; outcome = 'OwnerOutsideRegistry'; audience = $null}
                             continue
                         }
                         if ($_.Exception.Message -cmatch '^Service principal creation failed \(HTTP (400|404)\);') {
-                            $rows.Add(@{appId = $id; outcome = 'CreationRefused'; audience = $null})
+                            Add-LabRow @{appId = $id; outcome = 'CreationRefused'; audience = $null}
                             continue
                         }
                         if ($_.Exception.Message -cmatch '^Service principal creation failed \(HTTP 403\);') {
@@ -237,14 +250,14 @@ try {
                         $audience = $row['signInAudience']
                     }
                 } else { $outcome = 'OwnerOutsideRegistry' }
-                $rows.Add(@{appId = $id; outcome = $outcome; audience = $audience})
+                Add-LabRow @{appId = $id; outcome = $outcome; audience = $audience}
             } catch {
                 $failure = if ($attemptedRegistration) { 'RegistrationUncertain' } else { 'LookupFailed' }
                 break
             }
         }
         @{rows = $rows.ToArray(); failure = $failure}
-    } $ids $registrationIds $token
+    } $ids $registrationIds $token ([IO.Path]::GetDirectoryName($RequestPath))
     $result | ConvertTo-Json -Depth 6 -Compress
 } catch {
     [Console]::Error.WriteLine("Lab AppId verification stopped during $phase. Details suppressed.")

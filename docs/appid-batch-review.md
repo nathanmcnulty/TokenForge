@@ -93,10 +93,16 @@ runs and a second process exits before any sign-in. Recent Microsoft-owner and
 managed-identity findings have a 30-day cooldown. Other completed lookups have
 a seven-day cooldown. The SQLite state database is created inside the private
 state directory at mode `0600`; each run directory is `0700` and the JSON
-receipts are `0600`.
+receipts are `0600`. PowerShell checkpoints each completed row privately.
+If the subprocess times out or exits abruptly, the worker validates the
+contiguous prefix against the request before saving it and its cooldowns.
+Cron diagnostics expose only recognized failure phases from the fixed
+PowerShell error format.
 
 The private run directory contains the issue snapshot, a minimized readback
-receipt and an **unsigned** draft for the existing evidence format. Microsoft
+receipt and an **unsigned** draft for the existing evidence format. The receipt
+binds the ordered `selectedAppIds`, `completedCount` and `issueSha256` of the
+exact saved snapshot to the returned rows. Microsoft
 ownership, recognized configured audience, and managed identity can produce
 draft bindings. Missing or inconclusive lookups are retained as observations.
 The readback worker keeps tenant object IDs, passkeys and tokens out of receipts.
@@ -120,7 +126,12 @@ command, grants no consent to candidates, and requires an independent readback
 of Microsoft ownership before producing a verification draft. Provisioning-only
 rows continue through readback. A definite creation refusal is retained as
 inconclusive evidence and the worker continues to other candidates.
+Within a due batch, eligible AppIds that have never had a registration slot
+go first, then those offered a slot least recently. Lookup order breaks ties.
+The slot history and cooldowns commit together after the receipts are saved.
 
+The worker clears the pending marker after the receipts and SQLite commit
+are durable, or after a recognized setup failure before any lookup.
 An unresolved registration leaves `registration-pending.json` in private state.
 Later runs can still read candidates using the original reader. Investigate
 the recorded AppIds in ShareMyLabs and clear the marker only after reconciling
@@ -136,8 +147,12 @@ signing key and allowed-signers entry for the worker issuer. Use
 candidate and receipt.
 
 The publisher matches completed lookups, including the returned prefix of a
-partial batch, to the reserved issue snapshot and its exact draft. It requires
-the receipt's catalog commit in the current
+partial batch, to the reserved issue snapshot and its exact draft. It checks
+the ordered prefix, count, and snapshot digest. Older complete receipts remain
+usable. Older partial receipts without the selection (`UnboundPartial`) and
+receipts missing a draft or snapshot (`IncompleteRun`) can reveal contradictions
+but cannot authorize a promotion. Collect a new complete readback for those
+cases. The publisher requires the receipt's catalog commit in the current
 catalog history, and verifies the candidate is still queued and unverified.
 An exact Graph Microsoft-owner finding with no contradictory finding or
 audience conflict can promote an entry. The publisher signs the evidence,
@@ -146,6 +161,22 @@ digest to the private journal before pushing the validated catalog commit.
 The existing reviewed-parent lease and remote commit readback apply on every
 push. The policy needs no per-candidate human approval for TokenForge's
 `discovery-data` branch.
+
+The summary reports `blocked`, `contradicted` and counts by reason, including
+when other candidates are promoted. `Blocked` distinguishes withheld promotions
+from `NoWork`. Investigate `OwnerOutsideRegistry`, `ManagedIdentity`,
+`OtherPrincipalType`, `AudienceConflict` and `CatalogConflict` against retained
+evidence. Newer positive observations do not erase historical contradictions.
+
+Each authorization starts as `prepared`. A dry run finishes as `Ready`.
+Publishing persists `attempted` before calling Git and `confirmed` after
+readback. Startup checks unfinished attempts before reading the queue.
+An exact match or a descendant containing the reviewed commit
+(`PublishedThenAdvanced`) confirms publication without another push.
+Older authorizations missing a result are treated as possible attempts.
+An unconfirmed attempt stays `reconciliation-required` and blocks dispatch
+(exit 2 on subsequent checks). Investigate the recorded commit and remote
+history before resuming. Keep the journal for reconciliation.
 
 The journal also records which pinned upstream source snapshots lack each
 promoted AppId. Use the latest upstream revision and that project's required
@@ -282,7 +313,13 @@ Staging reads the latest accepted run by default. Use `--run RUN` to select
 an older run with the same catalog pin. Repeat `--app-id` to stage several
 cases or use `--all-eligible` to consider every case and record skip reasons
 in the summary. Promotions require active, unconflicted Microsoft ownership
-evidence for the exact AppId. A single agreed declared audience is stored as
+evidence for the exact AppId. Manual staging accepts signed `SignInOwner`,
+`ServicePrincipalOwner` and `AuthoritativeMicrosoftRecord` receipts under
+the reviewed evidence contract above. A queue source label alone cannot
+establish ownership. For issue #151, follow the [direct lab readback
+requirement](issue-151-first-batch.md) before publication. Automatic
+`PaseoMicrosoftOwnerV1` promotion only uses direct `ServicePrincipalOwner`
+readbacks. A single agreed declared audience is stored as
 `SignInAudience` in the entry's evidence and can update an existing entry
 in either partition. The evidence includes binding IDs that resolve back to
 the accepted run. Keep the state database and source receipts in private

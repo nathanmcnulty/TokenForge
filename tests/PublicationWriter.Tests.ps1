@@ -57,6 +57,29 @@ Describe 'Explicit publication execution boundary' {
 Describe 'Durable one-shot publication and independent recovery' {
  BeforeAll {$script:SaveWriterOriginal=(Get-Command Save-TfPublicationWriterLedger).ScriptBlock}
  BeforeEach {$f=New-PublicationWriterFixture $TestDrive;$options=$f.WriterOptions;$recovery=$f.RecoveryOptions}
+ It 'round trips 100 records in each bounded ledger (<Name>)' -ForEach @(@{Name='writer.json'},@{Name='publication.json'}) {
+  $null=Invoke-TokenForgePublication @options
+  $root=Split-Path $f.Journal
+  $path=Join-Path $root $Name
+  $ledger=Read-TfCandidateJson $path
+  $template=$ledger.Records[0]
+  foreach($i in 2..100){
+   $record=@{}+$template
+   $record.Transaction=$i.ToString('x64')
+   if($Name -ceq 'publication.json'){
+    $record.ReviewerComment=[string](1000+$i)
+    $record.MaintainerComment=[string](2000+$i)
+   }
+   $ledger.Records+=@($record)
+  }
+  Save-TfPublicationLedger $path $ledger
+  (Get-Item $path).Length|Should -BeGreaterThan 16KB
+  (Invoke-TokenForgePublication @options).DispatchesThisInvocation|Should -Be 0
+  $ledger.Records+=@($template)
+  {Save-TfPublicationLedger $path $ledger}|Should -Throw '*bound*'
+  (Read-TfCandidateJson $path).Records.Count|Should -Be 100
+  $f.Posts|Should -Be 1
+ }
  It 'records intent before one CAS, reconciles the ref and never republishes that transaction' {
   $r=Invoke-TokenForgePublication @options
   $r.Status|Should -Be Applied;$r.DispatchesThisInvocation|Should -Be 1

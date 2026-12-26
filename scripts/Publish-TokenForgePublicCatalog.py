@@ -236,14 +236,36 @@ def remote_tip(repo):
     return match[1]
 
 
+def fetch_tip(repo, tip):
+    subprocess.run([*publication_git(repo), 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head',
+                    DATA_URL, tip], check=True, capture_output=True, timeout=60,
+                   env={**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_LAZY_FETCH': '1'})
+
+
+def publication_observation(repo, candidate, tip, *, fetched=False):
+    """Confirm only the exact reviewed object or a tip that contains it."""
+    if tip == candidate:
+        return {'status': 'AlreadyPublished', 'commit': candidate}
+    if not fetched:
+        fetch_tip(repo, tip)
+    catalog = OfflineCatalog(repo, tip)
+    check = subprocess.run([*catalog.git, 'merge-base', '--is-ancestor', candidate, tip],
+                           env=catalog.environment, capture_output=True, timeout=30)
+    if check.returncode == 1:
+        return None
+    check.check_returncode()
+    return {'status': 'PublishedThenAdvanced', 'commit': candidate, 'tip': tip}
+
+
 def publish(repo, parent, candidate, approved_sha256):
     digest = hashlib.sha256(review(repo, parent, candidate)).hexdigest()
     if digest != approved_sha256:
         raise ValueError('Approval digest does not match the exact catalog review')
     tip = remote_tip(repo)
-    if tip == candidate:
-        return {'status': 'AlreadyPublished', 'commit': candidate}
     if tip != parent:
+        observed = publication_observation(repo, candidate, tip)
+        if observed:
+            return observed
         raise ValueError(f'Publication parent changed to {tip}; review a new candidate')
     git = publication_git(repo)
     try:
@@ -255,9 +277,13 @@ def publish(repo, parent, candidate, approved_sha256):
         # A failed acknowledgement can still leave the reviewed commit published.
         pass
     tip = remote_tip(repo)
-    if tip != candidate:
-        raise ValueError(f'Publication not confirmed; observed {DATA_REF} at {tip}')
-    return {'status': 'Published', 'commit': candidate}
+    if tip == candidate:
+        return {'status': 'Published', 'commit': candidate}
+    if tip != parent:
+        observed = publication_observation(repo, candidate, tip)
+        if observed:
+            return observed
+    raise ValueError(f'Publication not confirmed; observed {DATA_REF} at {tip}')
 
 
 def main():

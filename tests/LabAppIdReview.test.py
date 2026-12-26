@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,126 @@ class LabReviewTests(unittest.TestCase):
                        'dependencyLockPath': str(self.state / 'dependencies.json'),
                        'passkeyPath': '/unused/passkey.json', 'issueNodeId': 'fixture',
                        'issuer': 'fixture', 'redirectUri': 'https://login.microsoftonline.com/common/oauth2/nativeclient'}
+
+    def batch(self, registration=1):
+        config = self.state / 'config.json'
+        config.touch(mode=0o600)
+        config.write_text(json.dumps(self.config | {'registrationLimit': registration,
+                                                    'registrationClientId': MICROSOFT}))
+        snapshot = {'issue': {'number': 151, 'html_url': 'https://github.com/nathanmcnulty/TokenForge/issues/151',
+                              'updated_at': '2026-07-01T12:00:00Z', 'body': '<!-- tokenforge-signin-review:v3 -->\n' +
+                              '\n'.join(f'- `{app}` | sign-in | audience unknown | publisher unknown'
+                                        for app in (APP, SECOND))}}
+        self.enterContext(patch.object(lab, 'read_queue', return_value=snapshot))
+        self.enterContext(patch.object(lab, 'current_catalog', return_value=('1' * 40, set())))
+        self.clock = self.enterContext(patch.object(lab, 'datetime'))
+        self.clock.now.return_value = datetime(2026, 7, 1, 12, tzinfo=timezone.utc)
+        return SimpleNamespace(config=config, state_dir=self.state, repo='unused', limit=2)
+
+    def test_registration_rotates_independently_of_lookup_order(self):
+        args = self.batch()
+        slots = []
+
+        def readback(state, config, selected, registration_ids):
+            slots.append(registration_ids)
+            self.assertEqual(selected, [APP, SECOND])
+            return {'rows': [{'appId': APP, 'outcome': 'OwnerUnavailable', 'audience': None},
+                             {'appId': SECOND, 'outcome': 'CreationRefused' if SECOND in registration_ids
+                              else 'Missing', 'audience': None}], 'failure': None}
+
+        with patch.object(lab, 'readback', side_effect=readback):
+            for day in (1, 8, 15):
+                self.clock.now.return_value = self.clock.now.return_value.replace(day=day)
+                lab.run(args)
+                self.assertEqual(lab.run(args)['status'], 'NoWork')
+        self.assertEqual(slots, [[APP], [SECOND], [APP]])
+
+    def test_marker_survives_receipt_failure(self):
+        args = self.batch()
+        write = lab.write_json
+
+        def fail_draft(path, data):
+            if path.name == 'reviewed-draft.json':
+                raise OSError('disk full')
+            return write(path, data)
+
+        with (patch.object(lab, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}),
+              patch.object(lab, 'write_json', side_effect=fail_draft), self.assertRaises(OSError)):
+            lab.run(args)
+        self.assertTrue((self.state / 'registration-pending.json').exists())
+
+    def test_marker_survives_commit_failure(self):
+        args = self.batch()
+        connect = sqlite3.connect
+
+        def refuse_commit(path):
+            connection = connect(path)
+            connection.set_authorizer(lambda op, action, *_: sqlite3.SQLITE_DENY
+                                      if op == sqlite3.SQLITE_TRANSACTION and action == 'COMMIT'
+                                      else sqlite3.SQLITE_OK)
+            return connection
+
+        with (patch.object(lab, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}),
+              patch.object(sqlite3, 'connect', side_effect=refuse_commit), self.assertRaises(sqlite3.Error)):
+            lab.run(args)
+        self.assertTrue((self.state / 'registration-pending.json').exists())
+
+    def test_timeout_keeps_completed_prefix_and_selection(self):
+        args = self.batch(registration=0)
+        row = {'appId': APP, 'outcome': 'OwnerUnavailable', 'audience': None}
+
+        def interrupt(cmd, **kwargs):
+            path = Path(cmd[-1]).with_name('row-0.json')
+            lab.write_json(path, row)
+            raise subprocess.TimeoutExpired(cmd, 540)
+
+        with patch.object(subprocess, 'run', side_effect=interrupt):
+            summary = lab.run(args)
+            self.assertEqual((summary['status'], summary['lookedUp']), ('Partial', 1))
+            run = self.state / summary['run']
+            receipt = json.loads((run / 'readback.json').read_bytes())
+            self.assertEqual(receipt['rows'], [row])
+            self.assertEqual(receipt['selectedAppIds'], [APP, SECOND])
+            self.assertEqual(receipt['completedCount'], 1)
+            self.assertEqual(receipt['issueSha256'], hashlib.sha256((run / 'issue.json').read_bytes()).hexdigest())
+            self.assertEqual(lab.run(args)['status'], 'NoWork')
+        self.clock.now.return_value = self.clock.now.return_value.replace(hour=18)
+        with patch.object(lab, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}) as transport:
+            lab.run(args)
+            self.assertEqual(transport.call_args.args[2], [SECOND])
+
+    def test_timeout_during_registration_keeps_marker_and_rejects_wrong_prefix(self):
+        args = self.batch()
+        row = {'appId': APP, 'outcome': 'OwnerUnavailable', 'audience': None}
+
+        def interrupt(cmd, **kwargs):
+            lab.write_json(Path(cmd[-1]).with_name('row-0.json'), row)
+            raise subprocess.TimeoutExpired(cmd, 540)
+
+        with (patch.object(lab, 'readback', return_value={'rows': [
+                row, {'appId': SECOND, 'outcome': 'Missing', 'audience': None}], 'failure': None})):
+            lab.run(args)
+        self.clock.now.return_value = self.clock.now.return_value.replace(day=8)
+        with patch.object(subprocess, 'run', side_effect=interrupt):
+            result = lab.run(args)
+            self.assertTrue(result['registrationBlocked'])
+            self.assertTrue((self.state / 'registration-pending.json').exists())
+            with self.assertRaisesRegex(ValueError, 'Unexpected AppId'):
+                lab.readback(self.state, self.config, [SECOND, APP])
+
+    def test_cron_only_prints_allowlisted_phase(self):
+        safe = b'Lab AppId verification stopped during IdentityBinding. Details suppressed.\nAADSTS12345\n'
+        for stderr, allowed in ((safe, True), (safe + b'private', False),
+                                (safe.replace(b'IdentityBinding', b'private'), False)):
+            error = subprocess.CalledProcessError(1, [], stderr=stderr)
+            with (patch.object(sys, 'argv', ['worker', '--config', '.', '--repo', '.', '--state-dir', '.']),
+                  patch.dict(os.environ, {}, clear=True), patch.object(lab, 'run', side_effect=error),
+                  patch.object(os, 'umask'), patch('sys.stderr.write') as output, self.assertRaises(SystemExit)):
+                lab.main()
+            message = output.call_args.args[0]
+            self.assertEqual('IdentityBinding' in message, allowed)
+            self.assertNotIn('private', message)
+            self.assertNotIn('AADSTS', message)
 
     def test_partial_read_keeps_findings_and_defers_only_the_failed_id(self):
         config = self.state / 'config.json'
@@ -226,6 +347,9 @@ function Invoke-TokenForgeGraph {
         return @{appId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'; servicePrincipalType = 'Application'
                  appOwnerOrganizationId = '11111111-1111-1111-1111-111111111111'; signInAudience = 'AzureADMyOrg'}
     }
+    if ($AllowNotFound -and $Uri.AbsoluteUri.Contains('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb')) {
+        [Environment]::Exit(7)
+    }
     throw 'Unexpected lookup URI'
 }
 function Register-TokenForgeApplication {
@@ -257,6 +381,10 @@ Export-ModuleMember -Function Invoke-TokenForgeGraph
         rows = lab.readback(self.state, self.config, [APP])
         self.assertEqual(lab.validate_rows(rows, [APP]),
                          [{'appId': APP, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMyOrg'}])
+
+        with self.subTest('abrupt exit after first lookup'):
+            self.assertEqual(lab.readback(self.state, self.config, [APP, SECOND]),
+                             dict(rows, failure='LookupFailed'))
 
         self.config.pop('principalId')
         self.assertEqual(lab.readback(self.state, self.config, [APP]), rows)

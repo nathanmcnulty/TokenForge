@@ -82,8 +82,30 @@ exec /usr/bin/python3 -B /private/lab/releases/REVIEWED_COMMIT/scripts/Invoke-To
 ```
 
 ```cron
-17 * * * * /private/lab/run-worker.sh >> /private/lab/worker.log 2>&1
+17 * * * * umask 077 && /private/lab/run-worker.sh >> /private/lab/worker.log 2>&1
 ```
+
+Set the umask in cron because the shell opens the log before the wrapper
+starts. Run logrotate daily as the worker account with a private state file.
+This example retains seven rotations and delays compression so an in-flight
+batch can finish writing. Each invocation opens the current log afresh.
+
+```text
+/private/lab/worker.log /private/lab/publisher.log {
+    daily
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600
+}
+```
+
+At startup under the exclusive lock, the worker removes owned private
+`.auth-*` directories whose modification time is more than 24 hours old.
+It skips symlinks and recent directories. This cleanup leaves registration
+markers, cooldowns and evidence in place.
 
 Exit 0 means the batch completed or no work was due. On a lookup failure the
 worker saves the completed prefix, defers the failed AppId for six hours, and
@@ -192,6 +214,73 @@ The journal also records which pinned upstream source snapshots lack each
 promoted AppId. Use the latest upstream revision and that project's required
 public field evidence for a PR. Creating a PR in someone else's repository
 requires explicit human approval.
+
+### Resolve an uncertain publication
+
+Pause the scheduled publisher and let any in-flight push finish. Use the
+same release, account, repository, state and journal as cron. No signing key
+is needed for either command.
+
+```sh
+catalog_status() {
+    python3 -B /private/lab/releases/REVIEWED_COMMIT/scripts/Invoke-TokenForgeLabCatalogPublication.py \
+        --repo /private/lab/catalog.git --config /private/lab/settings.json \
+        --state /private/lab/runs --journal /private/lab/journal "$@"
+}
+catalog_status --preflight
+```
+
+Copy the exact `transactions[].receipt` value, including `review-`. Compare
+its commit with the private authorization, attempted marker (when present),
+catalog review and remote `discovery-data` history. Only an existing
+`result.json` in `reconciliation-required` can be resolved. Preflight reports
+the current observation, so a previously uncertain push may already show
+`AlreadyPublished` or `PublishedThenAdvanced`. A normal restart can also
+confirm these automatically.
+
+Choose **one** decision. Use `confirmed` for the exact candidate or a later
+tip containing it. Use `abandoned` only after establishing that the candidate
+is absent and no push is pending. Abandoning allows a later tick to prepare
+and publish eligible evidence again. Replace the example receipt and reason.
+Avoid secrets in the note because command arguments can appear in process
+listings and shell history.
+
+```sh
+tx=review-EXAMPLE
+catalog_status --resolve-reconciliation "$tx" --resolution abandoned \
+    --note 'Incident 1234, push stopped before dispatch and branch still at reviewed parent'
+# For a verified push, use this instead of the abandoned command above.
+# catalog_status --resolve-reconciliation "$tx" --resolution confirmed \
+#     --note 'Incident 1234, verified candidate in discovery-data history'
+catalog_status --preflight
+```
+
+Resolution takes the worker lock, fetches the observed tip, checks ancestry
+and the authorized review digest, then checks the tip again. It never pushes.
+If the ref changes or verification fails, inspect the repository and retry
+preflight. Preserve the journal and local candidate objects during recovery.
+The command atomically writes `resolution.json` with the prior result and
+then replaces `result.json`. Both files are private (`0600`) and record the
+UTC time, note, candidate, observed tip and `resolved-confirmed` or
+`resolved-abandoned` state. If preflight reports `ResolutionPending` after
+an interruption, a normal preparation run without `--publish` finishes the
+result update from the audit. Recheck preflight and address any remaining
+blockers before resuming cron. Never edit or delete a transaction to clear it.
+
+### Retain run history
+
+The publisher maintains `.run-index.json` (`0600`) under `--state`. It reuses
+complete summaries only after checking the issuer, issue identity and SHA-256
+of each snapshot, readback and draft. It still checks catalog ancestry and
+current eligibility. New, changed, partial and incomplete runs go through
+the normal disk checks. A missing or corrupt cache triggers a fresh scan.
+Preflight always reads the originals independently.
+
+Monitor disk usage and back up run directories, the SQLite database, pending
+markers and the full journal together in private storage. Retain historical
+runs in place, including negative findings that can veto a later promotion.
+The index is disposable and cannot replace a receipt. To rebuild it, stop the
+publisher, remove only `.run-index.json` and let the next evidence scan finish.
 
 ## Deliver a job
 

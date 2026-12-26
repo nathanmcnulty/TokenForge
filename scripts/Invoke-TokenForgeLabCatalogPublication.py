@@ -3,13 +3,12 @@
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 import tempfile
@@ -38,6 +37,10 @@ class CorruptReceipt(ValueError):
         super().__init__(f'{self.reason} in {self.run}')
 
 
+class ResolutionRefused(ValueError):
+    """Operator-facing refusal with no private paths or evidence."""
+
+
 def read_private(path):
     lab.private_path(path)
     try:
@@ -50,7 +53,7 @@ def read_private(path):
     return document, digest
 
 
-def read_run(run, config, now):
+def read_run(run, config, now, *, index=None):
     receipt, digest = read_private(run / 'readback.json')
     fields = {'checkedAt', 'catalogCommit', 'issue', 'rows', 'failure'}
     selection = {'selectedAppIds', 'completedCount', 'issueSha256'}
@@ -94,7 +97,7 @@ def read_run(run, config, now):
         incomplete = 'IncompleteRun'
     records = lab.draft_records(rows, digest, checked.date().isoformat())
     if (run / 'reviewed-draft.json').exists():
-        draft, _ = read_private(run / 'reviewed-draft.json')
+        draft, draft_pin = read_private(run / 'reviewed-draft.json')
         expected = {'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1,
                     'issue': lab.ISSUE, 'issuer': config['issuer'], 'records': records}
         if draft != expected:
@@ -103,20 +106,65 @@ def read_run(run, config, now):
         incomplete = 'IncompleteRun'
     if legacy and failure:
         incomplete = 'UnboundPartial'
+    if index is not None and not incomplete and not failure:
+        index[run.name] = {
+            'pins': {'readback.json': digest, 'issue.json': issue_pin, 'reviewed-draft.json': draft_pin},
+            'summary': {key: receipt[key] for key in ('checkedAt', 'catalogCommit', 'rows')}}
     return receipt, digest, checked, records, incomplete
 
 
+def index_digest(config, runs):
+    # Bump the version whenever run validation or summary semantics change.
+    payload = [1, config['issuer'], config['issueNodeId'], runs]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def load_index(path, config, run_count):
+    try:
+        # Bound damaged input while allowing the cache to grow with the history.
+        if lab.private_path(path).stat().st_size > 4096 * (run_count + 1):
+            return {}
+        index = lab.decode(path.read_bytes())
+        runs = index['runs']
+        if isinstance(runs, dict) and index['sha256'] == index_digest(config, runs):
+            return runs
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return {}
+
+
+def indexed_run(run, config, now, cached, updated):
+    if cached:
+        pins = cached['pins']
+        summary = cached['summary']
+        checked = datetime.fromisoformat(summary['checkedAt'])
+        try:
+            # Verify all three private files even if size and mtime are unchanged.
+            if checked <= now and all(
+                    reviewer.read_bytes(lab.private_path(run / name))[1] == pins[name]
+                    for name in ('readback.json', 'issue.json', 'reviewed-draft.json')):
+                updated[run.name] = cached
+                digest = pins['readback.json']
+                records = lab.draft_records(summary['rows'], digest, checked.date().isoformat())
+                return summary, digest, checked, records, None
+        except (OSError, ValueError):
+            # Let the normal validator classify missing, oversized or unsafe files.
+            pass
+    return read_run(run, config, now, index=updated)
+
+
 def collect_evidence(state, config, base, current, now):
+    path = state / '.run-index.json'
+    runs = sorted(run for run in state.iterdir() if RUN_NAME.fullmatch(run.name))
+    cached, updated = load_index(path, config, len(runs)), {}
     positive, contrary, sources, timestamps = {}, {}, {}, {}
     audiences, incomplete = {}, {}
     checked_catalogs = {base.commit}
-    for run in sorted(state.iterdir()):
-        if not RUN_NAME.fullmatch(run.name):
-            continue
+    for run in runs:
         lab.private_path(run, directory=True)
         if not (run / 'readback.json').exists():
             continue
-        receipt, digest, checked, records, missing = read_run(run, config, now)
+        receipt, digest, checked, records, missing = indexed_run(run, config, now, cached.get(run.name), updated)
         if receipt['catalogCommit'] not in checked_catalogs:
             base._read('merge-base', '--is-ancestor', receipt['catalogCommit'], base.commit)
             checked_catalogs.add(receipt['catalogCommit'])
@@ -139,6 +187,8 @@ def collect_evidence(state, config, base, current, now):
                 positive.setdefault(app, []).append(binding)
                 sources[digest] = run.name
                 timestamps[digest] = checked
+    if updated != cached and not path.is_dir():
+        lab.write_json(path, {'runs': updated, 'sha256': index_digest(config, updated)}, replace=True)
     blocked = {app: reason for app, reason in incomplete.items() if app not in positive}
     for app in list(positive):
         if app in contrary or len(audiences.get(app, ())) > 1:
@@ -199,13 +249,13 @@ def save_result(work, result):
     return result
 
 
-def observe_transaction(repo, work, tip, *, preflight=False):
-    """Check one authorization against locally available objects without writing."""
+def read_transaction(work):
+    """Validate the authorization, intent and result bindings of unfinished work."""
     lab.private_path(work, directory=True)
     authorization = work / 'authorization.json'
     attempt = work / 'attempted.json'
     if not authorization.exists():
-        if attempt.exists() or (work / 'result.json').exists():
+        if attempt.exists() or (work / 'result.json').exists() or (work / 'resolution.json').exists():
             raise ValueError('Missing publication authorization')
         return None
     auth, pin = read_private(authorization)
@@ -215,6 +265,7 @@ def observe_transaction(repo, work, tip, *, preflight=False):
             or not re.fullmatch(r'[0-9a-f]{40}', auth['expectedParent'])
             or not re.fullmatch(r'[0-9a-f]{64}', auth['reviewSha256'])):
         raise ValueError('Invalid journal authorization')
+    previous = None
     if (work / 'result.json').exists():
         previous, _ = read_private(work / 'result.json')
         if previous['commit'] != candidate or previous['receipt'] != work.name:
@@ -225,7 +276,8 @@ def observe_transaction(repo, work, tip, *, preflight=False):
         if (previous['state'] == 'confirmed' and status in ('Published', 'AlreadyPublished', 'PublishedThenAdvanced')
                 or previous['state'] == 'prepared' and status == 'Ready' and not attempt.exists()):
             return None
-        if previous['state'] != 'reconciliation-required' or status != 'ReconciliationRequired':
+        if (previous['state'] not in ('resolved-confirmed', 'resolved-abandoned')
+                and (previous['state'] != 'reconciliation-required' or status != 'ReconciliationRequired')):
             raise ValueError('Invalid journal result')
         if 'state' in auth and not attempt.exists():
             raise ValueError('Missing publication attempt')
@@ -233,7 +285,37 @@ def observe_transaction(repo, work, tip, *, preflight=False):
         intent, _ = read_private(attempt)
         if intent != {'state': 'attempted', 'authorizationSha256': pin}:
             raise ValueError('Publication attempt binding changed')
-    elif 'state' in auth:
+    return auth, pin, previous
+
+
+def verify_review(repo, auth):
+    digest = hashlib.sha256(publisher.review(repo, auth['expectedParent'], auth['candidate'])).hexdigest()
+    if digest != auth['reviewSha256']:
+        raise ValueError('Recovered commit disagrees with authorized review')
+
+
+def observe_transaction(repo, work, tip, *, preflight=False):
+    """Check one authorization against locally available objects without writing."""
+    transaction = read_transaction(work)
+    if not transaction:
+        return None
+    auth, pin, previous = transaction
+    candidate = auth['candidate']
+    if (work / 'resolution.json').exists() or (previous and previous['state'].startswith('resolved-')):
+        audit, _ = read_private(work / 'resolution.json')
+        original = audit.pop('previousResult')
+        if (audit['authorizationSha256'] != pin or audit['receipt'] != work.name or audit['commit'] != candidate
+                or audit['state'] not in ('resolved-confirmed', 'resolved-abandoned')
+                or original['state'] != 'reconciliation-required' or original['commit'] != candidate
+                or original['receipt'] != work.name or previous not in (original, audit)):
+            raise ValueError('Invalid resolution binding')
+        # If interrupted after saving the audit, reconcile finishes the result replacement.
+        if previous == audit:
+            return None
+        if preflight:
+            return dict(previous, reason='ResolutionPending')
+        return audit
+    if 'state' in auth and not (work / 'attempted.json').exists():
         # New writers persist intent before dispatch. Older writers had no such marker.
         return {'state': 'prepared', 'status': 'Ready', 'commit': candidate, 'receipt': work.name}
     observed = None
@@ -249,10 +331,45 @@ def observe_transaction(repo, work, tip, *, preflight=False):
     if not observed:
         return {'state': 'reconciliation-required', 'status': 'ReconciliationRequired',
                 'commit': candidate, 'tip': tip, 'receipt': work.name}
-    digest = hashlib.sha256(publisher.review(repo, auth['expectedParent'], candidate)).hexdigest()
-    if digest != auth['reviewSha256']:
-        raise ValueError('Recovered commit disagrees with authorized review')
+    verify_review(repo, auth)
     return dict(observed, state='confirmed', receipt=work.name)
+
+
+def resolve_reconciliation(args):
+    name, decision, note = args.resolve_reconciliation, args.resolution, args.note.strip()
+    if (not re.fullmatch(r'review-[A-Za-z0-9_-]+', name)
+            or decision not in ('confirmed', 'abandoned') or not 1 <= len(note) <= 1000):
+        raise ResolutionRefused('Invalid transaction, resolution or note')
+    lab.load_config(args.config)
+    state = lab.private_path(args.state, directory=True)
+    journal = lab.private_path(args.journal, directory=True)
+    with lab.worker_lock(state):
+        work = journal / name
+        transaction = read_transaction(work) if work.exists() else None
+        if not transaction:
+            raise ResolutionRefused('Expected a pending reconciliation')
+        auth, pin, previous = transaction
+        if not previous or previous['state'] != 'reconciliation-required' or (work / 'resolution.json').exists():
+            raise ResolutionRefused('Expected a pending reconciliation')
+        tip = publisher.remote_tip(args.repo)
+        publisher.fetch_tip(args.repo, tip)
+        candidate = auth['candidate']
+        observed = publisher.publication_observation(args.repo, candidate, tip, fetched=True)
+        if bool(observed) != (decision == 'confirmed'):
+            raise ResolutionRefused('Resolution disagrees with publication history')
+        if not observed and publisher.OfflineCatalog(args.repo, tip)._read(
+                'rev-parse', '--is-shallow-repository').strip() != b'false':
+            raise ResolutionRefused('Cannot establish absence in shallow history')
+        verify_review(args.repo, auth)
+        if publisher.remote_tip(args.repo) != tip:
+            raise ResolutionRefused('Publication tip changed during resolution')
+        result = {'state': 'resolved-' + decision, 'status': 'Resolved' + decision.title(),
+                  'receipt': name, 'commit': candidate, 'tip': tip, 'authorizationSha256': pin,
+                  'resolvedAt': datetime.now(timezone.utc).isoformat(), 'note': note}
+        lab.write_json(work / 'resolution.json', dict(result, previousResult=previous))
+        save_result(work, result)
+        # Keep the operator's private note out of cron output.
+        return {key: value for key, value in result.items() if key != 'note'}
 
 
 def reconcile(repo, journal, tip):
@@ -315,11 +432,7 @@ def publish_ready(args):
     config = lab.load_config(args.config)
     state = lab.private_path(args.state, directory=True)
     journal = lab.private_path(args.journal, directory=True)
-    lock = os.open(state / '.worker.lock', os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_RDWR, 0o600)
-    with os.fdopen(lock, 'r+b') as slot:
-        if not stat.S_ISREG(os.fstat(slot.fileno()).st_mode):
-            raise ValueError('Invalid worker lock')
-        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with lab.worker_lock(state):
         parent = publisher.remote_tip(args.repo)
         publisher.fetch_tip(args.repo, parent)
         recovered = reconcile(args.repo, journal, parent)
@@ -422,17 +535,30 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--publish', action='store_true')
     mode.add_argument('--preflight', action='store_true', help='Inspect receipts and remote tip without writing')
+    mode.add_argument('--resolve-reconciliation', metavar='REVIEW_ID', help='Record one audited operator decision')
+    parser.add_argument('--resolution', choices=('confirmed', 'abandoned'))
+    parser.add_argument('--note', help='Private reason for the resolution (1 to 1000 characters)')
     args = parser.parse_args()
-    if not args.preflight and not (args.signing_key and args.allowed_signers):
-        parser.error('--signing-key and --allowed-signers are required unless using --preflight')
+    if args.resolve_reconciliation is not None:
+        if not args.resolution or not args.note or not 1 <= len(args.note.strip()) <= 1000:
+            parser.error('resolution requires --resolution and a nonblank --note of at most 1000 characters')
+    elif args.resolution is not None or args.note is not None:
+        parser.error('--resolution and --note require --resolve-reconciliation')
+    elif not args.preflight and not (args.signing_key and args.allowed_signers):
+        parser.error('--signing-key and --allowed-signers are required for preparation and publication')
     try:
         if any(key.startswith('GIT_') and key != 'GIT_PAGER' for key in os.environ):
             raise ValueError('Run without inherited Git overrides')
-        result = preflight(args) if args.preflight else publish_ready(args)
+        if args.resolve_reconciliation is not None:
+            result = resolve_reconciliation(args)
+        else:
+            result = preflight(args) if args.preflight else publish_ready(args)
         print(publisher.canonical_json(result).decode(), end='')
         if (result.get('state') == 'reconciliation-required' or result.get('runs')
                 or (args.preflight and result['status'] == 'Blocked')):
             sys.exit(2)
+    except ResolutionRefused as error:
+        parser.exit(1, f'Resolution refused. {error}. Run --preflight to recheck.\n')
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Automatic catalog publication stopped ({type(error).__name__}).\n')
 

@@ -140,6 +140,66 @@ class PublicCatalogPublication(unittest.TestCase):
         self.enterContext(patch.object(auto_publisher.lab, 'read_queue', return_value=snapshot))
         return args, checked, run
 
+    def test_index_reuses_only_complete_runs_and_retains_contradictions(self):
+        args, checked, run = self.automatic()
+        contrary = run(checked, [{'appId': APP_ID, 'outcome': 'ManagedIdentity', 'audience': None}], legacy=True)
+        self.assertEqual(auto_publisher.publish_ready(args)['status'], 'NoWork')
+        index = args.state / '.run-index.json'
+        self.assertEqual(index.stat().st_mode & 0o777, 0o600)
+        positive = run(checked + timedelta(seconds=1), [
+            {'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
+        partial = run(checked + timedelta(seconds=2), [
+            {'appId': OTHER_APP_ID, 'outcome': 'Missing', 'audience': None}], failure='LookupFailed')
+        with patch.object(auto_publisher, 'read_run', wraps=auto_publisher.read_run) as read:
+            for expected in ([positive, partial], [partial]):
+                result = auto_publisher.publish_ready(args)
+                self.assertEqual(result['reasons'], {'ManagedIdentity': 1})
+                self.assertEqual([call.args[0] for call in read.call_args_list], expected)
+                read.reset_mock()
+            (contrary / 'reviewed-draft.json').unlink()
+            for _ in range(2):
+                self.assertEqual(auto_publisher.publish_ready(args)['reasons'], {'ManagedIdentity': 1})
+                self.assertEqual([call.args[0] for call in read.call_args_list], [contrary, partial])
+                read.reset_mock()
+        self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+
+    def test_index_rechecks_every_file_even_when_size_and_mtime_match(self):
+        args, checked, run = self.automatic()
+        path = run(checked, [{'appId': APP_ID, 'outcome': 'Missing', 'audience': None}])
+        auto_publisher.publish_ready(args)
+        for name in ('issue.json', 'readback.json', 'reviewed-draft.json'):
+            with self.subTest(name=name):
+                file = path / name
+                original, info = file.read_bytes(), file.stat()
+                file.write_bytes(b'!' + original[1:])
+                os.utime(file, ns=(info.st_atime_ns, info.st_mtime_ns))
+                result = auto_publisher.publish_ready(args)
+                self.assertEqual(result['status'], 'Blocked')
+                self.assertEqual(result['runs'][0]['run'], path.name)
+                file.write_bytes(original)
+        auto_publisher.lab.load_config.return_value['issuer'] = 'changed'
+        with self.assertRaisesRegex(ValueError, 'draft disagrees'):
+            auto_publisher.publish_ready(args)
+
+    def test_corrupt_index_rebuilds_from_disk_and_preflight_bypasses_it(self):
+        args, checked, run = self.automatic()
+        path = run(checked, [{'appId': APP_ID, 'outcome': 'Missing', 'audience': None}])
+        auto_publisher.publish_ready(args)
+        index = args.state / '.run-index.json'
+        clean = index.read_bytes()
+        with patch.object(auto_publisher, 'read_run', wraps=auto_publisher.read_run) as read:
+            self.assertEqual(auto_publisher.publish_ready(args)['status'], 'NoWork')
+            read.assert_not_called()
+            self.assertEqual(auto_publisher.preflight(args)['status'], 'Clear')
+            read.assert_called_once()
+            for damaged in (b'{', clean.replace(b'Missing', b'MicrosoftOwner')):
+                index.write_bytes(damaged)
+                read.reset_mock()
+                self.assertEqual(auto_publisher.publish_ready(args)['status'], 'NoWork')
+                read.assert_called_once()
+                self.assertEqual(read.call_args.args[0], path)
+                self.assertEqual(index.read_bytes(), clean)
+
     def test_torn_readback_blocks_even_with_a_complete_positive(self):
         args, checked, run = self.automatic()
         run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
@@ -406,6 +466,145 @@ class PublicCatalogPublication(unittest.TestCase):
                 self.assertEqual(result['state'], 'reconciliation-required')
             push.assert_called_once()
         self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+
+    def interrupted_publication(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
+        with patch.object(auto_publisher.publisher, 'publish', side_effect=OSError), self.assertRaises(OSError):
+            auto_publisher.publish_ready(args)
+        work, = args.journal.glob('review-*')
+        args.resolve_reconciliation = work.name
+        args.resolution = 'abandoned'
+        args.note = 'Reviewed private incident 123'
+        args.publish = False
+        return args, work, json.loads((work / 'result.json').read_bytes())
+
+    def test_abandon_untouched_ref_preserves_audit_and_unblocks_preparation(self):
+        args, work, previous = self.interrupted_publication()
+        before = {file: file.read_bytes() for file in work.iterdir()}
+        self.assertEqual(auto_publisher.preflight(args)['status'], 'Blocked')
+        args.resolution = 'confirmed'
+        with self.assertRaisesRegex(ValueError, 'disagrees'):
+            auto_publisher.resolve_reconciliation(args)
+        self.assertEqual(before, {file: file.read_bytes() for file in work.iterdir()})
+        command = ['publisher', '--repo', args.repo, '--config', 'fixture', '--state', str(args.state),
+                   '--journal', str(args.journal), '--resolve-reconciliation', work.name,
+                   '--resolution', 'abandoned', '--note', args.note]
+        with (patch.object(sys, 'argv', command), patch.object(os, 'umask'),
+              patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}, clear=True),
+              patch('builtins.print') as output, patch.object(auto_publisher.publisher, 'publish') as push):
+            auto_publisher.main()
+            push.assert_not_called()
+            self.assertNotIn(args.note, output.call_args.args[0])
+        audit = json.loads((work / 'resolution.json').read_bytes())
+        self.assertEqual(audit.pop('previousResult'), previous)
+        self.assertEqual(audit, json.loads((work / 'result.json').read_bytes()))
+        self.assertEqual((audit['state'], audit['note'], audit['tip']), ('resolved-abandoned', args.note, self.parent))
+        self.assertEqual(datetime.fromisoformat(audit['resolvedAt']).tzinfo, timezone.utc)
+        for name in ('resolution.json', 'result.json'):
+            self.assertEqual((work / name).stat().st_mode & 0o777, 0o600)
+        for file, raw in before.items():
+            if file.name != 'result.json':
+                self.assertEqual(file.read_bytes(), raw)
+        self.assertEqual(auto_publisher.preflight(args)['status'], 'Clear')
+        self.assertEqual(auto_publisher.publish_ready(args)['status'], 'Ready')
+        with self.assertRaisesRegex(ValueError, 'pending reconciliation'):
+            auto_publisher.resolve_reconciliation(args)
+
+    def test_confirmation_at_exact_tip(self):
+        self.check_confirmation(advanced=False)
+
+    def test_confirmation_at_descendant(self):
+        self.check_confirmation(advanced=True)
+
+    def test_cannot_abandon_with_shallow_history(self):
+        args, work, previous = self.interrupted_publication()
+        self.git('fetch', '--depth=1', self.remote, publisher.DATA_REF)
+        with self.assertRaisesRegex(ValueError, 'shallow history'):
+            auto_publisher.resolve_reconciliation(args)
+        self.assertFalse((work / 'resolution.json').exists())
+        self.assertEqual(json.loads((work / 'result.json').read_bytes()), previous)
+
+    def check_confirmation(self, *, advanced):
+        args, work, previous = self.interrupted_publication()
+        candidate = tip = previous['commit']
+        if advanced:
+            self.git('checkout', '-q', candidate)
+            self.update(publisher.CATALOG_FILES[0], UpdatedAt='2026-12-12')
+            tip = self.commit('Advance beyond the candidate')
+        self.git('push', self.remote, f'{tip}:{publisher.DATA_REF}')
+        with self.assertRaisesRegex(ValueError, 'disagrees'):
+            auto_publisher.resolve_reconciliation(args)
+        self.assertFalse((work / 'resolution.json').exists())
+        args.resolution = 'confirmed'
+        result = auto_publisher.resolve_reconciliation(args)
+        self.assertEqual((result['state'], result['commit'], result['tip']),
+                         ('resolved-confirmed', candidate, tip))
+        self.assertEqual(auto_publisher.preflight(args)['transactions'], [])
+        self.assertEqual(auto_publisher.publish_ready(args)['status'], 'NoWork')
+
+    def test_resolution_refuses_invalid_targets_conflicts_and_tip_races(self):
+        args, work, previous = self.interrupted_publication()
+        for name in ('../' + work.name, 'review-unknown', work.name + '/..', 'review-*'):
+            args.resolve_reconciliation = name
+            with self.assertRaises((OSError, ValueError)):
+                auto_publisher.resolve_reconciliation(args)
+        args.resolve_reconciliation = work.name
+        with auto_publisher.lab.worker_lock(args.state), self.assertRaises(BlockingIOError):
+            auto_publisher.resolve_reconciliation(args)
+        with (patch.object(auto_publisher.publisher, 'remote_tip', side_effect=[self.parent, previous['commit']]),
+              self.assertRaisesRegex(ValueError, 'tip changed')):
+            auto_publisher.resolve_reconciliation(args)
+        options = ['--repo', args.repo, '--config', 'fixture', '--state', str(args.state), '--journal', str(args.journal)]
+        resolve = ['--resolve-reconciliation', work.name, '--resolution', 'abandoned', '--note']
+        for flags in (resolve + [' '], resolve + ['why', '--publish'], resolve + ['why', '--preflight'],
+                      ['--resolution', 'abandoned'], ['--note', 'why'], resolve[:2]):
+            with (patch.object(sys, 'argv', ['publisher', *options, *flags]), patch.object(os, 'umask'),
+                  patch.object(sys, 'stderr'), self.assertRaises(SystemExit) as exit_code):
+                auto_publisher.main()
+            self.assertEqual(exit_code.exception.code, 2)
+        self.assertFalse((work / 'resolution.json').exists())
+        self.assertEqual(json.loads((work / 'result.json').read_bytes()), previous)
+        (work / 'attempted.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing publication attempt'):
+            auto_publisher.resolve_reconciliation(args)
+
+    def test_legacy_resolution_requires_stored_uncertain_result_and_review_pin(self):
+        args, _, _ = self.automatic()
+        candidate, review = self.candidate()
+        work = args.journal / 'review-legacy'
+        work.mkdir(mode=0o700)
+        auth = {'policy': 'PaseoMicrosoftOwnerV1', 'candidate': candidate, 'expectedParent': self.parent,
+                'reviewSha256': '0' * 64, 'sourceRuns': {}}
+        auto_publisher.lab.write_json(work / 'authorization.json', auth)
+        args.resolve_reconciliation = work.name
+        args.resolution = 'abandoned'
+        args.note = 'Investigated old attempt'
+        args.publish = False
+        with self.assertRaisesRegex(ValueError, 'pending reconciliation'):
+            auto_publisher.resolve_reconciliation(args)
+        self.assertEqual(auto_publisher.publish_ready(args)['state'], 'reconciliation-required')
+        with self.assertRaisesRegex(ValueError, 'authorized review'):
+            auto_publisher.resolve_reconciliation(args)
+        auth['reviewSha256'] = hashlib.sha256(review).hexdigest()
+        auto_publisher.lab.write_json(work / 'authorization.json', auth, replace=True)
+        self.assertEqual(auto_publisher.resolve_reconciliation(args)['state'], 'resolved-abandoned')
+        self.assertEqual(auto_publisher.preflight(args)['status'], 'Clear')
+
+    def test_interrupted_resolution_recovers_without_exposing_note_or_rewriting_audit(self):
+        args, work, previous = self.interrupted_publication()
+        with patch.object(auto_publisher, 'save_result', side_effect=OSError), self.assertRaises(OSError):
+            auto_publisher.resolve_reconciliation(args)
+        audit = (work / 'resolution.json').read_bytes()
+        self.assertEqual(json.loads((work / 'result.json').read_bytes()), previous)
+        report = auto_publisher.preflight(args)
+        self.assertEqual(report['status'], 'Blocked')
+        self.assertNotIn(args.note, str(report))
+        self.assertEqual(auto_publisher.publish_ready(args)['status'], 'Ready')
+        self.assertEqual((work / 'resolution.json').read_bytes(), audit)
+        self.assertEqual(json.loads((work / 'result.json').read_bytes())['state'], 'resolved-abandoned')
+        (work / 'resolution.json').unlink()
+        self.assertEqual(auto_publisher.preflight(args)['status'], 'Blocked')
 
     def test_legacy_unfinished_journal_recovers_ancestor_without_writing(self):
         args, _, _ = self.automatic()

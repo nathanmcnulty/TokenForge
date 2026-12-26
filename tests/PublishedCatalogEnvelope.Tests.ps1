@@ -5,6 +5,17 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
         $stub = Join-Path $TestDrive 'catalog-stub'
         $failure = 'Native published catalog query failed. Check the executable, snapshot files, revision, trusted manifest and query options. Details suppressed.'
 
+        . (Join-Path $PSScriptRoot '../src/TokenForge/Public/ApplicationEvidence.ps1')
+        $app = 'abcdef00-0000-0000-0000-000000000001'
+        $resource = 'abcdef00-0000-0000-0000-000000000002'
+        $catalog = @{ NativeExecutablePath = $stub; SnapshotPath = $TestDrive; CatalogRevision = $revision }
+
+        function Set-StubResult($Envelope) {
+            $json = ConvertTo-Json -InputObject $Envelope -Depth 16 -Compress
+            Set-Content -LiteralPath $stub -Value ("#!/bin/sh", "cat <<'JSON'", $json, 'JSON')
+            [IO.File]::SetUnixFileMode($stub, 'UserRead, UserWrite, UserExecute')
+        }
+
         function Invoke-StubCatalog($Version, $Count, $Applications) {
             $json = '{"SchemaVersion":' + $Version + ',"CatalogRevision":"' + $revision +
                 '","Count":' + $Count + ',"Applications":' + $Applications + '}'
@@ -47,15 +58,135 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
         $result['Applications'][0]['Name'] | Should -BeExactly 'Synthetic application'
     }
 
+    It 'rejects duplicate JSON properties in <Location>' -ForEach @(
+        @{ Location = 'the envelope'; Value = '0,"Count":1'; Row = '{"MatchingEvidence":[]}' }
+        @{ Location = 'a nested array'; Value = '1'; Row = '{"MatchingEvidence":[{"Key":1,"K\u0065y":2}]}' }
+    ) {
+        { Invoke-StubCatalog 1 $Value "[$Row]" } | Should -Throw -ExpectedMessage $failure
+    }
+
+    It 'preserves date strings and case-distinct JSON keys' {
+        $result = Invoke-StubCatalog 1 1 '[{"MatchingEvidence":[],"Name":"2026-01-01T00:00:00Z","name":"other"}]'
+        $result.Applications[0]['Name'] | Should -BeOfType [string]
+        $result.Applications[0]['name'] | Should -BeExactly 'other'
+    }
+
+    It 'checks exact lookup identity and cardinality while allowing misses' {
+        $hit = @{ AppId = $app; MatchingEvidence = @() }
+        $result = @{ SchemaVersion = 1; CatalogRevision = $revision; Count = 0; Applications = @() }
+        $invoke = {
+            Set-StubResult $result
+            Find-TokenForgeApplicationEvidence @catalog -Lookup -AppId $app
+        }
+        (& $invoke)['Count'] | Should -Be 0
+        $result.Count = 1
+        $result.Applications = @($hit)
+        (& $invoke)['Count'] | Should -Be 1
+        $result.Count = 2
+        $result.Applications = @($hit, $hit)
+        $invoke | Should -Throw -ExpectedMessage $failure
+        $result.Count = 1
+        $result.Applications = @(@{ AppId = $resource; MatchingEvidence = @() })
+        $invoke | Should -Throw -ExpectedMessage $failure
+        $result.Applications[0].AppId = @($app)
+        $invoke | Should -Throw -ExpectedMessage $failure
+    }
+
+    Context 'Pinned scope batch' {
+        BeforeEach {
+            $summary = @{ SnapshotTrust = 'manifestVerified'; LookupStatus = 'noMatchInSuppliedEvidence'
+                TokenScopeStatus = 'noMatchInSuppliedExport'; TenantConsentStatus = 'consentEvidenceNotSupplied' }
+            $detail = @{ SchemaVersion = 1; CatalogRevision = $revision; AppId = $app; ResourceId = $resource
+                PublishedClaims = @{ SchemaVersion = 1; CatalogRevision = $revision; Count = 0; Applications = @() }
+                PublicScopeExportSha256 = '9' * 64; AnonymousObservations = @(); EvidenceSummary = $summary }
+            $options = @{ ScopePairs = @("$app/$resource"); TrustedManifestPath = 'manifest'; EvidenceSummary = $true }
+            $invoke = {
+                Set-StubResult @{ SchemaVersion = 1; CatalogRevision = $revision
+                    Results = @(@{ AppId = $app; ResourceId = $resource; Result = $detail }) }
+                Find-TokenForgeApplicationEvidence @catalog @options
+            }
+        }
+
+        It 'validates public summary field <Field> against the result' -ForEach @(
+            @{ Field = 'SnapshotTrust' }
+            @{ Field = 'LookupStatus' }
+            @{ Field = 'TokenScopeStatus' }
+            @{ Field = 'TenantConsentStatus' }
+        ) {
+            $options.PublicScopeExportPath = 'export'
+            (& $invoke).Results.Length | Should -Be 1
+            $summary[$Field] = 'observed'
+            $invoke | Should -Throw -ExpectedMessage $failure
+        }
+
+        It 'distinguishes missing pairs, grant-only pairs and token evidence' {
+            $options.PrivateScopeAuditPath = 'audit'
+            $detail.SchemaVersion = 2
+            $detail.PublicScopeExportSha256 = $null
+            $summary.TokenScopeStatus = $summary.TenantConsentStatus = 'outsideSuppliedAudit'
+            $audit = @{ Sha256 = 'a' * 64; Metadata = $null; CatalogVerification = $null
+                PublishedPermissionClaims = $null; TenantConsentEvidence = $null
+                TokenScopeObservations = $null; ScopeSourceSha256 = @{} }
+            $detail.Audit = $audit
+            (& $invoke).Results.Length | Should -Be 1
+            $audit.Metadata = @{}
+            $audit.CatalogVerification = @{}
+            (& $invoke).Results.Length | Should -Be 1
+            $audit.PublishedPermissionClaims = @()
+            $audit.TokenScopeObservations = @()
+            $event = @{ Activity = 'Consent to application'; ObservedAt = '2026-01-01T00:00:00.0000000Z'
+                ScopesBefore = $null; ScopesAfter = @('Read'); AddedScopes = $null; RemovedScopes = $null
+                source = @{ kind = 'operatorReviewedTenantGrantAudit'; sha256 = '7' * 64 } }
+            $audit.TenantConsentEvidence = @{ status = 'observed'; observations = @($event) }
+            $summary.TokenScopeStatus = 'noMatchInSuppliedAudit'
+            $summary.TenantConsentStatus = 'observed'
+            $summary.LookupStatus = 'matched'
+            (& $invoke).Results.Length | Should -Be 1
+            $summary.LookupStatus = 'noMatchInSuppliedEvidence'
+            $invoke | Should -Throw -ExpectedMessage $failure
+            $summary.LookupStatus = 'matched'
+            $summary.TokenScopeStatus = 'observed'
+            $summary.TenantConsentStatus = 'noMatchInSuppliedAudit'
+            $audit.TenantConsentEvidence = @{ status = 'unknown'; observations = @() }
+            $observation = @{ ClientId = $app; ResourceId = $resource; ObservedAt = '2026-01-01T00:00:00Z'
+                Scopes = @('Read'); Evidence = 'AnonymousTenantTokenObservation'; SignatureValidated = $false }
+            $audit.TokenScopeObservations = @($observation + @{ SourcePath = 'source' })
+            $audit.ScopeSourceSha256 = @{ source = 'B' * 64 }
+            $detail.AnonymousObservations = @($observation)
+            (& $invoke).Results.Length | Should -Be 1
+            $badToken = $audit.TokenScopeObservations[0].Clone()
+            $badToken.Scopes = @($null)
+            foreach ($change in @(
+                @{ TokenScopeObservations = @($badToken) },
+                @{ Sha256 = 'bad' }, @{ Metadata = @() }, @{ CatalogVerification = $null },
+                @{ PublishedPermissionClaims = @{} }, @{ TokenScopeObservations = @($null) },
+                @{ TenantConsentEvidence = @{ status = 'observed'; observations = @() } },
+                @{ ScopeSourceSha256 = @{ source = 'bad' } }, @{ ScopeSourceSha256 = @() }
+            )) {
+                $detail.Audit = $audit.Clone()
+                foreach ($key in $change.Keys) { $detail.Audit[$key] = $change[$key] }
+                $invoke | Should -Throw -ExpectedMessage $failure
+            }
+        }
+
+        It 'checks the private audit even without a summary' {
+            $options.PrivateScopeAuditPath = 'audit'
+            $options.EvidenceSummary = $false
+            $detail.Remove('EvidenceSummary')
+            $detail.SchemaVersion = 2
+            $detail.PublicScopeExportSha256 = $null
+            $detail.Audit = @{}
+            $invoke | Should -Throw -ExpectedMessage $failure
+        }
+    }
+
     It 'validates batch result identifiers and nested projections before returning any rows' {
         $id = 'abcdef00-0000-0000-0000-000000000001'
         $detail = @{ SchemaVersion = 1; CatalogRevision = $revision; Count = 1
             Applications = @(@{ AppId = $id; MatchingEvidence = @() }) }
         $envelope = @{ SchemaVersion = 1; CatalogRevision = $revision; Results = @(@{ AppId = $id; Result = $detail }) }
         $invoke = {
-            $json = ConvertTo-Json -InputObject $envelope -Depth 8 -Compress
-            Set-Content -LiteralPath $stub -Value ("#!/bin/sh", "cat <<'JSON'", $json, 'JSON')
-            [IO.File]::SetUnixFileMode($stub, 'UserRead, UserWrite, UserExecute')
+            Set-StubResult $envelope
             Invoke-TokenForgePublishedCatalog -NativeExecutablePath $stub -ArgumentList @('catalog', 'get-many') -CatalogRevision $revision -BatchAppIds @($id)
         }
         (& $invoke).Results[0].Result.Count | Should -Be 1
@@ -76,9 +207,7 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
         $envelope = @{ SchemaVersion = 1; CatalogRevision = $revision
             Results = @(@{ AppId = $app; ResourceId = $resource; Result = $detail }) }
         $invoke = {
-            $json = ConvertTo-Json -InputObject $envelope -Depth 8 -Compress
-            Set-Content -LiteralPath $stub -Value ("#!/bin/sh", "cat <<'JSON'", $json, 'JSON')
-            [IO.File]::SetUnixFileMode($stub, 'UserRead, UserWrite, UserExecute')
+            Set-StubResult $envelope
             Invoke-TokenForgePublishedCatalog -NativeExecutablePath $stub -ArgumentList @('catalog', 'get-scope-many') -CatalogRevision $revision -BatchScopePairs @("$app/$resource")
         }
         (& $invoke).Results[0].Result.ResourceId | Should -BeExactly $resource

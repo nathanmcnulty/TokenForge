@@ -77,6 +77,16 @@ print(fixture["revision"])
         Test-Json -Json ($result -join "`n") -SchemaFile (Join-Path $schemas 'catalog-result.schema.json') |
             Should -BeTrue
 
+        $id = ($result | ConvertFrom-Json).Applications[0].AppId
+        $lookup = & $native catalog get --snapshot $snapshot --revision $revision --id $id --evidence-summary
+        $LASTEXITCODE | Should -Be 0
+        $schema = Join-Path $schemas 'catalog-result.schema.json'
+        Test-Json -Json ($lookup -join "`n") -SchemaFile $schema | Should -BeTrue
+        $invalid = $lookup | ConvertFrom-Json -AsHashtable -DateKind String
+        $invalid.EvidenceSummary.LookupStatus = 'noMatchInSuppliedEvidence'
+        Test-Json -Json ($invalid | ConvertTo-Json -Depth 64) -SchemaFile $schema -ErrorAction SilentlyContinue |
+            Should -BeFalse
+
         $result = & $native catalog search --snapshot $snapshot --revision $revision --projection compact --page-size 2
         $LASTEXITCODE | Should -Be 0
         $compactJson = $result -join "`n"
@@ -100,7 +110,11 @@ print(fixture["revision"])
 
     It 'serves the generated catalog over MCP stdio' {
         $PSNativeCommandUseErrorActionPreference = $false
-        & $python -I (Join-Path $PSScriptRoot 'PublishedCatalogMcp.test.py') --synthetic-only $native | Out-Null
+        # Exercise the documented two-file smoke outside the checkout.
+        foreach ($script in 'PublishedCatalogMcp.test.py', 'PublishedCatalogSearch.test.py') {
+            Copy-Item (Join-Path $PSScriptRoot $script) $TestDrive
+        }
+        & $python -I (Join-Path $TestDrive 'PublishedCatalogMcp.test.py') --synthetic-only $native | Out-Null
         $LASTEXITCODE | Should -Be 0
     }
 

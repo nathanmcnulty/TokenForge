@@ -2,7 +2,7 @@
 """Read the public #151 queue and collect bounded private lab readback evidence."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -227,14 +228,30 @@ def draft_records(rows, pin, day):
     return records
 
 
-def run(args):
-    config = load_config(args.config)
-    state = private_path(args.state_dir, directory=True)
+@contextmanager
+def worker_lock(state):
     lock_fd = os.open(state / '.worker.lock', os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(lock_fd, 'r+b') as lock:
         if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
             raise ValueError('Invalid worker lock')
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def cleanup_auth(state):
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).timestamp()
+    for path in state.glob('.auth-*'):
+        info = path.lstat()
+        if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+                and not info.st_mode & 0o077 and info.st_mtime < cutoff):
+            shutil.rmtree(path)
+
+
+def run(args):
+    config = load_config(args.config)
+    state = private_path(args.state_dir, directory=True)
+    with worker_lock(state):
+        cleanup_auth(state)
         snapshot = read_queue(config['issueNodeId'])
         queue, _, _ = review.read_snapshot(snapshot, ISSUE)
         catalog_pin, verified = current_catalog(args.repo)

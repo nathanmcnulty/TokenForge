@@ -69,6 +69,35 @@ class LabReviewTests(unittest.TestCase):
         self.clock.now.return_value = datetime(2026, 7, 1, 12, tzinfo=timezone.utc)
         return SimpleNamespace(config=config, state_dir=self.state, repo='unused', limit=2)
 
+    def test_auth_cleanup_only_removes_stale_private_directories_under_lock(self):
+        args = self.batch()
+        now = self.clock.now.return_value.timestamp()
+        stale = self.state / '.auth-orphan'
+        recent = self.state / '.auth-recent'
+        other = self.state / '20260101T000000Z-run'
+        public = self.state / '.auth-public'
+        for path in (stale, recent, other, public):
+            path.mkdir(mode=0o700)
+            (path / 'request.json').touch()
+            os.utime(path, (now, now - 86401))
+        public.chmod(0o755)
+        os.utime(recent, (now, now - 86400))
+        link = self.state / '.auth-link'
+        link.symlink_to(other)
+        file = self.state / '.auth-file'
+        file.touch(mode=0o600)
+        os.utime(file, (now, now - 86401))
+
+        with lab.worker_lock(self.state), self.assertRaises(BlockingIOError):
+            lab.run(args)
+        self.assertTrue(stale.exists())
+        with patch.object(lab, 'read_queue', side_effect=OSError), self.assertRaises(OSError):
+            lab.run(args)
+        self.assertFalse(stale.exists())
+        for path in (recent, other, public, link):
+            self.assertTrue((path / 'request.json').is_file())
+        self.assertTrue(file.is_file())
+
     def test_interrupted_receipt_is_never_visible(self):
         path = self.state / 'readback.json'
 

@@ -12,6 +12,21 @@ Describe 'Original-target SQLite collector recovery' -Skip:([string]::IsNullOrEm
   Mock Get-TokenForgeToken -ModuleName TokenForge {param($Request) [pscustomobject]@{AccessToken=ConvertTo-SecureString synthetic -AsPlainText -Force;RefreshToken=$null;GrantedScopes=@('User.Read');TokenClaims=[pscustomobject]@{Readable=$true;HasDelegatedScopeClaim=$true;Scopes=@('User.Read');TenantFingerprint=('a'*64);PrincipalFingerprint=('b'*64);ClientId=$Request.ClientId;Audience=$Request.ResourceId}}}
  }
  AfterEach {$secret.Dispose()}
+ It 'AD-H1 refuses to replay when initialized SQLite flow storage disappears before projection (<Restore>)' -ForEach @(
+  @{Restore='MissingFlows'},@{Restore='ScopesOnly'}
+ ) {
+  {Invoke-TokenForgeScopeProbe @opts -CheckpointAction {throw 'synthetic interruption'}}|Should -Throw '*interruption*'
+  if($Restore -eq 'ScopesOnly'){
+   $restored=Join-Path $root restored
+   $null=[IO.Directory]::CreateDirectory($restored,[IO.UnixFileMode]448)
+   $opts.DatabasePath=Join-Path $restored scopes.sqlite
+   $flow=$opts.FlowDatabasePath=Join-Path $restored flows.sqlite
+   [IO.File]::Copy($path,$opts.DatabasePath)
+  }else{[IO.File]::Move($flow,"$flow.saved")}
+  {Invoke-TokenForgeScopeProbe @opts -RecoverUnknown}|Should -Throw '*flow storage*recovery required*'
+  Test-Path $flow|Should -BeFalse
+  Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 0 -Exactly
+ }
  It 'counts every persisted uncertainty and refuses a second recovery after restart' {
   {Invoke-TokenForgeScopeProbe @opts -CheckpointAction {throw 'synthetic interruption'}}|Should -Throw
   {Invoke-TokenForgeScopeProbe @opts -RecoverUnknown -CheckpointAction {throw 'synthetic interruption'}}|Should -Throw

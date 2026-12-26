@@ -16,6 +16,15 @@ Describe 'Compact public catalog downloads' {
   $doc=[pscustomobject]@{FetchedAt='2026-01-01T00:00:00Z';SourceSnapshots=@([pscustomobject]@{Location=$url;Sha256=('c'*64);HashKind='NormalizedJson'});Applications=@([pscustomobject]@{AppId=$id;Name='2026-01-01T00:00:00Z';Sources=@($source);PublicClient=$true;Grants=@();RedirectUris=@('https://example.test/callback')})}
   $null=Update-TokenForgeApplicationMetadata $inputPath $doc Discovery
  }
+ It 'AD-L2 publishes by a sibling rename without writing to the final name' -Skip:(-not $IsLinux) {
+  $watch=[IO.FileSystemWatcher]::new($TestDrive,[IO.Path]::GetFileName($outputPath))
+  $watch.NotifyFilter=[IO.NotifyFilters]::LastWrite
+  $source=[guid]::NewGuid().ToString();Register-ObjectEvent $watch Changed -SourceIdentifier $source
+  try{
+   $null=& $export -InputPath $inputPath -OutputPath $outputPath
+   Wait-Event -SourceIdentifier $source -Timeout 1|Should -BeNullOrEmpty
+  }finally{Unregister-Event -SourceIdentifier $source;Remove-Event -SourceIdentifier $source -ErrorAction SilentlyContinue;$watch.Dispose()}
+ }
  It 'round trips the complete public document and preserves literal date-looking names' {
   $r=& $export -InputPath $inputPath -OutputPath $outputPath
   $r.Applications|Should -Be 1
@@ -43,6 +52,15 @@ Describe 'Compact public catalog downloads' {
    $catalog|ConvertTo-Json -Depth 100|Set-Content $inputPath
    $null=Get-TokenForgeApplicationMetadata $inputPath -PublicOnly
   }
+ }
+ It 'AD-L2 leaves a competing publisher intact and cleans up its private sibling' {
+  $original=Get-TokenForgeApplicationMetadata $inputPath -PublicOnly
+  Mock Import-Module {}
+  Mock Get-TokenForgeApplicationMetadata {[IO.File]::WriteAllText($outputPath,'competing');$original}
+  $before=@(Get-ChildItem -LiteralPath $TestDrive -Force).Count
+  {& $export -InputPath $inputPath -OutputPath $outputPath}|Should -Throw '*could not be created*'
+  [IO.File]::ReadAllText($outputPath)|Should -BeExactly 'competing'
+  @(Get-ChildItem -LiteralPath $TestDrive -Force).Count|Should -Be ($before+1)
  }
  It 'never overwrites an existing output' {
   Set-Content $outputPath original

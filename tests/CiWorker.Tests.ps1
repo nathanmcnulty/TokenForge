@@ -28,6 +28,14 @@ Describe 'Actual weekly worker with synthetic identity transport' {
   $options=@{DataPath="$root/public";WeeklyStatePath="$root/state.json";ChunkIndex=0;ReceiptPath="$root/receipt.json";CheckpointPath="$root/checkpoint.sealed"}
  }
  AfterEach {foreach($name in @('TOKENFORGE_ESTS_COOKIE','TOKENFORGE_COOKIE_NAME','TOKENFORGE_TENANT_FINGERPRINT','TOKENFORGE_PRINCIPAL_FINGERPRINT','TOKENFORGE_CHECKPOINT_KEY')){[Environment]::SetEnvironmentVariable($name,$null)}}
+ It 'E2E-M3 terminates after a failed final checkpoint, receipt and cleanup' {
+  $options.CheckpointPath="$root/absent/checkpoint.sealed"
+  {& $runner @options -CheckpointIntervalSeconds 60}|Should -Throw '*checkpoint failed*'
+  $receipt=Get-Content "$root/receipt.json" -Raw|ConvertFrom-Json
+  $receipt.Status|Should -Be Failed
+  $receipt.Assessed|Should -Be 0
+  $env:TOKENFORGE_ESTS_COOKIE|Should -BeNullOrEmpty
+ }
  It 'assesses wholly missing inventory without probe issuance' {
   foreach($app in $inventory.Applications){$app.Registration='Missing';$app.Ownership='Unverified';$app.AccountEnabled=$false}
   $null=& $runner @options

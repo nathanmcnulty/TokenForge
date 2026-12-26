@@ -89,6 +89,25 @@ public static class FlowEvidencePolicy
         if (Strings(row, "ErrorCodes", "^[0-9]{4,9}$").Length > 16) throw Invalid();
         if (Text(row, "Outcome") == "Succeeded" && (!row.GetProperty("ClaimsReadable").GetBoolean() || !row.GetProperty("HasScpClaim").GetBoolean() || scopes.Length == 0 || Text(row, "NamespaceVerification") != "Matched" || Text(row, "RequestVerification") != "Matched")) throw Invalid();
     }
+    // Freeze complete application metadata. Only set-like inventory fields can
+    // change order. Keep multiplicity, case and any other array ordering intact.
+    public static string InventoryHash(string applications)
+    {
+        using var document = JsonDocument.Parse(applications);
+        object? Normalize(JsonElement value, string? field = null)
+        {
+            if (value.ValueKind == JsonValueKind.Object)
+                return value.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal)
+                    .ToDictionary(p => p.Name, p => Normalize(p.Value, p.Name));
+            if (value.ValueKind != JsonValueKind.Array) return value;
+            var items = value.EnumerateArray().Select(v => Normalize(v));
+            if (field is "TenantRedirectUris" or "RedirectUris" or "IdentifierUris" or "Sources"
+                or "PublishedGrants" or "Scopes" or "DelegatedScopeDefinitions" or "AppRoleDefinitions" or "AllowedMemberTypes")
+                items = items.OrderBy(v => JsonSerializer.Serialize(v), StringComparer.Ordinal);
+            return items.ToArray();
+        }
+        return Hash("TokenForgeInventory/v2\n" + JsonSerializer.Serialize(Normalize(document.RootElement)));
+    }
     public static string Canonical(JsonElement value)
     {
         object? Normalize(JsonElement element, string? field = null)

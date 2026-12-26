@@ -130,6 +130,14 @@ Describe 'Tenant inventory' {
         $app.LoginUrl | Should -Be 'https://example.test/login'
         ($inventory | ConvertTo-Json -Depth 30) | Should -Not -Match 'synthetic-tenant|synthetic-user|private-client-object|private-resource-object'
     }
+    It 'AD-H3 propagates <Failure> during optional grant enumeration' -ForEach @(
+        @{Failure='Graph transport failed; details suppressed.'},
+        @{Failure='Discovery operation budget stopped (InventoryPages).'},
+        @{Failure='Discovery operation budget stopped (Cancelled).'}
+    ) {
+        Mock Get-TokenForgeGraphCollection -ModuleName TokenForge { throw $Failure } -ParameterFilter { $Uri.AbsolutePath -eq '/v1.0/oauth2PermissionGrants' }
+        {Get-TokenForgeTenantInventory -GraphToken $jwt -Discovery $discovery}|Should -Throw $Failure
+    }
     It 'does not describe failed grant enumeration as an absence of grants' {
         Mock Get-TokenForgeGraphCollection -ModuleName TokenForge { throw 'Graph request failed (HTTP 403)' } -ParameterFilter { $Uri.AbsolutePath -eq '/v1.0/oauth2PermissionGrants' }
         (Get-TokenForgeTenantInventory -GraphToken $jwt -Discovery $discovery).GrantEnumeration | Should -Be Forbidden

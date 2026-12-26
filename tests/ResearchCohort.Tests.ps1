@@ -11,6 +11,29 @@ Describe 'Frozen namespace-bound research cohorts' -Skip:(-not $nativeAvailable)
   $create=@{Inventory=$inventory;DatabasePath=$path;GraphOnly=$true;Protocols=@('OAuth2V2Pkce');BatchSize=1;MaxRedirects=1;NativeExecutablePath=$native}
  }
  AfterEach {$secret.Dispose()}
+ It 'AD-H1 stops a partial restore with only scopes and manifest even before a client checkpoint' {
+  $cohort=New-TokenForgeResearchCohort @create -RunManifestPath (Join-Path $root discovery-run.json)
+  Mock Update-TokenForgeApplicationMetadata -ModuleName TokenForge {throw 'synthetic projection failure'}
+  {Invoke-TokenForgeResearchChunk -Inventory $inventory -EstsAuth $secret -DatabasePath $path -CohortId $cohort.PlanId -NativeExecutablePath $native -DelayMilliseconds 0}|Should -Throw '*projection failure*'
+  $partial=Join-Path $root partial
+  $null=Get-TokenForgeFlowEvidence (Join-Path $partial missing.json)
+  foreach($name in 'scopes.sqlite','discovery-run.json'){Copy-Item (Join-Path $root $name) $partial}
+  {Invoke-TokenForgeDiscoveryRun -StatePath $partial -Inventory $inventory -EstsAuth $secret -NativeExecutablePath $native}|Should -Throw '*flow storage*recovery required*'
+  Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 1 -Exactly
+ }
+ It 'AD-M4 ignores only unordered metadata changes on discovery and chunk resume' {
+  $app=$inventory.Applications[0]
+  $app|Add-Member TenantRedirectUris @('https://z.test','https://a.test')
+  $app|Add-Member AppRoleDefinitions @(@{Value='Z';AllowedMemberTypes=@('User','Application')},@{Value='A'})
+  $app.DelegatedScopeDefinitions=@(@{Value='Z'},@{Value='A'})
+  $app.PublishedGrants=@(@{ResourceId=$graph;Scopes=@('Z','A')})
+  $cohort=New-TokenForgeResearchCohort @create -RunManifestPath (Join-Path $root discovery-run.json)
+  foreach($values in @($app.TenantRedirectUris,$app.AppRoleDefinitions[0].AllowedMemberTypes,$app.AppRoleDefinitions,$app.DelegatedScopeDefinitions,$app.PublishedGrants[0].Scopes)){[array]::Reverse($values)}
+  $run=@{Inventory=$inventory;EstsAuth=$secret;StatePath=$root;NativeExecutablePath=$native}
+  (Invoke-TokenForgeDiscoveryRun @run).Status|Should -Be Complete
+  $app.PublishedGrants[0].Scopes[0]='Other'
+  {Invoke-TokenForgeDiscoveryRun @run}|Should -Throw '*frozen cohort*'
+ }
  It 'prepares only selected eligible pairs and creates an immutable runner binding without issuing' {
   $arm='797f4846-ba00-4fd7-ba43-dac1f8f63013'
   $inventory.Applications[0].PublishedGrants=@(@{ResourceId=$arm;Scopes=@('user_impersonation')})

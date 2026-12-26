@@ -83,6 +83,13 @@ function Compare-TokenForgeScopeDatabase {
     foreach($entry in $report.Entries){[pscustomobject]$entry}
 }
 
+function Assert-TokenForgePublicScopes {
+    param($Scopes)
+    if($Scopes -isnot [array] -or -not $Scopes.Count -or @($Scopes | Where-Object { $_ -isnot [string] -or $_ -cnotmatch '^[A-Za-z0-9_.-]{1,256}\z' }).Count){
+        throw 'Export contains invalid public scope evidence. No export written.'
+    }
+}
+
 function Export-TokenForgeScopeDatabase {
     <# .SYNOPSIS
     Export public app/resource scope observations without tenant or principal fingerprints.
@@ -92,8 +99,9 @@ function Export-TokenForgeScopeDatabase {
     $records = foreach ($observation in $Database.Observations) {
         if ($observation.Outcome -ne 'Succeeded' -or -not $observation.PSObject.Properties['RequestVerification'] -or $observation.RequestVerification -ne 'Matched') { continue }
         if (-not $observation.PSObject.Properties['NamespaceVerification'] -or $observation.NamespaceVerification -ne 'Matched') { continue }
+        Assert-TokenForgePublicScopes $observation.ScpScopes
         $client = [guid]::Empty; $resource = [guid]::Empty; $time = [DateTimeOffset]::MinValue
-        if (-not [guid]::TryParse([string]$observation.ClientId,[ref]$client) -or -not [guid]::TryParse([string]$observation.ResourceId,[ref]$resource) -or -not [TokenForge.Core.V0240.TimestampPolicy]::TryParse($observation.ObservedAt,[ref]$time) -or @($observation.ScpScopes | Where-Object { $_ -isnot [string] -or $_ -notmatch '^[A-Za-z0-9_.-]{1,256}$' }).Count) { throw 'Export contains invalid public scope evidence. No export written.' }
+        if (-not [guid]::TryParse([string]$observation.ClientId,[ref]$client) -or -not [guid]::TryParse([string]$observation.ResourceId,[ref]$resource) -or -not [TokenForge.Core.V0240.TimestampPolicy]::TryParse($observation.ObservedAt,[ref]$time)) { throw 'Export contains invalid public scope evidence. No export written.' }
         [pscustomobject]@{
             ClientId = $client.ToString(); ResourceId = $resource.ToString()
             ObservedAt = $time.ToUniversalTime().ToString('o'); Scopes = @($observation.ScpScopes | Sort-Object -Unique -CaseSensitive)

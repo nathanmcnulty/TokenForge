@@ -1,5 +1,6 @@
 BeforeAll {
- # These tests load only PowerShell helpers: no credential source, native package or network.
+ # Load the private path guard even when this suite runs first.
+ . "$PSScriptRoot/../src/TokenForge/Core/Initialize-Credentials.ps1"
  . "$PSScriptRoot/../src/TokenForge/Private/OperationBudget.ps1"
  . "$PSScriptRoot/../src/TokenForge/Private/Graph.ps1"
  . "$PSScriptRoot/../src/TokenForge/Private/Vault.ps1"
@@ -23,10 +24,14 @@ Describe 'Finite discovery operation budgets' {
  It 'counts every preflight and retry dispatch against its category and total ceilings' {
   $b=New-TokenForgeOperationBudget -MaxTotalRequests 4 -MaxBootstrapRequests 1 -MaxInventoryRequests 2 -MaxSourceRequests 1
   Start-TokenForgeBudgetRequest -Budget $b -Category Bootstrap
+  Complete-TokenForgeBudgetRequest $b
   Start-TokenForgeBudgetRequest -Budget $b -Category Source
+  Complete-TokenForgeBudgetRequest $b
   $b.Preflight=$false
   Start-TokenForgeBudgetRequest -Budget $b -Category Inventory
+  Complete-TokenForgeBudgetRequest $b
   Start-TokenForgeBudgetRequest -Budget $b -Category Inventory -Retry
+  Complete-TokenForgeBudgetRequest $b
   {Start-TokenForgeBudgetRequest -Budget $b -Category Identity}|Should -Throw '*TotalRequests*'
   $b.Counts.TotalRequests|Should -Be 4
   $b.Counts.PreflightRequests|Should -Be 2
@@ -108,6 +113,7 @@ Describe 'Finite discovery operation budgets' {
   $b=New-TokenForgeOperationBudget
   Start-TokenForgeBudgetRequest -Budget $b -Category Identity
   $s=Get-TokenForgeOperationBudgetSummary $b
+  Complete-TokenForgeBudgetRequest $b
   Start-TokenForgeBudgetRequest -Budget $b -Category Identity
   $s.Counts.TotalRequests|Should -Be 1
   $json=$s|ConvertTo-Json -Depth 8 -Compress
@@ -128,7 +134,7 @@ Describe 'Finite discovery operation budgets' {
   Should -Invoke Invoke-TokenForgeGraph -Times 0 -Exactly
  }
  It 'counts pages and requests independently and never returns an incomplete inventory' {
-  Mock Invoke-TokenForgeGraph {param($OperationBudget) Start-TokenForgeBudgetRequest -Budget $OperationBudget -Category Inventory;@{value=@(@{id='synthetic'});'@odata.nextLink'='https://graph.microsoft.com/v1.0/users?$skiptoken=synthetic'}}
+  Mock Invoke-TokenForgeGraph {param($OperationBudget) Start-TokenForgeBudgetRequest -Budget $OperationBudget -Category Inventory;Complete-TokenForgeBudgetRequest $OperationBudget;@{value=@(@{id='synthetic'});'@odata.nextLink'='https://graph.microsoft.com/v1.0/users?$skiptoken=synthetic'}}
   $b=New-TokenForgeOperationBudget -MaxInventoryPages 1
   $token=ConvertTo-SecureString synthetic -AsPlainText -Force
   try{{Get-TokenForgeGraphCollection -AccessToken $token -Uri 'https://graph.microsoft.com/v1.0/users' -OperationBudget $b}|Should -Throw '*InventoryPages*'}finally{$token.Dispose()}
@@ -150,6 +156,26 @@ Describe 'Durable synthetic request intents' {
   $ledger=Join-Path $directory 'budget.json'
   # Isolate atomic persistence from the native private-path policy, covered by its own suite.
   Mock Resolve-TokenForgeVaultPath {param($Path) $Path}
+ }
+ It 'AD-H3 refuses to overwrite an unresolved request with another reservation' {
+  $b=New-TokenForgeOperationBudget -LedgerPath $ledger
+  Start-TokenForgeBudgetRequest $b Inventory
+  Complete-TokenForgeBudgetRequest $b -OutcomeKnown $false
+  $prior=(Get-FileHash $ledger).Hash
+  {Start-TokenForgeBudgetPage $b}|Should -Throw '*InFlightUnknown*'
+  {Start-TokenForgeBudgetRequest $b Source}|Should -Throw '*InFlightUnknown*'
+  {Start-TokenForgeBudgetIssuance $b}|Should -Throw '*InFlightUnknown*'
+  (Get-FileHash $ledger).Hash|Should -Be $prior
+ }
+ It 'AD-H3 retains uncertainty in the receipt when cancellation coincides with transport failure' {
+  $b=New-TokenForgeOperationBudget -LedgerPath $ledger
+  Start-TokenForgeBudgetRequest $b Inventory
+  $b.Cancelled=$true
+  try{Complete-TokenForgeBudgetRequest $b -OutcomeKnown $false;throw 'unexpected completion'}
+  catch{$summary=Get-TokenForgeCollectorStopSummary $_ Inventory $b}
+  $summary.Status|Should -Be InFlightUnknown
+  $summary.OperationBudget.StopReason|Should -Be Cancelled
+  (Get-Content $ledger -Raw|ConvertFrom-Json).PendingRequest|Should -BeTrue
  }
  It 'durably reserves counts and pending state before any simulated dispatch' {
   $b=New-TokenForgeOperationBudget -LedgerPath $ledger
@@ -206,6 +232,22 @@ Describe 'Bootstrap uncertainty and stable collector stop receipts' {
   if(-not $IsWindows){[IO.File]::SetUnixFileMode($directory,[IO.UnixFileMode]448)}
   $intentPath=Join-Path $directory 'bootstrap-intent.json'
   Mock Resolve-TokenForgeVaultPath {param($Path) $Path}
+ }
+ It 'AD-M3 refuses a bootstrap without HTTP allowance before writing Started' -ForEach @(
+  @{Limit='TotalRequests'},@{Limit='BootstrapRequests'}
+ ) {
+  $b=New-TokenForgeOperationBudget
+  $b.Limits[$Limit]=0
+  {Start-TokenForgeBootstrapIntent $intentPath $b}|Should -Throw "*$Limit*"
+  Test-Path $intentPath|Should -BeFalse
+ }
+ It 'AD-M2 preserves the explicit bootstrap recovery charge at zero automatic retries' {
+  Start-TokenForgeBootstrapIntent $intentPath (New-TokenForgeOperationBudget)
+  $b=New-TokenForgeOperationBudget -MaxTransientRetries 0 -MaxBootstrapAttempts 2
+  Start-TokenForgeBootstrapIntent $intentPath $b -RecoverUnknown
+  $b.Counts.IssuanceAttempts|Should -Be 2
+  $b.Counts.IssuanceRetries|Should -Be 1
+  $b.RetryCounts.Count|Should -Be 0
  }
  It 'writes bootstrap intent before simulated issuance and refuses silent bootstrap replay' {
   $first=New-TokenForgeOperationBudget
@@ -309,6 +351,23 @@ Describe 'Unknown read-only preflight request recovery' {
   if(-not $IsWindows){[IO.File]::SetUnixFileMode($directory,[IO.UnixFileMode]448)}
   Mock Resolve-TokenForgeVaultPath {param($Path) $Path}
   $first=New-TokenForgeOperationBudget -LedgerPath (Join-Path $directory 'budget-intent-old.json')
+ }
+ It 'AD-M1 retires settled ledgers after 1000 while preserving pending and consumed intents' {
+  Start-TokenForgeBudgetRequest $first Source
+  Assert-TokenForgePendingRequestRecovery $directory (New-TokenForgeOperationBudget) -RecoverUnknown
+  $pending=New-TokenForgeOperationBudget -LedgerPath (Join-Path $directory budget-intent-pending.json)
+  Start-TokenForgeBudgetRequest $pending Identity
+  $current=New-TokenForgeOperationBudget -LedgerPath (Join-Path $directory budget-intent-current.json)
+  Save-TokenForgeBudgetLedger $current
+  $sample=New-TokenForgeOperationBudget -LedgerPath (Join-Path $directory budget-intent-sample.json)
+  Start-TokenForgeBudgetRequest $sample Inventory
+  Complete-TokenForgeBudgetRequest $sample
+  foreach($i in 1..1000){[IO.File]::Copy($sample.LedgerPath,(Join-Path $directory "budget-intent-$i.json"))}
+  Assert-TokenForgePendingRequestRecovery $directory $current
+  $current.GenericRecoveryCount|Should -Be 1
+  foreach($entry in $first,$pending,$current){Test-Path $entry.LedgerPath|Should -BeTrue}
+  @(Get-ChildItem $directory -Filter 'budget-intent-*.json').Count|Should -BeLessThan 1000
+  @(Get-ChildItem $directory -Recurse -File -Force).Count|Should -Be 1004
  }
  It 'requires explicit recovery of a pending <Category> request before any bootstrap issuance' -ForEach @(@{Category='Source'},@{Category='Inventory'}) {
   Start-TokenForgeBudgetRequest -Budget $first -Category $Category

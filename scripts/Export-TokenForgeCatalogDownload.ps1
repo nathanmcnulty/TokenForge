@@ -19,20 +19,27 @@ $json=ConvertTo-Json -InputObject $document -Depth 100 -Compress
 $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes($json)
 if($bytes.Length -gt 134217728){throw 'Compact catalog exceeds the supported size.'}
 if(-not $PSCmdlet.ShouldProcess($target,'Create a public catalog download')){return}
-$output=$null;$gzip=$null;$created=$false
+$temporary=Join-Path ([IO.Path]::GetDirectoryName($target)) ([IO.Path]::GetRandomFileName())
+$created=$false
 try{
  $options=[IO.FileStreamOptions]::new()
- $options.Mode=[IO.FileMode]::CreateNew;$options.Access=[IO.FileAccess]::Write;$options.Share=[IO.FileShare]::None
+ $options.Mode=[IO.FileMode]::CreateNew;$options.Access=[IO.FileAccess]::ReadWrite;$options.Share=[IO.FileShare]::None
  if(-not $IsWindows){$options.UnixCreateMode=[IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite}
- $output=[IO.FileStream]::new($target,$options);$created=$true
- $gzip=[IO.Compression.GZipStream]::new($output,[IO.Compression.CompressionLevel]::SmallestSize,$true)
- $gzip.Write($bytes,0,$bytes.Length);$gzip.Dispose();$gzip=$null
- $output.Flush($true);$size=$output.Length
- $output.Dispose();$output=$null
- [pscustomobject]@{SchemaVersion=1;Applications=$document.Applications.Count;UncompressedBytes=$bytes.Length;CompressedBytes=$size;ContentSha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant();CredentialOutput=$false}
+ $output=[IO.FileStream]::new($temporary,$options);$created=$true
+ try{
+  $gzip=[IO.Compression.GZipStream]::new($output,[IO.Compression.CompressionLevel]::SmallestSize,$true)
+  try{$gzip.Write($bytes,0,$bytes.Length)}finally{$gzip.Dispose()}
+  $output.Flush($true);$size=$output.Length
+  # Verify the finished stream against the exact validated payload before publication.
+  $output.Position=0
+  $gzip=[IO.Compression.GZipStream]::new($output,[IO.Compression.CompressionMode]::Decompress,$true)
+  try{$actual=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($gzip))}finally{$gzip.Dispose()}
+  $expected=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+  if($actual -cne $expected){throw 'Compressed catalog verification failed.'}
+ }finally{$output.Dispose()}
+ [IO.File]::Move($temporary,$target,$false)
+ $created=$false
+ [pscustomobject]@{SchemaVersion=1;Applications=$document.Applications.Count;UncompressedBytes=$bytes.Length;CompressedBytes=$size;ContentSha256=$expected.ToLowerInvariant();CredentialOutput=$false}
 }catch{
- if($gzip){try{$gzip.Dispose()}catch{};$gzip=$null}
- if($output){try{$output.Dispose()}catch{};$output=$null}
- if($created){Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue}
  throw 'Catalog download could not be created; details suppressed.'
-}finally{if($gzip){$gzip.Dispose()};if($output){$output.Dispose()}}
+}finally{if($created){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}

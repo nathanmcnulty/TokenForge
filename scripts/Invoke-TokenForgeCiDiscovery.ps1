@@ -46,6 +46,7 @@ if($weekly -and $weekly.Contains('EvidenceSelectionSha256')){
  $null=Read-TfCiEvidenceSelection $weekly (Split-Path -Parent ([IO.Path]::GetFullPath($WeeklyStatePath)))
 }
 if($weekly -and $weekly.SchemaVersion -eq 2){$receipt.SchemaVersion=2;$receipt.AssessedPairs=0;$receipt.SuccessfulPairs=0}
+$checkpointFailed=$false
 try {
  $null=New-Item -ItemType Directory -Path $state
  if(-not $IsWindows){[IO.File]::SetUnixFileMode($state,[IO.UnixFileMode]448)}
@@ -140,7 +141,7 @@ try {
  & (Get-Module TokenForge) {param($document,$path) Save-TokenForgeDocument -Document $document -Path $path} $public $exportPath
  Assert-PublicScopeExports $DataPath
  if(-not $weekly){$null=Get-TokenForgeApplicationMetadata $metadata -PublicOnly}
- [pscustomobject]@{Applications=$discovery.Applications.Count;EligibleApplications=$ids.Count;ChunkIndex=$index;ChunkCount=$chunkCount;Selected=$selected.Count;Outcomes=$outcomes}
+ $summary=[pscustomobject]@{Applications=$discovery.Applications.Count;EligibleApplications=$ids.Count;ChunkIndex=$index;ChunkCount=$chunkCount;Selected=$selected.Count;Outcomes=$outcomes}
 } catch {
  if($weekly){$receipt.Status='Failed';$receipt.Assessed=0;$receipt.Successful=0;if($weekly.SchemaVersion -eq 2){$receipt.AssessedPairs=0;$receipt.SuccessfulPairs=0}}
  # Do not allow external action/identity response bodies into the runner log.
@@ -150,7 +151,11 @@ try {
  if($weekly){
   $receipt.DurationSeconds=[Math]::Round($timer.Elapsed.TotalSeconds,3);$receipt.ObservedAt=[DateTimeOffset]::UtcNow.ToString('o')
   if($CheckpointPath -and (Test-Path (Join-Path $state 'flows.json'))){
-   try{Save-WorkerCheckpoint}catch{$receipt.Status='Failed';$receipt.Assessed=0;$receipt.Successful=0;if($weekly.SchemaVersion -eq 2){$receipt.AssessedPairs=0;$receipt.SuccessfulPairs=0}}
+   try{Save-WorkerCheckpoint}catch{
+    $checkpointFailed=$true
+    $receipt.Status='Failed';$receipt.Assessed=0;$receipt.Successful=0
+    if($weekly.SchemaVersion -eq 2){$receipt.AssessedPairs=0;$receipt.SuccessfulPairs=0}
+   }
   }
   if($ReceiptPath){$receipt|ConvertTo-Json -Depth 20|Set-Content -LiteralPath $ReceiptPath}
  }
@@ -160,3 +165,6 @@ try {
  if(Test-Path $state){Remove-Item -LiteralPath $state -Recurse -Force}
  }
 }
+# Preserve an earlier bounded worker failure if cleanup also failed.
+if($checkpointFailed){throw 'Final worker checkpoint failed. Details suppressed.'}
+$summary

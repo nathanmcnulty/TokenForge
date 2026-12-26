@@ -1,4 +1,5 @@
 """Verify CLI routing, offline catalog preflight and redacted startup diagnostics."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from threading import Barrier
 
 
 def check_startup_errors(snapshot, revision):
@@ -171,6 +173,51 @@ def check_evidence_inputs(root):
     assert invoke("plan", "--batch-size", "1000").returncode == 0 and database.is_file()
 
 
+def check_concurrent_evidence(root):
+    database = root / "first.sqlite"
+    assert not database.exists()
+    clients = ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"]
+    resource = "00000003-0000-0000-c000-000000000000"
+    writers = []
+    for client in clients:
+        pair = {"ClientId": client, "ResourceId": resource}
+        observation = dict(pair, Outcome="Failed", ObservedAt="2026-10-07T00:00:00Z",
+                           TenantFingerprint="a" * 64, PrincipalFingerprint="b" * 64)
+        cohort = dict(Format="TokenForgeResearchCohort", SchemaVersion=1, CreatedAt=observation["ObservedAt"],
+                      TenantFingerprint="a" * 64, PrincipalFingerprint="b" * 64, CatalogHash="c" * 64,
+                      InventoryHash="d" * 64, Authority="example.test", Protocols=["OAuth2V2Pkce"],
+                      MaxRedirects=1, ExploreAllFlows=True, Pairs=[pair])
+        for operation, data, flags in (("import", {"SchemaVersion": 1, "Observations": [observation]}, ()),
+                                       ("cohort", cohort, ("--batch-size", "1"))):
+            source = root / f"{operation}-{client}.json"
+            source.write_text(json.dumps(data), encoding="utf-8")
+            writers.append((operation, "--input", source, *flags))
+
+    def invoke(operation, *options):
+        output = subprocess.check_output([*sys.argv[1:], "evidence", operation, "--database", database, *options],
+                                         text=True, timeout=15)
+        return json.loads(output)
+
+    # Race separate CLI processes on the same absent destination.
+    start = Barrier(len(writers))
+
+    def write(args):
+        start.wait(timeout=10)
+        return invoke(*args)
+
+    with ThreadPoolExecutor(max_workers=len(writers)) as pool:
+        results = list(pool.map(write, writers))
+    assert [result["Imported"] for result in results[::2]] == [1, 1]
+    assert sorted(row["ClientId"] for row in invoke("export")["Observations"]) == clients
+    plans = [result["PlanId"] for result in results[1::2]]
+    assert len(set(plans)) == 2
+    for client, plan in zip(clients, plans, strict=True):
+        exported = invoke("cohort-export", "--plan", plan)
+        assert exported["PlanId"] == plan
+        assert exported["Cohort"]["Pairs"] == [{"ClientId": client, "ResourceId": resource}]
+    assert not list(root.glob(".evidence-*"))
+
+
 def check_adapter(root):
     # A local stand-in reports dispatch without importing PowerShell or authenticating.
     shim = root / "pwsh"
@@ -226,6 +273,10 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         check_scope_descriptions(Path(directory))
     if sys.platform == "linux":
+        # Repeat with fresh destinations since publication order depends on scheduling.
+        for _ in range(4):
+            with tempfile.TemporaryDirectory() as directory:
+                check_concurrent_evidence(Path(directory))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             check_evidence_inputs(root)

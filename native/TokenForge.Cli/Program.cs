@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using TokenForge.Core;
 
@@ -271,6 +272,28 @@ static void ValidateEvidenceDocument(string json, bool cohort)
 // complete that validation in a private sibling before publishing a new database.
 static object WriteEvidence(string database, bool requireExisting, Func<EvidenceStore, object> write)
 {
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    static extern int Link(string source, string target);
+
+    static bool TryPublish(string temporary, string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.Move(temporary, path, overwrite: false);
+                return true;
+            }
+            catch (IOException) when (File.Exists(path)) { return false; }
+        }
+
+        // Unix link creates the destination atomically without replacing a concurrent winner.
+        const int EEXIST = 17;
+        if (Link(temporary, path) == 0) return true;
+        if (Marshal.GetLastPInvokeError() == EEXIST) return false;
+        throw new IOException("Could not publish the evidence database.");
+    }
+
     static bool HasSidecars(string file) =>
         Path.Exists(file + "-wal") || Path.Exists(file + "-shm") || Path.Exists(file + "-journal");
 
@@ -285,20 +308,13 @@ static object WriteEvidence(string database, bool requireExisting, Func<Evidence
             // A closed, unpooled store must have checkpointed its WAL before publication.
             if (HasSidecars(temporary) || HasSidecars(path) && !File.Exists(path))
                 throw new InvalidOperationException();
-            try
-            {
-                File.Move(temporary, path, overwrite: false);
-                return result;
-            }
-            catch (IOException) when (File.Exists(path))
-            {
-                // Another writer initialized the destination first. Apply our write to that store.
-                requireExisting = true;
-            }
+            if (TryPublish(temporary, path)) return result;
+            // Discard the staged result and apply our write to the winner's database.
+            requireExisting = true;
         }
         finally
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            File.Delete(temporary);
         }
     }
     using var existing = new EvidenceStore(path, requireExisting: requireExisting);

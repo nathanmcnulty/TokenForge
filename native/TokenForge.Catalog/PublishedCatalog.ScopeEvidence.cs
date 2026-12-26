@@ -134,11 +134,18 @@ public sealed partial class PublishedCatalog
             !date.TryGetDateTimeOffset(out var observedAt))
             throw new InvalidDataException("Invalid public scope observation timestamp.");
 
-        var scopes = row.GetProperty("Scopes").EnumerateArray().Select(scope =>
-            scope.GetString() is string name && ScopeName.IsMatch(name)
-                ? name : throw new InvalidDataException("Invalid public scope name.")).ToArray();
+        var scopes = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var scope in row.GetProperty("Scopes").EnumerateArray())
+        {
+            if (scope.GetString() is not string name || !ScopeName.IsMatch(name) || !seen.Add(name))
+                throw new InvalidDataException("Invalid or duplicate public scope name.");
+            scopes.Add(name);
+        }
+        if (scopes.Count == 0)
+            throw new InvalidDataException("A scope observation must contain at least one scope.");
         return new PublishedScopeObservation(client, resource, observedAt.ToUniversalTime(),
-            Array.AsReadOnly(scopes), AnonymousEvidence, signature == JsonValueKind.True);
+            scopes.AsReadOnly(), AnonymousEvidence, signature == JsonValueKind.True);
     }
 
     private static bool TryReadId(JsonElement row, string field, out Guid id)

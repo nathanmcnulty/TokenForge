@@ -136,9 +136,8 @@ public sealed partial class PublishedCatalog
             if (claims.ValueKind != JsonValueKind.Array || (tokenCount == 0 && (version == 1 || events.GetArrayLength() == 0)) ||
                 Text(consent, "status") != (events.GetArrayLength() == 0 ? "unknown" : "observed"))
                 throw new InvalidDataException("Invalid private scope audit evidence.");
-            if (grantCapturePins != null)
-                foreach (var evidence in events.EnumerateArray())
-                    ValidateGrantObservation(evidence, grantCapturePins);
+            foreach (var evidence in events.EnumerateArray())
+                ValidateGrantObservation(evidence, grantCapturePins);
             if (tokenCount == 0)
                 grantOnlyPairs++;
             observedClientIds.Add(client);
@@ -168,12 +167,14 @@ public sealed partial class PublishedCatalog
         return new PrivateScopeAudit(hex.ToLowerInvariant(), clients, pairs);
     }
 
-    private static void ValidateGrantObservation(JsonElement row, HashSet<string?> capturePins)
+    private static void ValidateGrantObservation(JsonElement row, HashSet<string?>? capturePins)
     {
+        // Historical v1 reports can use whole UTC seconds and lack report-level capture pins.
         if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 7 ||
             Text(row, "Activity") is not ("Add delegated permission grant" or "Consent to application" or "Remove delegated permission grant") ||
             !row.GetProperty("ObservedAt").TryGetDateTimeOffset(out var date) || date.Offset != TimeSpan.Zero ||
-            Text(row, "ObservedAt") is not { Length: 28 } timestamp || !timestamp.EndsWith('Z'))
+            Text(row, "ObservedAt") is not string timestamp || !timestamp.EndsWith('Z') ||
+            (timestamp.Length != 28 && !(capturePins == null && timestamp.Length == 20)))
             throw new InvalidDataException("Invalid minimized grant observation.");
         var before = ReadGrantScopes(row.GetProperty("ScopesBefore"));
         var after = ReadGrantScopes(row.GetProperty("ScopesAfter"));
@@ -193,7 +194,7 @@ public sealed partial class PublishedCatalog
             if (source.ValueKind != JsonValueKind.Object || source.EnumerateObject().Count() != 2 ||
                 Text(source, "kind") != "operatorReviewedTenantGrantAudit" ||
                 Text(source, "sha256") is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
-                hash != hash.ToLowerInvariant() || !capturePins.Contains(hash) || !seen.Add(hash))
+                hash != hash.ToLowerInvariant() || (capturePins != null && !capturePins.Contains(hash)) || !seen.Add(hash))
                 throw new InvalidDataException("Invalid grant observation capture provenance.");
         }
         if (row.TryGetProperty("source", out var single))

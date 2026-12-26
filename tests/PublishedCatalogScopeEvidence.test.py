@@ -240,9 +240,11 @@ def check(directory, command):
     assert diagnostic["Message"] == ("The public scope export digest does not match the trusted manifest. "
                                      "Restore the pinned export or correct --public-scope-export.")
 
-    # Even a matching hash cannot admit fields from a private report.
+    # Even a matching hash cannot admit invalid observations, including unrelated rows.
     for invalid in (dict(row, TenantFingerprint="synthetic-private"),
                     dict(row, SignatureValidated=True),
+                    dict(row, ClientId=OTHER, Scopes=[]),
+                    dict(row, Scopes=["Read", "Write", "Read"]),
                     dict(row, ClientId=OTHER, ObservedAt="2026-10-05T08:00:00")):
         write(export, dict(public, Observations=[row, invalid]))
         write(manifest, dict(receipt, PublicScopeExportSha256=digest(export)))
@@ -270,7 +272,7 @@ def check_private_audit(directory, command):
     audit, manifest = directory / "local-audit.json", directory / "trusted.json"
     source = {"path": "scopes/chunk-0000.json", "sha256": "7" * 64}
     token_observation = dict(ClientId=APP, ResourceId=RESOURCE, ObservedAt="2026-10-05T08:00:00Z",
-                             Scopes=["Observed.Read"], Evidence="AnonymousTenantTokenObservation",
+                             Scopes=["Observed.read", "Observed.Read"], Evidence="AnonymousTenantTokenObservation",
                              SignatureValidated=False, SourcePath=source["path"])
     consent = {"status": "observed", "observations": [{
         "ObservedAt": "2026-10-04T08:00:00Z", "Activity": "Add delegated permission grant",
@@ -324,6 +326,47 @@ def check_private_audit(directory, command):
     pairs = [(APP, OTHER), (RESOURCE, RESOURCE), (APP, RESOURCE), (APP, RESOURCE)]
     batch_args, expected = check_batch(run, pairs, "--evidence-summary")
     check_mcp_scope_batch(run, pairs, expected, "--evidence-summary")
+
+    original = consent["observations"][0]
+    capture = original["source"]
+    normalized = dict(original, ObservedAt="2026-10-04T08:00:00.0000000Z")
+    v2 = dict(audit_report, schemaVersion=2, additionalSources=[capture],
+              coverage=dict(audit_report["coverage"], grantOnlyPairs=0))
+
+    def check_grant(report, event, valid):
+        pair = dict(report["pairs"][0], tenantConsentEvidence=dict(consent, observations=[event]))
+        pin(dict(report, pairs=[pair]))
+        process = run("get", *query)
+        if valid:
+            assert process.returncode == 0, process
+            assert json.loads(process.stdout)["Audit"]["TenantConsentEvidence"]["observations"] == [event]
+        else:
+            assert process.returncode == 1 and not process.stdout, (report["schemaVersion"], event)
+            assert json.loads(process.stderr)["Code"] == "OperationFailed"
+
+    for report in (audit_report, v2):
+        check_grant(report, normalized, True)
+        check_grant(report, dict(normalized, ScopesBefore=None, AddedScopes=None, RemovedScopes=None), True)
+        for change in ({"Activity": "other"}, {"ObservedAt": "2026-02-30T08:00:00.0000000Z"},
+                       {"ObservedAt": "2026-10-04T08:00:00"}, {"AddedScopes": []},
+                       {"RemovedScopes": ["Read"]}, {"ScopesBefore": None},
+                       {"ScopesAfter": ["Consent.Read", "Consent.Read"]}, {"extra": True},
+                       {"source": dict(capture, sha256="invalid")}):
+            check_grant(report, dict(normalized, **change), False)
+
+    # The historical whole-second v1 event has no report-level capture pins.
+    check_grant(v2, original, False)
+    check_grant(dict(v2, additionalSources=[]), normalized, False)
+    multi = dict(normalized, sources=[capture])
+    del multi["source"]
+    check_grant(v2, multi, True)
+    check_grant(v2, dict(multi, sources=[capture, capture]), False)
+    for scopes in ([], ["Read", "Read"]):
+        pair = dict(audit_report["pairs"][0], tokenScopeObservations=[dict(token_observation, Scopes=scopes)])
+        pin(dict(audit_report, pairs=[pair]))
+        assert run("check").returncode == 1
+
+    pin(audit_report)
     assert run("get", *query, with_manifest=False).returncode == 1
     audit.write_bytes(audit.read_bytes() + b" ")
     batch = run("get-scope-many", *batch_args)

@@ -224,7 +224,22 @@ Describe 'Named GitHub health transfer with fake transport only' {
   }
   $receive=@{Repository='owner/repo';RepositoryId='123';WorkflowId='456';RunId='789';SourceRevision=('a'*40);SourceBranch='trusted';StatePath=$state;NativeExecutablePath=$native}
  }
+ It 'rejects an archive with a mismatched <field> before extraction' -ForEach @(
+  @{field='size'}, @{field='digest'}, @{field='algorithm'}
+ ) {
+  $artifact=$script:listing.artifacts[0]
+  switch($field){
+   size {$artifact.size_in_bytes++}
+   digest {$artifact.digest='sha256:'+('0'*64)}
+   algorithm {$artifact.digest='sha1:'+('0'*40)}
+  }
+  {Receive-TokenForgePublicHealthRun @receive}|Should -Throw '*RunArtifactOrExchangeValidationFailed*'
+  (Get-TokenForgePublicHealthStatus $state).transfer|Should -Be RefusedOrInterrupted
+  @(Get-ChildItem $state -Recurse -Filter archive.zip).Count|Should -Be 0
+  Test-Path (Join-Path $state applications.sqlite)|Should -BeFalse
+ }
  It 'checks independent run provenance and imports exact validated members' {
+  $script:listing.artifacts[0].digest='sha256:'+(Get-TokenForgeHealthHash $script:downloadBytes)
   (Receive-TokenForgePublicHealthRun @receive).import|Should -Be Complete
   $script:requests.Count|Should -Be 3
   @($script:requests|Where-Object {$_.headers.ContainsKey('Authorization')}).Count|Should -Be 0
@@ -252,6 +267,7 @@ Describe 'Named GitHub health transfer with fake transport only' {
   $zip=Join-Path $root malicious.zip;$z=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
   try{foreach($name in @('../manifest.json','health.json','metadata.json')){$entry=$z.CreateEntry($name);$s=$entry.Open();try{$s.WriteByte(120)}finally{$s.Dispose()}}}finally{$z.Dispose()}
   $script:downloadBytes=[IO.File]::ReadAllBytes($zip)
+  $script:listing.artifacts[0].size_in_bytes=$script:downloadBytes.Length
   {Receive-TokenForgePublicHealthRun @receive}|Should -Throw
   Test-Path (Join-Path $state applications.sqlite)|Should -BeFalse
  }

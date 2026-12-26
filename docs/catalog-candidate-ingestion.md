@@ -26,6 +26,25 @@ deferred. Source stamps advance through the normal catalog reconciliation path,
 so this additive workflow may compare the same input again. Already admitted
 IDs are excluded from new additions on reruns.
 
+The non-verified document indexes admitted MicrosoftApps claims by AppId in
+`PublicAdditions`. Each entry binds the full baseline capture hash to the
+admission revision, capture hash and claim digest. Keep this index across
+ownership promotions. Full source reconciliation replaces the baseline and
+should clear the corresponding entries. Readers ignore entries for a different
+baseline hash. For older documents without the index, readers recover the
+pins from the pending rows’ `Evidence`. Batch review still requires the exact
+three baseline captures. It checks their counts and membership separately
+from the indexed additions. Only IDs present in the captures count as
+`publicMatches`.
+
+Monitor both the process exit code and `result.json`. A complete comparison
+with more than 25 eligible apps returns `BatchLimitExceeded` and exit 0.
+Review the deferred batch for reconciliation. The policy stages none of it.
+Online runs checkpoint `observations.json` after each source. A download
+or projection gap produces `comparison.json` and an `Incomplete` result with
+`coverageGaps`, exits 2 and stops before staging. Invocation and internal
+failures exit 1.
+
 The default prepares a local candidate. After enabling a local runner with
 authorized Git access to the catalog data branch, add `--publish` to apply
 the policy and publish one exact candidate without per-entry review. Use a
@@ -129,7 +148,7 @@ python3 -B scripts/Diff-TokenForgePublicCatalog.py \
 
 Supply a JSON object keyed by `roadtools`, `microsoftApps` and `resources`. Each entry has a reported file `revision`, UTC `checkedAt`, optional UTC `committedAt`, and optional `sha256` of the exact source bytes. Use `{"status":"Unavailable"}` when a source lookup fails. A missing source also yields an incomplete receipt. Use trusted retained source receipts. The tool compares the revision labels supplied by the caller and does not authenticate them against upstream Git. It records verified capture hashes separately.
 
-Matching file revisions skip capture and projection. A different revision requires a local capture, even if its reported digest matches the baseline. For different revisions, pass `--captures` with the matching local `<source>.json` files and `--native` with the reviewed package executable used by the public health tool. Each changed capture is checked against its supplied SHA-256 and projected using the existing public-source validator. The stamp-only path reads the source receipts from the non-verified artifact. It does not enumerate either partition’s AppIds or load the verified artifact until a changed capture needs comparison. The command makes no network requests.
+Matching file revisions skip capture and projection unless the source has unreconciled additions. Supply the capture and its SHA-256 for every changed revision and for MicrosoftApps while additions are active, including a rollback to the original revision or bytes. Pass `--captures` with the matching local `<source>.json` files and `--native` with the reviewed package executable used by the public health tool. The projector checks each capture against its supplied digest. A stamp-only replay reads the non-verified document and can recover older per-row pins there. It loads the verified partition only when a capture needs comparison. The command makes no network requests.
 
 The deterministic receipt lists previously unknown IDs in `newApplications` and per-source claim digests for known IDs in `sources.*.provenanceChanges`. Multiple sources for the same new ID are combined, and all additions are pending.
 
@@ -156,6 +175,8 @@ The handoff emits at most one item per exact AppId, with all new evidence for th
 Use the item in the [attended exact-AppId review](signin-review-provisioning-plan.md#combined-review). `Open` starts a case, `Update` adds evidence to a pending case, and `Reopen` adds evidence to an unresolved case. For B1's post-review pin, a first run without prior state seeds the 13 issue #151 cases without exact ownership receipts. Their issue number is retained so new evidence goes to the existing case. B1 could identify one managed identity only at aggregate level, so all 13 remain eligible for exact review.
 
 Archive the replay receipt for provenance. Once the handoff is accepted, retain its `review.nextState` object in a separate JSON file and pass it with `--review-state` on subsequent runs, including when the catalog pin advances. Use one accepted state at a time. An operator can record a case as `Unresolved` and attach its issue number in that file. Carry forward its evidence IDs. Previously seen source claim transitions are deduplicated even if capture revisions or check times differ. Each emitted item has disposition `Pending`. Verified promotion requires the existing exact-AppId Microsoft ownership evidence and separate review.
+
+A validated public handoff can open a case for an AppId missing from the issue snapshot. Its source is `public` with unknown audience and publisher hints. It stays in review across jobs. Only an actual issue observation can supply a sign-in or provisioning source. Public evidence alone cannot qualify an AppId for provisioning fallback or establish ownership.
 
 A complete replay with no new evidence reports `reviewItemCount: 0`. A missing, invalid or timed-out capture yields exit code 2 with source statuses in `review.coverageGaps`. The review item count, items and next state are all JSON `null`; retain the previous state and retry once the gaps are filled. A handled SIGINT or SIGTERM during source comparison marks the comparison interrupted. If the process is killed outright or the receipt cannot be read as complete JSON, retain the previous state and rerun. The coverage receipt describes the supplied inputs. Upstream revision authenticity and global application coverage remain unknown.
 
@@ -422,6 +443,11 @@ claim digests against the replay inventory, including projected digests for
 new applications. It then reconstructs field changes and conflicts using
 unchanged contributors and claim removals, and rejects receipts with differing
 evidence before emitting a backlog.
+
+For an unreconciled addition, intake checks the previous revision and capture
+hash against the AppId’s admission pin, including pins recovered from older
+pending rows. A rollback to the baseline revision or bytes still requires a
+full comparison while additions are active.
 
 Regenerate older backlog receipts with the updated replay command so new
 applications carry projected claim digests. These checks establish consistency

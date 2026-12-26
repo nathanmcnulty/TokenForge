@@ -160,6 +160,62 @@ class CatalogCandidateTests(unittest.TestCase):
         claim['Name'] = 'internal@example.test'
         self.assertIsNone(ingestion.candidate_row(NEW, evidence))
 
+    def test_legacy_addition_and_promoted_claim_keep_their_capture_pin(self):
+        url = URLS['microsoftApps']
+        claim = dict(Location=url, SourceName=url, Evidence='PublishedEntraDocs',
+                     Name='Legacy', IsResourceCandidate=False)
+        row = {'Disposition': 'Pending', 'CatalogRecord': record([claim]),
+               'Evidence': dict(EvidenceSource='PublishedEntraDocs', PublicSourceRevision=NEW_REVISION,
+                                PublicCaptureSha256=NEW_HASH)}
+        self.nonverified['Applications'][NEW] = row
+        observations = self.observations()
+        gap = delta.compare(self.nonverified, observations, self.fail, self.fail)
+        self.assertEqual(gap['coverageGaps'], {'microsoftApps': 'NeedsCapture'})
+        observations['microsoftApps']['sha256'] = OLD_HASH
+        for promoted in (False, True):
+            if promoted:
+                pins = delta.pinned_sources(self.nonverified)['microsoftApps']['additions']
+                self.nonverified['PublicAdditions'] = pins
+                del self.nonverified['Applications'][NEW]
+                self.verified['Applications'][NEW] = row['CatalogRecord']
+            evidence = {}
+            result = delta.compare(self.nonverified, observations, lambda: delta.claim_ledger(
+                self.verified['Applications'], self.nonverified['Applications']), lambda *_: projection({}), evidence)
+            self.assertTrue(result['complete'])
+            self.assertEqual(evidence[NEW][0]['previousRevision'], NEW_REVISION)
+            self.assertEqual(evidence[NEW][0]['previousCaptureSha256'], NEW_HASH)
+        for claims in ([], [dict(claim, Name='Wrong app')]):
+            with self.assertRaisesRegex(ValueError, 'Invalid additive'):
+                delta.compare(self.nonverified, observations, lambda: {NEW: claims}, lambda *_: projection({}))
+        observations['microsoftApps'].update(revision=NEW_REVISION, sha256=OLD_HASH)
+        gap = delta.compare(self.nonverified, observations, self.fail, self.fail)
+        self.assertEqual(gap['coverageGaps'], {'microsoftApps': 'StampConflict'})
+
+    def test_download_checks_status_and_length(self):
+        for status, length in [(206, '2'), (200, '3'), (200, '1'), (200, 'bad'), (200, None), (200, '2')]:
+            with self.subTest(status=status, length=length), patch.object(ingestion, 'build_opener') as opener:
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.status = status
+                response.headers = {} if length is None else {'Content-Length': length}
+                response.read.return_value = b'[]'
+                if status == 200 and length in (None, '2'):
+                    self.assertEqual(ingestion.download('https://example.invalid', 5), b'[]')
+                else:
+                    with self.assertRaises(ValueError):
+                        ingestion.download('https://example.invalid', 5)
+
+    def test_policy_name_requires_visible_text_without_format_controls(self):
+        repo, branch, path = ingestion.SOURCES['microsoftApps']
+        url = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
+        for name in ('\u200b', 'A\u200bB', 'A\u202eB', '\u0300 ', '\u2800', 'A\x85B', 'é 名', 'हिन्दी', 'e\u0301'):
+            with self.subTest(name=name):
+                claim = dict(Location=url, SourceName=url, Evidence='PublishedEntraDocs',
+                             Name=name, IsResourceCandidate=False)
+                evidence = [dict(source='microsoftApps', url=url, currentClaims=[claim],
+                                 checkedAt=TIME, revision=NEW_REVISION, captureSha256=NEW_HASH)]
+                self.assertEqual(ingestion.candidate_row(NEW, evidence) is not None,
+                                 name in ('é 名', 'हिन्दी', 'e\u0301'))
+
     def test_unchanged_stamps_skip_projection_and_ledger(self):
         def unexpected(*args):
             self.fail('Unexpected capture or ledger access')
@@ -218,6 +274,28 @@ class CatalogCandidateTests(unittest.TestCase):
                  'captureSha256': OLD_HASH, 'values': [TARGET]},
             ])
 
+    def test_nullable_resource_grants_keep_scope_sets_separate(self):
+        stamps = self.observations()
+        stamps['roadtools'].update(revision=NEW_REVISION, sha256=NEW_HASH)
+        known = {'ResourceId': TARGET, 'Scopes': ['A']}
+        unknown = {'ResourceId': None, 'Scopes': ['B', 'A']}
+        prior = dict(claim('roadtools', 'App'), Grants=[known, unknown])
+        current = dict(prior, Grants=[dict(unknown, Scopes=['A', 'B']), known])
+
+        def replay():
+            return delta.compare(self.nonverified, stamps, lambda: {NONVERIFIED: [prior]},
+                                 lambda *_: projection({NONVERIFIED: [current]}))
+
+        result = replay()
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['sources']['roadtools']['provenanceChanges'], [])
+        current['Grants'][0]['Scopes'] = ['B']
+        change, = replay()['fieldChanges']
+        self.assertEqual(change['removedValues'], [{'ResourceId': None, 'Scope': 'A'}])
+        for invalid in (dict(unknown, Scopes=[None]), dict(unknown, ResourceId=42)):
+            current['Grants'][0] = invalid
+            self.assertEqual(replay()['coverageGaps'], {'roadtools': 'InvalidCapture'})
+
     def test_field_changes_treat_scopes_as_resource_scoped_sets(self):
         stamps = self.observations()
         stamps['roadtools'].update(revision=NEW_REVISION, sha256=NEW_HASH)
@@ -231,6 +309,21 @@ class CatalogCandidateTests(unittest.TestCase):
                                  lambda *_: projection(projected))['fieldChanges']
 
         self.assertEqual(replay(), [])
+
+        def handoff(state):
+            evidence = {}
+            receipt = delta.compare(self.nonverified, stamps, lambda: ledger,
+                                    lambda *_: projection(projected), evidence)
+            return delta.review_handoff(receipt, state, evidence)
+
+        with self.subTest('reordered scopes alone'):
+            self.assertEqual(handoff({'cases': {}})['reviewItemCount'], 0)
+        current['Name'] = 'Renamed'
+        previous = handoff({'cases': {}})
+        current['Grants'][0]['Scopes'].reverse()
+        with self.subTest('same transition with reordered scopes'):
+            self.assertEqual(handoff(previous['nextState'])['reviewItemCount'], 0)
+        current['Name'] = 'App'
         current['Grants'][0]['Scopes'] = ['B', 'C']
         change, = replay()
         self.assertEqual(change['field'], 'Grants')

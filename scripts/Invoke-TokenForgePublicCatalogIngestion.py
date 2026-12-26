@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
+from http.client import HTTPException
 import importlib.util
 import json
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -52,7 +54,12 @@ def download(url, maximum):
     opener = build_opener(ProxyHandler({}), NoRedirect())
     request = Request(url, headers={'User-Agent': 'TokenForge-public-catalog'})
     with opener.open(request, timeout=15) as response:
+        if response.status != 200:
+            raise ValueError('Expected HTTP 200 for public source')
+        length = response.headers.get('Content-Length')
         raw = response.read(maximum + 1)
+        if length is not None and (not re.fullmatch(r'[0-9]+', length) or int(length) != len(raw)):
+            raise ValueError('Public source response length mismatch')
     if len(raw) > maximum:
         raise ValueError('Public source response exceeds its byte limit')
     return raw
@@ -60,21 +67,32 @@ def download(url, maximum):
 
 def collect(stamps, captures, checked_at):
     observations = {}
+    receipt = captures.parent / 'observations.json'
     for name, (repo, branch, path) in SOURCES.items():
         url = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
         if stamps[name]['url'] != url:
             raise ValueError('Catalog baseline disagrees with a configured public source')
         query = urlencode({'sha': branch, 'path': path, 'per_page': 1})
-        rows = decode(download(f'https://api.github.com/repos/{repo}/commits?{query}', 128 * 1024))
-        if not isinstance(rows, list) or len(rows) != 1 or not delta.hex_id(rows[0].get('sha'), 40):
-            raise ValueError('Public source did not return an exact file revision')
-        revision = rows[0]['sha']
-        observation = {'revision': revision, 'checkedAt': checked_at}
-        if revision != stamps[name]['revision']:
-            raw = download(f'https://raw.githubusercontent.com/{repo}/{revision}/{path}', MAX_CAPTURE)
+        observation = {'checkedAt': checked_at}
+        raw = None
+        try:
+            rows = decode(download(f'https://api.github.com/repos/{repo}/commits?{query}', 128 * 1024))
+            if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+                    or not delta.hex_id(rows[0].get('sha'), 40)):
+                raise ValueError('Public source did not return an exact file revision')
+            revision = observation['revision'] = rows[0]['sha']
+            if revision != stamps[name]['revision'] or stamps[name].get('additions'):
+                raw = download(f'https://raw.githubusercontent.com/{repo}/{revision}/{path}', MAX_CAPTURE)
+        except (OSError, HTTPException, ValueError):
+            observation['status'] = 'Unavailable'
+        if raw is not None:
             (captures / (name + '.json')).write_bytes(raw)
             observation['sha256'] = hashlib.sha256(raw).hexdigest()
         observations[name] = observation
+        # Keep the last complete checkpoint readable if a later request is interrupted.
+        temporary = receipt.with_suffix('.tmp')
+        write_json(temporary, observations)
+        temporary.replace(receipt)
     return observations
 
 
@@ -93,12 +111,15 @@ def candidate_row(app_id, evidence):
             or type(claim['IsResourceCandidate']) is not bool):
         return None
     name = claim['Name']
-    if not isinstance(name, str) or not name.strip() or len(name) > 256 or UNSAFE_NAME.search(name):
+    if (not isinstance(name, str) or len(name) > 256 or UNSAFE_NAME.search(name)
+            or any(unicodedata.category(c) in {'Cc', 'Cf', 'Cs', 'Zl', 'Zp'}
+                   or c in '\u034f\u115f\u1160\u2800\u3164\uffa0' for c in name)
+            or not any(unicodedata.category(c)[0] in 'LNPS' for c in name)):
         return None
     when = source['checkedAt']
-    origins = [{key: claim[key] for key in ('Evidence', 'Location', 'SourceName')}]
+    origins = [{'Name': claim['SourceName'], 'Location': claim['Location'], 'Evidence': claim['Evidence']}]
     attrs = {'AppId': app_id, 'Name': name, 'Ownership': 'Unverified',
-             'IsResourceCandidate': claim['IsResourceCandidate'], 'SourceClaims': claims}
+             'IsResourceCandidate': claim['IsResourceCandidate'], 'SourceClaims': claims, 'MetadataConflicts': []}
     discovery = {'Kind': 'Discovery', 'FirstSeenAt': when, 'LastSeenAt': when,
                  'CurrentVersionFirstSeenAt': when, 'PresentInLatestRun': True,
                  'Attributes': attrs, 'Sources': origins, 'PreviousVersions': [],
@@ -156,16 +177,17 @@ def run(args):
     captures = args.output / 'captures'
     args.output.mkdir(mode=0o700)
     captures.mkdir(mode=0o700)
+    stamps = delta.pinned_sources(documents[1])
     if args.observations is None:
         checked_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
-        observations = collect(delta.pinned_sources(documents[1]), captures, checked_at)
+        observations = collect(stamps, captures, checked_at)
     else:
         with args.observations.open('rb') as stream:
             raw = stream.read(16385)
         if len(raw) > 16384:
             raise ValueError('Observation document exceeds 16 KiB')
         observations = decode(raw)
-    write_json(args.output / 'observations.json', observations)
+        write_json(args.output / 'observations.json', observations)
 
     def project(name, pin):
         capture = captures / (name + '.json')
@@ -184,17 +206,32 @@ def run(args):
     evidence = {}
     result = delta.compare(documents[1], observations, lambda: claim_ledger(verified, excluded), project, evidence)
     write_json(args.output / 'comparison.json', result)
+    if not result['complete']:
+        report = {'policyVersion': 1, 'parent': parent, 'status': 'Incomplete',
+                  'stagedAppIds': [], 'coverageGaps': result['coverageGaps']}
+        write_json(args.output / 'result.json', report)
+        return report
     accepted, deferred = apply_policy(documents, result, evidence)
     write_json(args.output / 'deferred.json', {app_id: {'reason': reason, 'evidence': evidence[app_id]}
                                                for app_id, reason in deferred.items()})
     report = {'policyVersion': 1, 'parent': parent, 'stagedAppIds': sorted(accepted),
               'deferredCount': len(deferred), 'status': 'NoChange'}
+    if 'BatchLimitExceeded' in deferred.values():
+        report.update(status='BatchLimitExceeded', batchLimit=MAX_ADDITIONS)
     if not accepted:
         write_json(args.output / 'result.json', report)
         return report
 
     excluded.update(accepted)
     non_verified = documents[1]
+    additions = dict(stamps['microsoftApps']['additions'])
+    for app_id in accepted:
+        pin, = evidence[app_id]
+        additions[app_id] = {'baseSha256': pin['previousCaptureSha256'], 'revision': pin['revision'],
+                             'sha256': pin['captureSha256'],
+                             'claimsSha256': delta.claims_digest(delta.claims_for(pin['currentClaims'], pin['url']))}
+    before = non_verified.get('PublicAdditions')
+    non_verified['PublicAdditions'] = additions
     if 'Summary' in non_verified:
         non_verified['Summary'].update(Counter(row['Disposition'] for row in excluded.values()))
         non_verified['Summary'].update(totalIds=len(verified) + len(excluded), verifiedIds=len(verified))
@@ -206,11 +243,14 @@ def run(args):
     candidate = candidate_commit(base, documents, {1}, when, 'Admit policy-eligible public catalog discoveries')
     review = decode(publisher.review(args.repo, parent, candidate))
     changes = review['changes']
+    metadata = changes.get('applications.non-verified.json', {}).get('metadata', {})
     if (set(changes) != {'applications.non-verified.json'}
+            or metadata.get('PublicAdditions') != {'before': before, 'after': additions,
+                                                    'added': before is None, 'removed': False}
             or changes['applications.non-verified.json']['applications'] !=
             {app_id: {'before': None, 'after': row, 'added': True, 'removed': False}
              for app_id, row in accepted.items()}
-            or set(changes['applications.non-verified.json']['metadata']) - {'Summary', 'UpdatedAt'}):
+            or set(metadata) - {'Summary', 'UpdatedAt', 'PublicAdditions'}):
         raise ValueError('Candidate exceeds the additive publication policy')
     write_json(args.output / 'review.json', review)
     review_pin = hashlib.sha256(publisher.canonical_json(review)).hexdigest()
@@ -236,7 +276,10 @@ def main():
     if any(name.startswith('GIT_') and name != 'GIT_PAGER' for name in os.environ):
         parser.exit(1, 'Run ingestion without inherited GIT_ overrides\n')
     try:
-        print(json.dumps(run(args), sort_keys=True))
+        report = run(args)
+        print(json.dumps(report, sort_keys=True))
+        if report['status'] == 'Incomplete':
+            sys.exit(2)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'Public catalog ingestion stopped ({type(exc).__name__}); inspect private receipts\n')
 

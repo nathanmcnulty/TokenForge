@@ -32,7 +32,7 @@ class AppIdBatchReview(unittest.TestCase):
         scripts = self.path / 'scripts'
         scripts.mkdir()
         self.tool = Path(shutil.copyfile(TOOL, scripts / TOOL.name))
-        for name in ('tokenforge_offline_catalog.py', 'tokenforge_public_membership.py'):
+        for name in ('tokenforge_offline_catalog.py', 'tokenforge_public_membership.py', 'Diff-TokenForgePublicCatalog.py'):
             shutil.copyfile(TOOL.parent / name, scripts / name)
         docs = self.path / 'docs'
         docs.mkdir()
@@ -493,7 +493,7 @@ class AppIdBatchReview(unittest.TestCase):
         compared = {'status': 'Compared', 'revision': 'b' * 40, 'verifiedCaptureSha256': 'e' * 64,
                     'provenanceChanges': []}
         additions = []
-        if report['cases'][app]['catalogDisposition'] is None:
+        if report['cases'].get(app, {}).get('catalogDisposition') is None:
             additions.append({'appId': app, 'sources': ['resources'], 'disposition': 'Pending'})
             if claim_digests:
                 additions[0]['currentClaimsSha256'] = {'resources': claim_digest(after)}
@@ -513,6 +513,23 @@ class AppIdBatchReview(unittest.TestCase):
         job['publicHandoff'] = write_json(self.path / 'handoff.json', handoff)
         write_json(job_path, job)
         return key
+
+    def test_public_only_handoff_creates_persistent_case_without_provisioning(self):
+        self.invoke('--job', self.first)
+        path = self.job('02', 2)
+        key = self.add_public_handoff(path, NEW_APP, claim_digests=True)
+        run = self.invoke('--job', path)['run']
+        item, = self.invoke('--queue')['attention']
+        self.assertEqual((item['appId'], item['publicEvidenceIds']), (NEW_APP, [key]))
+        self.assertIn('PublicClaim', item['reasons'])
+        self.assertEqual(self.invoke('--report', run, '--public-fallback-limit', 3)['appIds'], [])
+        self.invoke('--job', self.job('03', 3))
+        case = self.invoke('--report')['cases'][NEW_APP]
+        self.assertEqual((case['source'], case['reviewState']), ('public', 'Unresolved'))
+        self.assertEqual(case['publicEvidenceIds'], [key])
+        self.assertNotIn('provisioning', str(case['evidenceNeeded']))
+        self.invoke('--job', self.job('04', 4, apps=(NEW_APP,), sources={NEW_APP: 'sign-in'}))
+        self.assertEqual(self.invoke('--report')['cases'][NEW_APP]['source'], 'sign-in')
 
     def test_public_handoff_reopens_without_resolving_ownership(self):
         self.invoke('--job', self.first)

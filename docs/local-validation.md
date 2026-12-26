@@ -3,12 +3,17 @@
 GitHub Actions remain disabled. Run the smallest relevant local preset in a fresh PowerShell process; use an existing trusted Linux package rather than rebuilding unchanged code. The runner needs PowerShell 7.6+ and Pester 6.2.0 already installed. It does not install dependencies, build packages, authenticate, or dispatch workflows. Both test entry points and the manual workflow setup use the exact Pester 6.2.0 pin. Historical validation receipts retain the versions actually used for those runs.
 
 ```powershell
+pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset PipelineContracts
 pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset ReleaseGuards
 pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Weekly -NativeExecutable /path/to/linux-x64/tokenforge
 pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Collector -NativeExecutable /path/to/linux-x64/tokenforge
 pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Discovery -NativeExecutable /path/to/linux-x64/tokenforge
 pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Native -NativeExecutable /path/to/linux-x64/tokenforge
 ```
+
+`PipelineContracts` exercises discovery, ingestion, sign-in collection, review, and publication with Python 3.11+ and Pester. Run it from a checkout with the pinned discovery-data history available locally. The JSON summary includes runtime versions, per-suite counts and exit status. Source-only runs report package-dependent tests as skipped. Supply `-NativeExecutable /path/to/linux-x64/tokenforge` to include package checks. PublicHealthSync runs in its own PowerShell process to isolate credential assemblies. Without a package the child discovers and counts those tests only.
+
+When interpreting discovery results, `InventoryHash` hashes application metadata. Changes to `TenantGrants` are tracked separately and can occur without any application metadata drift.
 
 Collector includes the frozen-cycle package/session/stop/receipt regressions and checks Goal 1 session/status, finite request budgets, native uncertainty recovery, saved-evidence export and actual process-kill boundaries using synthetic transports. Weekly checks reports, frozen recipes, native offline execution, and credential bootstrap. Discovery checks standalone orchestration, snapshot recovery, cached inventory equivalence, bounded observation reads, account boundaries, and resumable SQLite cohorts with synthetic data. The broader Native preset retains the SQLite backend regression suites. Native uses the fixed test selection in `native.yml` and is appropriate for broader package changes. ReleaseGuards checks source and asset validators with local fixtures. None of these presets refreshes the public catalog. A full Native run took about 17 minutes locally for version 0.47; routine report checks should use Weekly instead.
 

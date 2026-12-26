@@ -140,6 +140,139 @@ class PublicCatalogPublication(unittest.TestCase):
         self.enterContext(patch.object(auto_publisher.lab, 'read_queue', return_value=snapshot))
         return args, checked, run
 
+    def test_torn_readback_blocks_even_with_a_complete_positive(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
+        torn = run(checked + timedelta(seconds=1), [
+            {'appId': APP_ID, 'outcome': 'ManagedIdentity', 'audience': None}])
+        (torn / 'readback.json').write_bytes(b'{"catalogCommit":')
+        result = auto_publisher.publish_ready(args)
+        self.assertEqual(result['status'], 'Blocked')
+        self.assertEqual(result['runs'], [{'run': torn.name, 'reason': 'CorruptReadback'}])
+        self.assertEqual(list(args.journal.iterdir()), [])
+        self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+        (torn / 'readback.json').write_bytes(b'{}')
+        self.assertEqual(auto_publisher.publish_ready(args)['runs'], result['runs'])
+
+    def test_preflight_preserves_local_diagnostics_when_remote_unavailable(self):
+        args, checked, run = self.automatic()
+        with patch.object(auto_publisher.publisher, 'remote_tip', side_effect=OSError):
+            path = run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
+            (path / 'readback.json').write_bytes(b'{')
+            result = auto_publisher.preflight(args)
+        self.assertEqual((result['status'], result['reason']), ('Blocked', 'RemoteTipUnavailable'))
+        self.assertEqual(result['runs'], [{'run': path.name, 'reason': 'CorruptReadback'}])
+        self.assertFalse((args.state / '.worker.lock').exists())
+
+    def test_read_only_preflight_reports_runs_and_rechecks_uncertain_attempt(self):
+        args, checked, run = self.automatic()
+        row = {'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}
+        run(checked, [row])
+        with patch.object(auto_publisher.publisher, 'publish', side_effect=OSError()), self.assertRaises(OSError):
+            auto_publisher.publish_ready(args)
+        work, = args.journal.glob('review-*')
+        candidate = json.loads((work / 'authorization.json').read_bytes())['candidate']
+        torn = run(checked + timedelta(seconds=1), [row])
+        (torn / 'readback.json').write_bytes(b'{')
+        missing = run(checked + timedelta(seconds=2), [row])
+        (missing / 'reviewed-draft.json').unlink()
+        empty = args.state / '20260101T000000Z-empty'
+        empty.mkdir(mode=0o700)
+
+        def snapshot():
+            return {p: p.stat().st_mtime_ns for root in (args.state, args.journal, Path(self.repo) / '.git')
+                    for p in root.rglob('*')}
+
+        with (patch.object(auto_publisher.publisher, 'publish', side_effect=AssertionError),
+              patch.object(auto_publisher.publisher, 'fetch_tip', side_effect=AssertionError),
+              patch.object(auto_publisher.lab, 'read_queue', side_effect=AssertionError)):
+            for status in ('ReconciliationRequired', 'AlreadyPublished', 'PublishedThenAdvanced'):
+                if status == 'AlreadyPublished':
+                    self.git('push', self.remote, f'{candidate}:{publisher.DATA_REF}')
+                elif status == 'PublishedThenAdvanced':
+                    self.git('checkout', '-q', candidate)
+                    self.update(publisher.CATALOG_FILES[0], UpdatedAt='2026-12-12')
+                    child = self.commit('Later publication')
+                    self.git('push', self.remote, f'{child}:{publisher.DATA_REF}')
+                before = snapshot()
+                result = auto_publisher.preflight(args)
+                self.assertEqual(before, snapshot())
+                self.assertEqual(result['status'], 'Blocked')
+                self.assertEqual({r['run']: r['reason'] for r in result['runs']},
+                                 {torn.name: 'CorruptReadback', missing.name: 'IncompleteRun',
+                                  empty.name: 'IncompleteRun'})
+                transaction, = result['transactions']
+                self.assertEqual((transaction['commit'], transaction['status']), (candidate, status))
+            with patch.object(auto_publisher.publisher, 'remote_tip', return_value='e' * 40):
+                transaction, = auto_publisher.preflight(args)['transactions']
+                self.assertEqual((transaction['commit'], transaction['status']), (candidate, 'ReconciliationRequired'))
+
+    def test_legacy_public_ingestion_survives_manual_and_automatic_promotion(self):
+        ingest = auto_publisher.load_tool('Invoke-TokenForgePublicCatalogIngestion.py')
+        args, checked, run = self.automatic()
+        root = args.state.parent
+        captures = root / 'captures'
+        captures.mkdir()
+        stamps, observations = [], {}
+        for name, (repo, branch, path) in ingest.SOURCES.items():
+            raw = b'{"apps":{},"resourceidentifiers":{}}' if name == 'roadtools' else b'[]'
+            (captures / (name + '.json')).write_bytes(raw)
+            stamps.append(dict(source=name, url=f'https://raw.githubusercontent.com/{repo}/{branch}/{path}',
+                               revision='1'*40, sha256=hashlib.sha256(raw).hexdigest(), currentIdCount=0))
+            observations[name] = dict(revision='1'*40, checkedAt='2026-01-01T00:00:00Z')
+        url = next(s['url'] for s in stamps if s['source'] == 'microsoftApps')
+        claim = dict(Evidence='PublishedEntraDocs', Location=url, SourceName=url, Name='Example',
+                     IsResourceCandidate=False)
+        observations['microsoftApps'].update(revision='2'*40, sha256='a'*64)
+        baseline = dict(Upstream=stamps, Applications={})
+        projection = dict(inputRecordCount=2, quarantinedRecordCount=0, projectionComplete=True,
+                          applications={APP_ID: [claim], OTHER_APP_ID: [claim]})
+        evidence = {}
+        comparison = ingest.delta.compare(baseline, observations, dict, lambda *_: projection, evidence)
+        accepted, deferred = ingest.apply_policy([{'Applications': {}}, baseline], comparison, evidence)
+        self.assertFalse(deferred)
+        self.update(publisher.CATALOG_FILES[1], Upstream=stamps, Applications=accepted)
+        self.parent = self.commit('Legacy additive policy with pending-row pins only')
+        self.git('push', self.remote, f'{self.parent}:{publisher.DATA_REF}')
+        path = run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
+        draft = path / 'reviewed-draft.json'
+        subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', args.signing_key, '-n', 'tokenforge-appid-review',
+                        draft], check=True, capture_output=True)
+
+        def pin(file):
+            raw = file.read_bytes()
+            (root / file.name).write_bytes(raw)
+            return dict(file=file.name, sha256=hashlib.sha256(raw).hexdigest())
+
+        job = root / 'job.json'
+        job.write_text(json.dumps(dict(format='TokenForgeAppIdReviewJob', issue=151, catalogCommit=self.parent,
+                                       captures='captures', snapshot=pin(path / 'issue.json'), reviewed=pin(draft),
+                                       signature=pin(draft.with_suffix('.json.sig')))))
+        common = ['--repo', self.repo, '--state', root / 'review.sqlite']
+        subprocess.check_output([sys.executable, '-B', SCRIPTS / 'Review-TokenForgeAppIdBatch.py', *common,
+                                 '--job', job, '--allowed-signers', args.allowed_signers])
+        manual = json.loads(subprocess.check_output([
+            sys.executable, '-B', SCRIPTS / 'Stage-TokenForgePublicCatalogUpdate.py', *common,
+            '--expected-parent', self.parent, '--app-id', APP_ID]))
+        automatic = auto_publisher.publish_ready(args)
+        observations['microsoftApps'].update(revision='3'*40, sha256='b'*64)
+        for commit in (manual['candidate'], automatic['commit']):
+            with self.subTest(commit=commit):
+                docs, _ = publisher.PublicCatalogReview(self.repo, commit).snapshot()
+                self.assertIn(APP_ID, docs[0]['Applications'])
+                replay = {}
+                result = ingest.delta.compare(docs[1], observations, lambda: ingest.claim_ledger(
+                    docs[0]['Applications'], docs[1]['Applications']),
+                    lambda *_: dict(projection, inputRecordCount=0, applications={}), replay)
+                previous, = replay[APP_ID]
+                self.assertEqual((previous['previousRevision'], previous['previousCaptureSha256']),
+                                 ('2'*40, 'a'*64))
+                digest = ingest.delta.claims_digest(ingest.delta.claims_for([claim], url))
+                self.assertEqual(set(docs[1]['PublicAdditions']), {APP_ID, OTHER_APP_ID})
+                self.assertEqual(docs[1]['PublicAdditions'][APP_ID]['claimsSha256'], digest)
+                self.assertTrue(result['complete'])
+                auto_publisher.reviewer.read_catalog(self.repo, commit, captures)
+
     def test_paseo_publication_promotes_only_unambiguous_matching_readbacks(self):
         args, checked, run = self.automatic()
         journal = args.journal

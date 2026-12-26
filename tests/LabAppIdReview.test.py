@@ -69,6 +69,29 @@ class LabReviewTests(unittest.TestCase):
         self.clock.now.return_value = datetime(2026, 7, 1, 12, tzinfo=timezone.utc)
         return SimpleNamespace(config=config, state_dir=self.state, repo='unused', limit=2)
 
+    def test_interrupted_receipt_is_never_visible(self):
+        path = self.state / 'readback.json'
+
+        def interrupt(temp, target):
+            self.assertEqual(Path(temp).parent, self.state)
+            self.assertEqual(Path(temp).stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(Path(temp).read_bytes()), {'rows': []})
+            self.assertEqual(target, path)
+            self.assertFalse(path.exists())
+            raise InterruptedError()
+
+        with patch.object(lab.os, 'replace', side_effect=interrupt), self.assertRaises(InterruptedError):
+            lab.write_json(path, {'rows': []})
+        self.assertEqual(list(self.state.iterdir()), [])
+        with patch.object(lab.os, 'fsync', side_effect=OSError()), self.assertRaises(OSError):
+            lab.write_json(path, {'rows': []})
+        self.assertEqual(list(self.state.iterdir()), [])
+        digest = lab.write_json(path, {'rows': []})
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
+        with self.assertRaises(FileExistsError):
+            lab.write_json(path, {})
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
+
     def test_registration_rotates_independently_of_lookup_order(self):
         args = self.batch()
         slots = []
@@ -91,10 +114,10 @@ class LabReviewTests(unittest.TestCase):
         args = self.batch()
         write = lab.write_json
 
-        def fail_draft(path, data):
+        def fail_draft(path, data, **options):
             if path.name == 'reviewed-draft.json':
                 raise OSError('disk full')
-            return write(path, data)
+            return write(path, data, **options)
 
         with (patch.object(lab, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}),
               patch.object(lab, 'write_json', side_effect=fail_draft), self.assertRaises(OSError)):

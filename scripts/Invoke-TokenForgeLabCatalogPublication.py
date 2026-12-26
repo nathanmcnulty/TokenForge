@@ -31,10 +31,22 @@ RUN_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_-]+')
 CONTRARY_OUTCOMES = {'OwnerOutsideRegistry', 'ManagedIdentity', 'OtherPrincipalType'}
 
 
+class CorruptReceipt(ValueError):
+    def __init__(self, path):
+        self.run = path.parent.name
+        self.reason = 'CorruptReadback' if path.name == 'readback.json' else 'CorruptReceipt'
+
+
 def read_private(path):
     lab.private_path(path)
-    raw, digest = reviewer.read_bytes(path)
-    return lab.decode(raw), digest
+    try:
+        raw, digest = reviewer.read_bytes(path)
+        document = lab.decode(raw)
+    except (ValueError, RecursionError) as error:
+        raise CorruptReceipt(path) from error
+    if not isinstance(document, dict):
+        raise CorruptReceipt(path)
+    return document, digest
 
 
 def read_run(run, config, now):
@@ -42,9 +54,14 @@ def read_run(run, config, now):
     fields = {'checkedAt', 'catalogCommit', 'issue', 'rows', 'failure'}
     selection = {'selectedAppIds', 'completedCount', 'issueSha256'}
     if (set(receipt) not in (fields, fields | selection) or receipt['issue'] != lab.ISSUE
-            or not re.fullmatch(r'[0-9a-f]{40}', receipt['catalogCommit'])):
-        raise ValueError('Invalid worker receipt')
-    checked = datetime.fromisoformat(receipt['checkedAt'])
+            or not isinstance(receipt['catalogCommit'], str)
+            or not re.fullmatch(r'[0-9a-f]{40}', receipt['catalogCommit'])
+            or not isinstance(receipt['rows'], list)):
+        raise CorruptReceipt(run / 'readback.json')
+    try:
+        checked = datetime.fromisoformat(receipt['checkedAt'])
+    except (TypeError, ValueError) as error:
+        raise CorruptReceipt(run / 'readback.json') from error
     if checked.utcoffset() != timezone.utc.utcoffset(None) or checked > now:
         raise ValueError('Invalid worker receipt time')
     rows, failure = receipt['rows'], receipt['failure']
@@ -129,7 +146,7 @@ def collect_evidence(state, config, base, current, now):
     return positive, sources, timestamps, blocked
 
 
-def assert_public_diff(receipt, apps, expected):
+def assert_public_diff(receipt, apps, expected, additions=None):
     files = receipt['changes']
     if set(files) - set(publisher.CATALOG_FILES):
         raise ValueError('Unexpected automatic publication file')
@@ -138,6 +155,11 @@ def assert_public_diff(receipt, apps, expected):
         if set(change['applications']) != (set(apps) if index != 1 else expected):
             raise ValueError('Automatic publication AppIDs differ from authorized candidates')
         allowed_metadata = {'UpdatedAt', 'Summary'} if index == 1 else {'UpdatedAt'}
+        if index == 1 and additions is not None:
+            if change['metadata'].get('PublicAdditions') != {
+                    'before': None, 'after': additions, 'added': True, 'removed': False}:
+                raise ValueError('Automatic publication changed legacy provenance')
+            allowed_metadata.add('PublicAdditions')
         if set(change['metadata']) - allowed_metadata:
             raise ValueError('Unexpected automatic publication metadata')
         for application in change['applications'].values():
@@ -168,15 +190,7 @@ def upstream_review(nonverified, app_ids, candidate):
 
 
 def journal_entry(path, document):
-    # Only expose a complete state transition, even if the process dies mid-write.
-    data = publisher.canonical_json(document)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(stream.name, path)
-    lab.sync_directory(path.parent)
-    return hashlib.sha256(data).hexdigest()
+    return lab.write_json(path, document, replace=True)
 
 
 def save_result(work, result):
@@ -184,58 +198,115 @@ def save_result(work, result):
     return result
 
 
+def observe_transaction(repo, work, tip, *, preflight=False):
+    """Check one authorization against locally available objects without writing."""
+    lab.private_path(work, directory=True)
+    authorization = work / 'authorization.json'
+    attempt = work / 'attempted.json'
+    if not authorization.exists():
+        if attempt.exists() or (work / 'result.json').exists():
+            raise ValueError('Missing publication authorization')
+        return None
+    auth, pin = read_private(authorization)
+    candidate = auth['candidate']
+    if (auth['policy'] != 'PaseoMicrosoftOwnerV1' or auth.get('state', 'prepared') != 'prepared'
+            or not re.fullmatch(r'[0-9a-f]{40}', candidate)
+            or not re.fullmatch(r'[0-9a-f]{40}', auth['expectedParent'])
+            or not re.fullmatch(r'[0-9a-f]{64}', auth['reviewSha256'])):
+        raise ValueError('Invalid journal authorization')
+    if (work / 'result.json').exists():
+        previous, _ = read_private(work / 'result.json')
+        if previous['commit'] != candidate or previous['receipt'] != work.name:
+            raise ValueError('Journal result binding changed')
+        status = previous['status']
+        if 'state' not in previous and 'state' not in auth and status in ('Published', 'AlreadyPublished', 'Ready'):
+            return None
+        if (previous['state'] == 'confirmed' and status in ('Published', 'AlreadyPublished', 'PublishedThenAdvanced')
+                or previous['state'] == 'prepared' and status == 'Ready' and not attempt.exists()):
+            return None
+        if previous['state'] != 'reconciliation-required' or status != 'ReconciliationRequired':
+            raise ValueError('Invalid journal result')
+        if 'state' in auth and not attempt.exists():
+            raise ValueError('Missing publication attempt')
+    if attempt.exists():
+        intent, _ = read_private(attempt)
+        if intent != {'state': 'attempted', 'authorizationSha256': pin}:
+            raise ValueError('Publication attempt binding changed')
+    elif 'state' in auth:
+        # New writers persist intent before dispatch. Older writers had no such marker.
+        return {'state': 'prepared', 'status': 'Ready', 'commit': candidate, 'receipt': work.name}
+    observed = None
+    if tip is not None and tip != auth['expectedParent']:
+        try:
+            observed = publisher.publication_observation(repo, candidate, tip, fetched=True)
+        except (ValueError, subprocess.SubprocessError):
+            if not preflight:
+                raise
+            # A newer remote tip may be absent locally. Never fetch it in preflight.
+            return {'state': 'reconciliation-required', 'status': 'ReconciliationRequired',
+                    'commit': candidate, 'tip': tip, 'receipt': work.name, 'reason': 'UnverifiedAncestry'}
+    if not observed:
+        return {'state': 'reconciliation-required', 'status': 'ReconciliationRequired',
+                'commit': candidate, 'tip': tip, 'receipt': work.name}
+    digest = hashlib.sha256(publisher.review(repo, auth['expectedParent'], candidate)).hexdigest()
+    if digest != auth['reviewSha256']:
+        raise ValueError('Recovered commit disagrees with authorized review')
+    return dict(observed, state='confirmed', receipt=work.name)
+
+
 def reconcile(repo, journal, tip):
-    """Finish interrupted transactions by observation only. Never replay a push."""
     recovered = unresolved = None
     for work in sorted(journal.glob('review-*')):
-        lab.private_path(work, directory=True)
-        authorization = work / 'authorization.json'
-        attempt = work / 'attempted.json'
-        if not authorization.exists():
-            if attempt.exists() or (work / 'result.json').exists():
-                raise ValueError('Missing publication authorization')
-            continue
-        auth, pin = read_private(authorization)
-        candidate = auth['candidate']
-        if (auth['policy'] != 'PaseoMicrosoftOwnerV1' or auth.get('state', 'prepared') != 'prepared'
-                or not re.fullmatch(r'[0-9a-f]{40}', candidate)
-                or not re.fullmatch(r'[0-9a-f]{40}', auth['expectedParent'])
-                or not re.fullmatch(r'[0-9a-f]{64}', auth['reviewSha256'])):
-            raise ValueError('Invalid journal authorization')
-        if (work / 'result.json').exists():
-            previous, _ = read_private(work / 'result.json')
-            if previous['commit'] != candidate or previous['receipt'] != work.name:
-                raise ValueError('Journal result binding changed')
-            status = previous['status']
-            if 'state' not in previous and 'state' not in auth and status in ('Published', 'AlreadyPublished', 'Ready'):
-                continue
-            if (previous['state'] == 'confirmed' and status in ('Published', 'AlreadyPublished', 'PublishedThenAdvanced')
-                    or previous['state'] == 'prepared' and status == 'Ready' and not attempt.exists()):
-                continue
-            if previous['state'] != 'reconciliation-required' or status != 'ReconciliationRequired':
-                raise ValueError('Invalid journal result')
-            if 'state' in auth and not attempt.exists():
-                raise ValueError('Missing publication attempt')
-        if attempt.exists():
-            intent, _ = read_private(attempt)
-            if intent != {'state': 'attempted', 'authorizationSha256': pin}:
-                raise ValueError('Publication attempt binding changed')
-        elif 'state' in auth:
-            # New writers persist intent before dispatch. Older writers had no such marker.
-            save_result(work, {'state': 'prepared', 'status': 'Ready', 'commit': candidate, 'receipt': work.name})
-            continue
-        observed = None
-        if tip != auth['expectedParent']:
-            observed = publisher.publication_observation(repo, candidate, tip, fetched=True)
-        if not observed:
-            unresolved = save_result(work, {'state': 'reconciliation-required', 'status': 'ReconciliationRequired',
-                                            'commit': candidate, 'tip': tip, 'receipt': work.name})
-            continue
-        digest = hashlib.sha256(publisher.review(repo, auth['expectedParent'], candidate)).hexdigest()
-        if digest != auth['reviewSha256']:
-            raise ValueError('Recovered commit disagrees with authorized review')
-        recovered = save_result(work, dict(observed, state='confirmed', receipt=work.name))
+        result = observe_transaction(repo, work, tip)
+        if result:
+            save_result(work, result)
+            if result['state'] == 'reconciliation-required':
+                unresolved = result
+            elif result['state'] == 'confirmed':
+                recovered = result
     return unresolved or recovered
+
+
+def preflight(args):
+    """Inspect a point-in-time snapshot. Never lock, fetch, sign, or save observations."""
+    config = lab.load_config(args.config)
+    state = lab.private_path(args.state, directory=True)
+    journal = lab.private_path(args.journal, directory=True)
+    runs, transactions = [], []
+    now = datetime.now(timezone.utc)
+    for run in sorted(state.iterdir()):
+        if not RUN_NAME.fullmatch(run.name):
+            continue
+        try:
+            lab.private_path(run, directory=True)
+            if not (run / 'readback.json').exists():
+                reason = 'IncompleteRun'
+            else:
+                receipt, _, _, _, missing = read_run(run, config, now)
+                reason = missing or receipt['failure']
+        except CorruptReceipt as error:
+            reason = error.reason
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            reason = 'InvalidRun'
+        if reason:
+            runs.append({'run': run.name, 'reason': reason})
+    try:
+        tip = publisher.remote_tip(args.repo)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        tip = None
+    for work in sorted(journal.glob('review-*')):
+        try:
+            result = observe_transaction(args.repo, work, tip, preflight=True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+            result = {'receipt': work.name, 'status': 'ReconciliationRequired', 'reason': 'UnverifiableJournal'}
+        if result:
+            transactions.append(result)
+    blocked = bool(runs) or any(row['status'] == 'ReconciliationRequired' for row in transactions)
+    report = {'status': 'Blocked' if blocked else 'Clear', 'catalogCommit': tip,
+              'runs': runs, 'transactions': transactions}
+    if tip is None:
+        report.update(status='Blocked', reason='RemoteTipUnavailable')
+    return report
 
 
 def publish_ready(args):
@@ -257,8 +328,12 @@ def publish_ready(args):
         verified, excluded, ledger = [doc['Applications'] for doc in documents]
         snapshot = lab.read_queue(config['issueNodeId'])
         queue, _, _ = reviewer.read_snapshot(snapshot, lab.ISSUE)
-        eligible, sources, timestamps, blocked = collect_evidence(
-            state, config, base, queue.keys() - verified.keys(), datetime.now(timezone.utc))
+        try:
+            eligible, sources, timestamps, blocked = collect_evidence(
+                state, config, base, queue.keys() - verified.keys(), datetime.now(timezone.utc))
+        except CorruptReceipt as error:
+            return {'status': 'Blocked', 'catalogCommit': parent, 'reasons': {error.reason: 1},
+                    'runs': [{'run': error.run, 'reason': error.reason}]}
         # Do not override contrary catalog evidence in automatic publication.
         for app in list(eligible.keys() & excluded.keys()):
             observation = excluded[app].get('Evidence') or {}
@@ -300,6 +375,7 @@ def publish_ready(args):
         was_excluded = set(app_ids) & excluded.keys()
         proposal_inputs = {'Upstream': documents[1].get('Upstream', []),
                            'Applications': {app: excluded[app] for app in was_excluded}}
+        additions = staging.preserve_additions(documents[1], app_ids)
         changed = set()
         for app in app_ids:
             case = {'reviewState': 'MicrosoftOwner',
@@ -311,7 +387,7 @@ def publish_ready(args):
         candidate = staging.finish_candidate(base, documents, changed, counts, when, 'Publish verified Paseo catalog findings')
         diff = publisher.review(args.repo, parent, candidate)
         review = lab.decode(diff)
-        assert_public_diff(review, app_ids, was_excluded)
+        assert_public_diff(review, app_ids, was_excluded, additions)
         approval = lab.write_json(work / 'catalog-review.json', review)
         proposals = upstream_review(proposal_inputs, app_ids, candidate)
         if proposals['sources']:
@@ -337,16 +413,23 @@ def publish_ready(args):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    for field in ('repo', 'config', 'state', 'journal', 'signing-key', 'allowed-signers'):
+    for field in ('repo', 'config', 'state', 'journal'):
         parser.add_argument('--' + field, type=Path, required=True)
-    parser.add_argument('--publish', action='store_true')
+    parser.add_argument('--signing-key', type=Path)
+    parser.add_argument('--allowed-signers', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--publish', action='store_true')
+    mode.add_argument('--preflight', action='store_true', help='Inspect receipts and remote tip without writing')
     args = parser.parse_args()
+    if not args.preflight and not (args.signing_key and args.allowed_signers):
+        parser.error('--signing-key and --allowed-signers are required unless using --preflight')
     try:
         if any(key.startswith('GIT_') and key != 'GIT_PAGER' for key in os.environ):
             raise ValueError('Run without inherited Git overrides')
-        result = publish_ready(args)
+        result = preflight(args) if args.preflight else publish_ready(args)
         print(publisher.canonical_json(result).decode(), end='')
-        if result.get('state') == 'reconciliation-required':
+        if (result.get('state') == 'reconciliation-required' or result.get('runs')
+                or (args.preflight and result['status'] == 'Blocked')):
             sys.exit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Automatic catalog publication stopped ({type(error).__name__}).\n')

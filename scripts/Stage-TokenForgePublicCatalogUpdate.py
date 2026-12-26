@@ -74,6 +74,23 @@ def promote(app_id, previous, receipts, when):
     return record, evidence
 
 
+def preserve_additions(nonverified, promoting):
+    """Index all legacy pins before the first promoted row loses its evidence."""
+    if 'PublicAdditions' in nonverified:
+        return None
+    pending = nonverified['Applications']
+    if not any((pending[app].get('Evidence') or {}).get('PublicSourceRevision')
+               for app in promoting if app in pending):
+        return None
+    stamp = reviewer.delta.pinned_sources(nonverified)['microsoftApps']
+    pins = stamp['additions']
+    if pins.keys() & set(promoting):
+        reviewer.delta.validate_additions(stamp, reviewer.claim_ledger({}, pending))
+        nonverified['PublicAdditions'] = pins
+        return pins
+    return None
+
+
 def apply_case(app_id, case, bindings, verified, excluded, ledger, when):
     active = {key: bindings[key] for key in case['activeEvidenceIds']}
     if any(entry['appId'] != app_id for entry in active.values()):
@@ -142,6 +159,8 @@ def stage(args):
     app_ids = sorted(set(args.app_id or cases))
     when = max(parse_time(report['issueUpdatedAt']),
                datetime.fromtimestamp(int(base._read('show', '-s', '--format=%ct', base.commit)), timezone.utc))
+    promoting = {app for app in app_ids if assessed.get(app, {}).get('reviewState') == 'MicrosoftOwner'}
+    preserve_additions(documents[1], promoting)
     staged, skipped, changed = [], {}, set()
     for app_id in app_ids:
         if not app_id_is_canonical(app_id):

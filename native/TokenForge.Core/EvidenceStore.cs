@@ -8,6 +8,7 @@ namespace TokenForge.Core;
 public sealed class EvidenceStore : IDisposable
 {
     private readonly SqliteConnection connection;
+    private const int MaxExportBytes = 64 * 1024 * 1024;
     private static readonly HashSet<string> Fields = new("ClientId ResourceId Outcome TenantFingerprint PrincipalFingerprint ObservedAt Protocol Spa RedirectFingerprint RequestedScopes ResponseScopes ScpScopes ClaimsReadable HasScpClaim NamespaceVerification RequestVerification SignatureValidated ErrorCodes AttemptCount ElapsedSeconds CatalogHash PlanFingerprint ComparisonContext".Split(' '), StringComparer.Ordinal);
     private static readonly HashSet<string> PublicObservationFields = new(
         "ClientId ResourceId Outcome ObservedAt Protocol Spa RedirectFingerprint RequestedScopes ResponseScopes ScpScopes ClaimsReadable HasScpClaim NamespaceVerification RequestVerification SignatureValidated ErrorCodes AttemptCount ElapsedSeconds CatalogHash".Split(' '),
@@ -99,8 +100,9 @@ public sealed class EvidenceStore : IDisposable
         clean["SignatureValidated"] = false;
         return clean;
     }
-    public string Export(bool publicOnly = false, bool latest = false, string? tenant = null, string? principal = null, string? resource = null, string? planFingerprint = null, string? client = null)
+    public string Export(bool publicOnly = false, bool latest = false, string? tenant = null, string? principal = null, string? resource = null, string? planFingerprint = null, string? client = null, int maxBytes = MaxExportBytes)
     {
+        if (maxBytes is < 1 or > MaxExportBytes) throw new ArgumentOutOfRangeException(nameof(maxBytes));
         if(tenant!=null && !Regex.IsMatch(tenant,"\\A[a-f0-9]{64}\\z") || principal!=null && !Regex.IsMatch(principal,"\\A[a-f0-9]{64}\\z")) throw new InvalidOperationException("Invalid evidence namespace.");
         if(principal!=null && tenant==null) throw new InvalidOperationException("Principal selection requires a tenant.");
         if(resource!=null) resource=Guid.Parse(resource).ToString();
@@ -109,7 +111,7 @@ public sealed class EvidenceStore : IDisposable
         using var transaction = connection.BeginTransaction();
         var rows = new List<JsonElement>();
         long bytes=0;
-        void Bound(string payload){bytes+=Encoding.UTF8.GetByteCount(payload);if(bytes>64*1024*1024)throw new InvalidOperationException("Evidence export exceeds bounds.");}
+        void Bound(string payload){bytes+=Encoding.UTF8.GetByteCount(payload);if(bytes>maxBytes)throw new InvalidOperationException("Evidence export exceeds bounds.");}
         using (var command = connection.CreateCommand())
         {
             command.Transaction = transaction;
@@ -151,12 +153,57 @@ public sealed class EvidenceStore : IDisposable
         }
         transaction.Commit();
         var result=JsonSerializer.Serialize(new { SchemaVersion = 1, UpdatedAt = DateTimeOffset.UtcNow.ToString("o"), Observations = rows, RegistrationAttempts = attempts });
-        if(Encoding.UTF8.GetByteCount(result)>64*1024*1024)throw new InvalidOperationException("Evidence export exceeds bounds.");
+        if(Encoding.UTF8.GetByteCount(result)>maxBytes)throw new InvalidOperationException("Evidence export exceeds bounds.");
         return result;
     }
+    // Count all application rows, including source links and cohort checkpoints.
+    // Only one observation, registration or bounded plan is retained at a time.
+    public long Validate(CancellationToken cancellation = default)
+    {
+        using var transaction = connection.BeginTransaction(deferred: true);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        SqliteStore.Scopes.ValidateDefinition(command);
+        long count = ValidateEvidenceRows(transaction, cancellation);
+        command.CommandText = """
+            SELECT s.source,s.imported,o.id FROM sources s
+            LEFT JOIN observations o ON o.id=s.observation_id;
+            """;
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var imported = reader.GetString(1);
+                if (reader.IsDBNull(2) || reader.GetString(0).Length > 4096 ||
+                    Date(JsonSerializer.SerializeToElement(imported)) != imported)
+                    throw new InvalidOperationException("Invalid stored evidence source.");
+                count++;
+            }
+        command.CommandText = "SELECT 1 FROM checkpoints c LEFT JOIN plans p ON p.id=c.plan WHERE p.id IS NULL LIMIT 1;";
+        if (command.ExecuteScalar() != null) throw new InvalidOperationException("Orphaned checkpoint.");
+        command.CommandText = "SELECT id FROM plans;";
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var id = reader.GetString(0);
+                var (members, _, _) = ReadPlan(id, transaction);
+                count += 1 + ReadCheckpoints(id, members, null, cancellation, transaction);
+            }
+        transaction.Commit();
+        return count;
+    }
+
     internal void ValidateSnapshot(CancellationToken cancellation)
     {
         using var transaction = connection.BeginTransaction();
+        ValidateEvidenceRows(transaction, cancellation);
+        transaction.Commit();
+    }
+
+    private long ValidateEvidenceRows(SqliteTransaction transaction, CancellationToken cancellation)
+    {
+        long count = 0;
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = "SELECT id,tenant,principal,client,resource,observed,payload FROM observations;";
@@ -165,6 +212,7 @@ public sealed class EvidenceStore : IDisposable
             {
                 cancellation.ThrowIfCancellationRequested();
                 _ = ReadObservation(reader, reader.GetString(6));
+                count++;
             }
         command.CommandText = "SELECT id,payload FROM registration_attempts;";
         using (var reader = command.ExecuteReader())
@@ -172,8 +220,9 @@ public sealed class EvidenceStore : IDisposable
             {
                 cancellation.ThrowIfCancellationRequested();
                 _ = ReadRegistration(reader, reader.GetString(1));
+                count++;
             }
-        transaction.Commit();
+        return count;
     }
 
     private static SortedDictionary<string, object?> ReadObservation(SqliteDataReader reader, string payload)
@@ -262,16 +311,19 @@ public sealed class EvidenceStore : IDisposable
         ReadCheckpoints(plan, members, null, cancellation);
     }
 
-    private void ReadCheckpoints(string plan, string[] members, HashSet<string>? completed, CancellationToken cancellation)
+    private long ReadCheckpoints(string plan, string[] members, HashSet<string>? completed, CancellationToken cancellation, SqliteTransaction? transaction = null)
     {
+        long count = 0;
         var memberSet = members.ToHashSet(StringComparer.Ordinal);
-        using var command = connection.CreateCommand(); command.CommandText = "SELECT client,outcome,completed FROM checkpoints WHERE plan=$plan;"; Add(command, "$plan", plan);
+        using var command = connection.CreateCommand(); command.Transaction = transaction; command.CommandText = "SELECT client,outcome,completed FROM checkpoints WHERE plan=$plan;"; Add(command, "$plan", plan);
         using var reader = command.ExecuteReader(); while (reader.Read()){
             cancellation.ThrowIfCancellationRequested();
             var client=reader.GetString(0);var outcome=reader.GetString(1);var date=reader.GetString(2);
             if(!memberSet.Contains(client) || outcome is not ("Succeeded" or "Failed" or "NoRedirect" or "Disabled" or "MissingRegistration" or "OwnerMismatch" or "BrokerRequired" or "ContextMismatch" or "OpaqueToken" or "NoDelegatedScp") || Date(JsonSerializer.SerializeToElement(date))!=date)throw new InvalidOperationException("Invalid stored checkpoint.");
             completed?.Add(client);
+            count++;
         }
+        return count;
     }
     public void Complete(string plan, string client, string outcome)
     {
@@ -280,9 +332,9 @@ public sealed class EvidenceStore : IDisposable
         using var command = connection.CreateCommand(); command.CommandText = "INSERT INTO checkpoints VALUES($plan,$client,$outcome,$date) ON CONFLICT(plan,client) DO UPDATE SET outcome=excluded.outcome,completed=excluded.completed;";
         Add(command, "$plan", plan); Add(command, "$client", client); Add(command, "$outcome", outcome); Add(command, "$date", DateTimeOffset.UtcNow.ToString("o")); command.ExecuteNonQuery();
     }
-    private (string[], int, string) ReadPlan(string id)
+    private (string[], int, string) ReadPlan(string id, SqliteTransaction? transaction = null)
     {
-        using var command = connection.CreateCommand(); command.CommandText = "SELECT payload,batch_size FROM plans WHERE id=$id;"; Add(command, "$id", id);
+        using var command = connection.CreateCommand(); command.Transaction = transaction; command.CommandText = "SELECT payload,batch_size FROM plans WHERE id=$id;"; Add(command, "$id", id);
         using var reader = command.ExecuteReader(); if (!reader.Read()) throw new InvalidOperationException("Unknown plan.");
         var payload=reader.GetString(0);var size=reader.GetInt32(1);
         if(payload.Length>8*1024*1024 || size<1 || size>1000) throw new InvalidOperationException("Invalid stored plan.");

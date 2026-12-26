@@ -24,6 +24,51 @@ function Get-TokenForgeFlowBinding {
     $Matches[1]
 }
 
+function Invoke-TokenForgeStoreValidation {
+    param([ValidateSet('flows','evidence')][string]$Domain,[string]$Path,[string]$NativeExecutablePath,
+        [switch]$CheckSupport,[string]$BoundPlan,[string]$CohortId,[string]$ScopePath)
+    if(!$NativeExecutablePath){$NativeExecutablePath=Join-Path $script:ModuleRoot $(if($IsWindows){'../../tokenforge.exe'}else{'../../tokenforge'})}
+    $start=[Diagnostics.ProcessStartInfo]::new()
+    $start.FileName=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($NativeExecutablePath)
+    $start.ArgumentList.Add($Domain)
+    $start.ArgumentList.Add('validate')
+    if($CheckSupport){
+        # Only the capability query can select the legacy path. Never retry a failed scan as an export.
+        $start.ArgumentList.Add('--supported')
+        try{$json=Invoke-TokenForgeNativeJsonProcess $start -Operation 'validation support' -MaximumStdoutBytes 4096}
+        catch{
+            if($_.Exception.Message -eq 'Native validation support operation failed; details suppressed.'){return $false}
+            throw
+        }
+        $support=ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -ErrorAction Stop
+        if($support.SchemaVersion -ne 1 -or ![object]::Equals($support.StreamingValidation,$true)){throw 'Invalid native validation capability.'}
+        return $true
+    }
+    $start.ArgumentList.Add('--database')
+    $start.ArgumentList.Add((Resolve-TokenForgeVaultPath $Path))
+    if($BoundPlan){
+        $start.ArgumentList.Add('--plan')
+        $start.ArgumentList.Add($BoundPlan)
+    }
+    if($CohortId){
+        $start.ArgumentList.Add('--cohort')
+        $start.ArgumentList.Add($CohortId)
+        $start.ArgumentList.Add('--scopes')
+        $start.ArgumentList.Add((Resolve-TokenForgeVaultPath $ScopePath))
+    }
+    try{
+        $json=Invoke-TokenForgeNativeJsonProcess $start -Operation 'validation' -MaximumStdoutBytes 4096
+        $result=ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -Depth 5 -ErrorAction Stop
+        if($result -isnot [Collections.IDictionary] -or $result.SchemaVersion -isnot [long] -or $result.SchemaVersion -ne 1 -or
+            ![object]::Equals($result.Valid,$true) -or $result.RowCount -isnot [long] -or $result.RowCount -lt 0){throw 'Invalid validation summary.'}
+        if($BoundPlan -and $result.PlanFound -isnot [bool]){throw 'Invalid binding summary.'}
+        $result
+    }catch{
+        if($Domain -eq 'flows'){throw 'Flow evidence cannot be read; check private path, format, and frozen recipe. Details suppressed.'}
+        throw 'Scope evidence cannot be read; check private path and format. Details suppressed.'
+    }
+}
+
 function Get-TokenForgeFlowEvidence {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path,[string]$NativeExecutablePath,

@@ -62,8 +62,34 @@ try
     }
     if (args[0] == "flows")
     {
+        if (args is ["flows", "validate", "--supported"])
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { SchemaVersion = 1, StreamingValidation = true }));
+            return 0;
+        }
         if (args.Length < 4 || args[2] != "--database") throw new InvalidOperationException();
         var operation = args[1];
+        if (operation == "validate")
+        {
+            using var store = new FlowEvidenceStore(RequiredValue(args[3]), readOnly: true);
+            object summary;
+            if (args.Length == 4)
+                summary = new { SchemaVersion = 1, Valid = true, RowCount = store.Validate() };
+            else if (args.Length == 6 && args[4] == "--plan")
+            {
+                var scan = store.ValidateBinding(args[5]);
+                summary = new { SchemaVersion = 1, Valid = true, scan.RowCount, scan.PlanFound };
+            }
+            else if (args.Length == 8 && args[4] == "--cohort" && args[6] == "--scopes")
+            {
+                using var scopes = new EvidenceStore(RequiredValue(args[7]), readOnly: true);
+                var scan = store.ValidateCollector(scopes, args[5]);
+                summary = new { SchemaVersion = 1, Valid = true, scan.RowCount, scan.Counts };
+            }
+            else throw new InvalidOperationException();
+            Console.WriteLine(JsonSerializer.Serialize(summary));
+            return 0;
+        }
         if (operation == "export")
         {
             string? tenant = null; string? principal = null; string? plan = null; var latest = false;
@@ -101,6 +127,10 @@ try
         object result;
         switch (args[1])
         {
+            case "validate" when args.Length == 4:
+                using (var store = new EvidenceStore(database, readOnly: true))
+                    result = new { SchemaVersion = 1, Valid = true, RowCount = store.Validate() };
+                break;
             case "import" when args.Length == 6 || args.Length == 8 && args[6] == "--source":
             case "update" when args.Length == 6 || args.Length == 7 && args[6] == "--require-existing":
             {

@@ -71,7 +71,53 @@ static class FlowEvidenceTests
                 reject(()=>store.SaveAttempt(JsonSerializer.Serialize(modifiedTerminal)));
                 check(!store.Export().Contains("synthetic-secret"));
             }
-            using(var reopened=new FlowEvidenceStore(path,true)) check(JsonDocument.Parse(reopened.Export()).RootElement.GetProperty("Attempts").GetArrayLength()==2);
+            using (var reopened = new FlowEvidenceStore(path, true))
+            {
+                using var full = JsonDocument.Parse(reopened.Export());
+                check(full.RootElement.GetProperty("Attempts").GetArrayLength() == 2);
+                reject(() => reopened.Export(maxBytes: 2048));
+                check(reopened.Validate() == 3); // Plan and both attempts, including superseded history.
+                check(reopened.ValidateBinding(hash).PlanFound);
+                check(!reopened.ValidateBinding(new string('f', 64)).PlanFound);
+            }
+            using (var scopes = new EvidenceStore(Path.Combine(root, "cohort.sqlite")))
+            using (var flows = new FlowEvidenceStore(Path.Combine(root, "collector.sqlite")))
+            {
+                var cohort = scopes.Cohort(JsonSerializer.Serialize(new {
+                    Format = "TokenForgeResearchCohort", SchemaVersion = 1, CreatedAt = date,
+                    TenantFingerprint = tenant, PrincipalFingerprint = principal, CatalogHash = (string?)null,
+                    InventoryHash = redirect, Authority = "organizations", Protocols = new[] { "OAuth2V2Pkce" },
+                    MaxRedirects = 1, ExploreAllFlows = false,
+                    Pairs = new[] { new { ClientId = client, ResourceId = resource },
+                                    new { ClientId = Guid.NewGuid().ToString(), ResourceId = resource } }
+                }), 1);
+                var selected = new Dictionary<string, object?>(plan) {
+                    ["CohortFingerprint"] = cohort,
+                    ["Cells"] = new[] { new { Protocol = "OAuth2V2Pkce", Spa = false, RedirectFingerprint = redirect },
+                                        new { Protocol = "OAuth2V2Pkce", Spa = true, RedirectFingerprint = redirect } }
+                };
+                var fingerprint = Hash(string.Join("\n", new[] { "FlowPolicy1", tenant, principal, client, resource,
+                    "organizations", "", "Eligible", "Cohort|" + cohort, resource, "https://graph.microsoft.com",
+                    "OAuth2V2Pkce|0|" + redirect, "OAuth2V2Pkce|1|" + redirect }));
+                flows.SavePlan(fingerprint, JsonSerializer.Serialize(selected));
+                void Save(string outcome) => flows.SaveAttempt(JsonSerializer.Serialize(new Dictionary<string, object?>(row) {
+                    ["AttemptId"] = Guid.NewGuid().ToString(), ["PlanFingerprint"] = fingerprint,
+                    ["AttemptKey"] = Hash(fingerprint + "|OAuth2V2Pkce|0|" + redirect), ["Outcome"] = outcome
+                }));
+                Save("ContextMismatch");
+                check(flows.ValidateCollector(scopes, cohort).Counts.AccountMismatch);
+                Save("OpaqueToken"); // Same timestamp, later sequence wins. Alternative cell remains pending.
+                var progress = flows.ValidateCollector(scopes, cohort);
+                check(progress.RowCount == 3 && !progress.Counts.AccountMismatch);
+                check(progress.Counts.Cells["Complete"] == 1 && progress.Counts.Cells["Pending"] == 1);
+                check(progress.Counts.Pairs["Complete"] == 1 && progress.Counts.Pairs["Pending"] == 1 &&
+                    progress.Counts.UnmaterializedPairs == 1);
+                selected["Cells"] = plan["Cells"];
+                flows.SavePlan(Hash(string.Join("\n", new[] { "FlowPolicy1", tenant, principal, client, resource,
+                    "organizations", "", "Eligible", "Cohort|" + cohort, resource, "https://graph.microsoft.com",
+                    "OAuth2V2Pkce|0|" + redirect })), JsonSerializer.Serialize(selected));
+                reject(() => flows.ValidateCollector(scopes, cohort)); // Ambiguous frozen pair.
+            }
             string snapshot = Path.Combine(root, "flows-copy.sqlite");
             string invalid = Path.Combine(root, "flows-invalid.sqlite");
             if (OperatingSystem.IsLinux())
@@ -86,11 +132,26 @@ static class FlowEvidenceTests
             using(var raw=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString()))
             {
                 raw.Open();using var command=raw.CreateCommand();command.CommandText="UPDATE flow_plans SET tenant=$tenant WHERE id=$id;";command.Parameters.AddWithValue("$tenant",new string('d',64));command.Parameters.AddWithValue("$id",hash);command.ExecuteNonQuery();
-                using(var indexed=new FlowEvidenceStore(path,true)) reject(()=>indexed.Export(new string('d',64),principal));
+                using (var indexed = new FlowEvidenceStore(path, true))
+                {
+                    reject(() => indexed.Export(new string('d',64),principal));
+                    reject(() => indexed.Validate());
+                }
                 using(var indexedWrite=new FlowEvidenceStore(path)) reject(()=>indexedWrite.SaveAttempt(JsonSerializer.Serialize(row)));
                 command.Parameters["$tenant"].Value=tenant;command.ExecuteNonQuery();command.Parameters.Clear();
-                command.CommandText="UPDATE flow_attempts SET observed=$date;";command.Parameters.AddWithValue("$date",DateTimeOffset.UtcNow.ToString("o"));command.ExecuteNonQuery();
-                using(var indexed=new FlowEvidenceStore(path,true)) reject(()=>indexed.Export());
+                command.CommandText = "PRAGMA foreign_keys=OFF; UPDATE flow_attempts SET plan='orphan';";
+                command.ExecuteNonQuery();
+                using (var orphaned = new FlowEvidenceStore(path, true)) reject(() => orphaned.Validate());
+                command.CommandText = "UPDATE flow_attempts SET plan=$hash;";
+                command.Parameters.AddWithValue("$hash", hash);
+                command.ExecuteNonQuery();
+                command.Parameters.Clear();
+                command.CommandText="UPDATE flow_attempts SET observed=$date WHERE sequence=(SELECT MIN(sequence) FROM flow_attempts);";command.Parameters.AddWithValue("$date",DateTimeOffset.UtcNow.ToString("o"));command.ExecuteNonQuery();
+                using (var indexed = new FlowEvidenceStore(path, true))
+                {
+                    reject(() => indexed.Export());
+                    reject(() => indexed.Validate());
+                }
                 if (OperatingSystem.IsLinux())
                 {
                     reject(() => SqliteSnapshot.Save(path, invalid, "flows"));

@@ -12,6 +12,28 @@ Describe 'Original-target SQLite collector recovery' -Skip:([string]::IsNullOrEm
   Mock Get-TokenForgeToken -ModuleName TokenForge {param($Request) [pscustomobject]@{AccessToken=ConvertTo-SecureString synthetic -AsPlainText -Force;RefreshToken=$null;GrantedScopes=@('User.Read');TokenClaims=[pscustomobject]@{Readable=$true;HasDelegatedScopeClaim=$true;Scopes=@('User.Read');TenantFingerprint=('a'*64);PrincipalFingerprint=('b'*64);ClientId=$Request.ClientId;Audience=$Request.ResourceId}}}
  }
  AfterEach {$secret.Dispose()}
+ It 'AD-H2 validates both stores on resume and status without exporting full history' {
+  $recipe=@{Format='TokenForgeResearchCohort';SchemaVersion=1;CreatedAt=[DateTimeOffset]::UtcNow.ToString('o');TenantFingerprint=('a'*64);PrincipalFingerprint=('b'*64);InventoryHash=('e'*64);CatalogHash=('c'*64);Authority='organizations';Protocols=$opts.Protocols;MaxRedirects=1;ExploreAllFlows=$true;Pairs=@(@{ClientId=$client;ResourceId=$graph})}
+  $created=& (Get-Module TokenForge) {param($path,$recipe) Invoke-TokenForgeNativeEvidence $path cohort -Domain evidence -Document $recipe -BatchSize 1 -NativeExecutablePath $env:TOKENFORGE_TEST_NATIVE} $path $recipe
+  $opts.CohortFingerprint=$created.PlanId
+  & (Get-Module TokenForge) {param($binding) Save-TokenForgeDocument -Path $binding -Document 'New'} "$path.$($created.PlanId).flow-state"
+  $null=Invoke-TokenForgeScopeProbe @opts
+  $script:runNative=& (Get-Module TokenForge) {(Get-Item Function:Invoke-TokenForgeNativeJsonProcess).ScriptBlock}
+  Mock Invoke-TokenForgeNativeJsonProcess -ModuleName TokenForge {
+   param($StartInfo,$Operation,$TimeoutHint,$MaximumStdoutBytes)
+   if($StartInfo.ArgumentList[1] -eq 'export' -and '--plan' -notin $StartInfo.ArgumentList -and '--flow-plan' -notin $StartInfo.ArgumentList){throw 'Unexpected history export'}
+   if(!$MaximumStdoutBytes){$MaximumStdoutBytes=128MB}
+   & $script:runNative $StartInfo $Operation $TimeoutHint $MaximumStdoutBytes
+  }
+  @(Invoke-TokenForgeScopeProbe @opts).Count|Should -Be 0
+  $result=Get-TokenForgeCollectorStatus $path $created.PlanId $flow -NativeExecutablePath $env:TOKENFORGE_TEST_NATIVE
+  $result.Status|Should -Be Complete
+  $result.Pairs.Complete|Should -Be 1
+  $result.Cells.Complete|Should -Be 1
+  Should -Invoke Invoke-TokenForgeNativeJsonProcess -ModuleName TokenForge -Times 2 -Exactly -ParameterFilter { $StartInfo.ArgumentList[0] -eq 'flows' -and $StartInfo.ArgumentList[1] -eq 'validate' -and $StartInfo.ArgumentList[2] -eq '--database' }
+  Should -Invoke Invoke-TokenForgeNativeJsonProcess -ModuleName TokenForge -Times 2 -Exactly -ParameterFilter { $StartInfo.ArgumentList[0] -eq 'evidence' -and $StartInfo.ArgumentList[1] -eq 'validate' -and $StartInfo.ArgumentList[2] -eq '--database' }
+  Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 1 -Exactly
+ }
  It 'AD-H1 refuses to replay when initialized SQLite flow storage disappears before projection (<Restore>)' -ForEach @(
   @{Restore='MissingFlows'},@{Restore='ScopesOnly'}
  ) {

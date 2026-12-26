@@ -14,7 +14,7 @@ import sys
 
 from tokenforge_offline_catalog import (
     ISSUE_RECEIPT, OfflineCatalog, app_id_is_canonical, canonical, claim_ledger, claims_digest,
-    claims_for, decode, pinned_unresolved_cases,
+    decode, pinned_unresolved_cases,
 )
 
 
@@ -34,6 +34,26 @@ def utc(value):
         return date.utcoffset() is not None and date.utcoffset().total_seconds() == 0
     except ValueError:
         return False
+
+
+def claims_for(claims, url):
+    # Match DiscoverySourceClaims' per-resource sets before hashing or comparing.
+    normalized = set()
+    for claim in claims:
+        if claim['Location'] != url:
+            continue
+        if 'Grants' in claim:
+            grants = defaultdict(set)
+            for grant in claim['Grants']:
+                if (not isinstance(grant, dict) or grant.keys() != {'ResourceId', 'Scopes'}
+                        or not isinstance(grant['ResourceId'], str) or not isinstance(grant['Scopes'], list)
+                        or not all(isinstance(scope, str) for scope in grant['Scopes'])):
+                    raise ValueError('Invalid grant claim')
+                grants[grant['ResourceId']].update(grant['Scopes'])
+            claim = dict(claim, Grants=[{'ResourceId': key, 'Scopes': sorted(scopes)}
+                                        for key, scopes in sorted(grants.items())])
+        normalized.add(canonical(claim))
+    return sorted(normalized)
 
 
 def field_values(claims):
@@ -63,8 +83,8 @@ CONFLICT_FIELDS = ('IsResourceCandidate', 'OwnerTenantId')
 
 def field_changes(prior, sources, ledger, projected, changed_apps, conflict_evidence=None):
     def provenance(name, current):
-        old, observed = prior[name], sources[name]
-        return {'source': name, 'url': old['url'],
+        old, observed = claim_pin(prior[name], app_id), sources[name]
+        return {'source': name, 'url': prior[name]['url'],
                 'revision': observed['revision'] if current else old['revision'],
                 'captureSha256': (observed.get('verifiedCaptureSha256', old['sha256'])
                                   if current else old['sha256'])}
@@ -98,10 +118,11 @@ def field_changes(prior, sources, ledger, projected, changed_apps, conflict_evid
                 new = after[name].get(field, set())
                 if old != new:
                     removed, added = old - new, new - old
+                    pin = claim_pin(prior[name], app_id)
                     rows.append({'appId': app_id, 'field': field,
                                  **provenance(name, True),
-                                 'previousRevision': prior[name]['revision'],
-                                 'previousCaptureSha256': prior[name]['sha256'],
+                                 'previousRevision': pin['revision'],
+                                 'previousCaptureSha256': pin['sha256'],
                                  'addedValues': ordered_values(added),
                                  'removedValues': ordered_values(removed),
                                  'competingClaims': {'previous': competing(before, name, field, removed, False),
@@ -119,14 +140,55 @@ def coverage_gaps(sources):
             if row['status'] not in COMPLETE_STATUSES}
 
 
+def claim_pin(stamp, app_id):
+    return stamp.get('additions', {}).get(app_id, stamp)
+
+
 def pinned_sources(baseline):
-    prior = {row['source']: row for row in baseline['Upstream']}
+    prior = {row['source']: dict(row, additions={}) for row in baseline['Upstream']}
     if len(prior) != len(baseline['Upstream']) or set(prior) != SOURCE_NAMES:
         raise ValueError('Baseline source stamps are incomplete or duplicated')
     for old in prior.values():
         if not hex_id(old.get('revision'), 40) or not hex_id(old.get('sha256'), 64):
             raise ValueError('Invalid published source stamp')
+    # Policy v1 originally kept these pins only on pending rows. New catalogs
+    # index them separately so a promotion cannot lose the source attribution.
+    stamp = prior['microsoftApps']
+    pins = baseline.get('PublicAdditions', {})
+    if not isinstance(pins, dict):
+        raise ValueError('Invalid public additions index')
+    if 'PublicAdditions' not in baseline:
+        for app_id, row in baseline.get('Applications', {}).items():
+            evidence = row.get('Evidence') or {}
+            if evidence.get('EvidenceSource') != 'PublishedEntraDocs' or 'PublicSourceRevision' not in evidence:
+                continue
+            if evidence['PublicCaptureSha256'] != stamp['sha256']:
+                claims = row['CatalogRecord']['Records']['Discovery///']['Attributes']['SourceClaims']
+                pins[app_id] = {'baseSha256': stamp['sha256'], 'revision': evidence['PublicSourceRevision'],
+                                'sha256': evidence['PublicCaptureSha256'],
+                                'claimsSha256': claims_digest(claims_for(claims, stamp['url']))}
+    for app_id, pin in pins.items():
+        if (not app_id_is_canonical(app_id) or not isinstance(pin, dict)
+                or not hex_id(pin.get('baseSha256'), 64) or not hex_id(pin.get('claimsSha256'), 64)
+                or not hex_id(pin.get('revision'), 40) or not hex_id(pin.get('sha256'), 64)):
+            raise ValueError('Invalid additive provenance')
+        if pin['baseSha256'] != stamp['sha256']:
+            continue  # Full reconciliation replaced this baseline.
+        if pin['revision'] == stamp['revision'] or pin['sha256'] == stamp['sha256']:
+            raise ValueError('Additive provenance conflicts with the baseline')
+        stamp['additions'][app_id] = pin
     return prior
+
+
+def validate_additions(stamp, ledger):
+    for app_id, pin in stamp['additions'].items():
+        claims = ledger.get(app_id, ())
+        if (len(claims) != 1 or claims_digest(claims_for(claims, stamp['url'])) != pin['claimsSha256']
+                or claims[0].get('Evidence') != 'PublishedEntraDocs'
+                or claims[0].get('Location') != stamp['url'] or claims[0].get('SourceName') != stamp['url']
+                or not isinstance(claims[0].get('Name'), str)
+                or type(claims[0].get('IsResourceCandidate')) is not bool):
+            raise ValueError('Invalid additive EntraDocs claim')
 
 
 def read_projection(projected, name, url):
@@ -179,9 +241,17 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
             continue
         item.update(revision=stamp['revision'], checkedAt=stamp['checkedAt'], committedAt=stamp.get('committedAt'))
         capture_hash = stamp.get('sha256')
-        if stamp['revision'] == old['revision']:
-            item['status'] = 'Unchanged' if capture_hash in (None, old['sha256']) else 'StampConflict'
+        if capture_hash and any(pin['revision'] == stamp['revision'] and pin['sha256'] != capture_hash
+                                for pin in old['additions'].values()):
+            item['status'] = 'StampConflict'
             continue
+        if stamp['revision'] == old['revision']:
+            if capture_hash not in (None, old['sha256']):
+                item['status'] = 'StampConflict'
+                continue
+            if not old['additions']:
+                item['status'] = 'Unchanged'
+                continue
         if not capture_hash:
             item['status'] = 'NeedsCapture'
             continue
@@ -200,11 +270,12 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
         if not projected['projectionComplete'] or (projected['inputRecordCount'] and not current):
             item.update(status='IncompleteProjection', verifiedCaptureSha256=capture_hash)
             continue
-        if capture_hash == old['sha256']:
+        if capture_hash == old['sha256'] and not old['additions']:
             item.update(status='RevisionChangedSameContent', verifiedCaptureSha256=capture_hash)
             continue
         if ledger is None:
             ledger = load_ledger()
+            validate_additions(prior['microsoftApps'], ledger)
         previous = {key: claims_for(claims, old['url']) for key, claims in ledger.items()}
         previous = {key: claims for key, claims in previous.items() if claims}
         # A quarantined EntraDocs row may be the prior record of an apparently absent AppId.
@@ -227,9 +298,10 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
                 continue
             changed_apps.add(app_id)
             if review_evidence is not None:
+                pin = claim_pin(old, app_id)
                 evidence = {
                     'source': name, 'url': old['url'],
-                    'previousRevision': old['revision'], 'previousCaptureSha256': old['sha256'],
+                    'previousRevision': pin['revision'], 'previousCaptureSha256': pin['sha256'],
                     'revision': stamp['revision'], 'captureSha256': capture_hash,
                     'checkedAt': stamp['checkedAt'],
                     'reason': ('NewAppId' if app_id not in ledger else

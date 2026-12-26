@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 from datetime import date, datetime
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -15,12 +16,13 @@ from tempfile import TemporaryDirectory
 import sys
 
 from tokenforge_offline_catalog import (
-    OfflineCatalog, app_id_is_canonical, canonical, claim_ledger, claims_digest, claims_for, decode,
+    OfflineCatalog, app_id_is_canonical, canonical, claim_ledger, claims_digest, decode,
 )
 from tokenforge_public_membership import capture_ids
 
 
-SOURCES = {'roadtools', 'microsoftApps', 'resources'}
+delta = import_module('Diff-TokenForgePublicCatalog')
+SOURCES = delta.SOURCE_NAMES
 CANDIDATE = re.compile(
     r'- `([0-9a-f-]{36})` \| (sign-in and provisioning|sign-in|provisioning) \| '
     r'(audience unknown|multi-tenant|multi-tenant and personal|personal only) \| (publisher unknown|verified publisher)'
@@ -146,7 +148,7 @@ def verify_signature(document_bytes, signature_bytes, issuer, allowed_signers):
         raise ValueError('Reviewed evidence signature verification failed')
 
 
-def read_catalog(repo, commit, captures, candidates):
+def read_catalog(repo, commit, captures):
     catalog = OfflineCatalog(repo, commit)
     verified = catalog.partition(True)['Applications']
     nonverified = catalog.partition(False)
@@ -156,22 +158,17 @@ def read_catalog(repo, commit, captures, candidates):
     if verified.keys() != ledger.keys():
         raise ValueError('Verified catalog and evidence keys disagree')
     membership = {}
-    provenance = {}
-    for stamp in nonverified['Upstream']:
-        name = stamp['source']
-        if name not in SOURCES or name in membership:
-            raise ValueError('Unexpected public capture stamp')
-        if not re.fullmatch(r'[0-9a-f]{40}', stamp['revision']):
-            raise ValueError('Capture requires a pinned upstream file revision')
+    provenance = delta.pinned_sources(nonverified)
+    delta.validate_additions(provenance['microsoftApps'], claims)
+    for name, stamp in provenance.items():
         members = capture_ids(name, captures / (name + '.json'), stamp['sha256'])
         catalog_ids = {app_id for app_id, rows in claims.items()
                        if any(claim['Location'] == stamp['url'] for claim in rows)}
-        if len(members) != stamp['currentIdCount'] or members != catalog_ids:
+        additions = stamp['additions'].keys()
+        if (len(members) != stamp['currentIdCount'] or members & additions
+                or members | additions != catalog_ids):
             raise ValueError(f'{name} capture membership disagrees with the catalog source claims')
-        membership[name] = candidates & members
-        provenance[name] = {key: stamp[key] for key in ('revision', 'sha256', 'url')}
-    if membership.keys() != SOURCES:
-        raise ValueError('Incomplete public capture stamps')
+        membership[name] = members
     return (verified, excluded, ledger, membership), provenance, claims
 
 
@@ -181,9 +178,9 @@ def evidence_needed(observation, state, historical):
     if state == 'Conflict':
         return ['Reconcile the contradictory exact-AppId records with a reviewed source correction.']
     needed = ['A dated record identifying the application owner for this exact AppId and authoritative ownership corroboration.']
-    if observation['source'] != 'provisioning':
+    if observation['source'] in ('sign-in', 'sign-in and provisioning'):
         needed.append('Sign-in evidence can bind the event application AppId to the application owner.')
-    if observation['source'] != 'sign-in':
+    if observation['source'] in ('provisioning', 'sign-in and provisioning'):
         needed.append('A service-principal record can bind the provisioning target AppId to its principal type and owner.')
     if historical:
         needed.append('An exact AppId binding to the earlier managed-identity result can resolve that disposition.')
@@ -199,7 +196,9 @@ def assess(observations, bindings, historical, catalog_data, public):
     for key, evidence in bindings.items():
         by_app.setdefault(evidence['appId'], {})[key] = evidence
     cases = {}
-    for app_id, observation in observations.items():
+    for app_id in sorted(observations.keys() | public.keys()):
+        observation = observations.get(app_id, {'source': 'public', 'audienceHint': 'audience unknown',
+                                                'publisherHint': 'publisher unknown'})
         receipts = by_app.get(app_id, {})
         active = {key: entry for key, entry in receipts.items() if key not in superseded}
         conclusions = {row['outcome'] for row in active.values()} - {'Inconclusive', 'Audience'}
@@ -371,14 +370,15 @@ def read_public_handoff(document, commit, proven_sources, pinned_claims):
         evidence = {}
         for row in item['evidence']:
             source = row['source']
+            pin = delta.claim_pin(proven_sources[source], app)
             values = [row[key] for key in ('url', 'previousClaims', 'currentClaims')]
             key = digest(canonical(values))
             if (source not in SOURCES or row['evidenceId'] != key or key in evidence
                     or not isinstance(row['previousClaims'], list) or not isinstance(row['currentClaims'], list)
                     or row['previousClaims'] == row['currentClaims']
                     or row['url'] != proven_sources[source]['url']
-                    or row['previousCaptureSha256'] != proven_sources[source]['sha256']
-                    or row['previousRevision'] != proven_sources[source]['revision']
+                    or row['previousCaptureSha256'] != pin['sha256']
+                    or row['previousRevision'] != pin['revision']
                     or not re.fullmatch(r'[a-f0-9]{64}', row['captureSha256'])
                     or not re.fullmatch(r'[a-f0-9]{40}', row['revision'])
                     or key not in review['nextState']['cases'][app]['evidenceIds']
@@ -386,9 +386,9 @@ def read_public_handoff(document, commit, proven_sources, pinned_claims):
                     or row['revision'] != document['sources'][source]['revision']
                     or row['captureSha256'] != document['sources'][source]['verifiedCaptureSha256']):
                 raise ValueError('Invalid public review claim')
-            before, after = (claims_for(claims, row['url']) for claims in values[1:])
+            before, after = (delta.claims_for(claims, row['url']) for claims in values[1:])
             if (len(before) != len(values[1]) or len(after) != len(values[2]) or before == after
-                    or before != claims_for(pinned_claims.get(app, ()), row['url'])
+                    or before != delta.claims_for(pinned_claims.get(app, ()), row['url'])
                     or (app in pinned_claims and
                         (app, source, claims_digest(before), claims_digest(after)) not in existing)
                     or (app not in pinned_claims and (app, source) not in additions)):
@@ -502,7 +502,7 @@ def record_job(connection, repo, job_path, job, allowed_signers):
     if seed['issue'] == job['issue']:
         historical = {row['appId'] for row in seed['candidates'] if row['ownershipReview'] is None}
     catalog_data, proven_sources, pinned_claims = read_catalog(
-        repo, commit, job_path.parent / job['captures'], observations.keys())
+        repo, commit, job_path.parent / job['captures'])
     public = previous['publicEvidence'] if previous else {}
     if 'publicHandoff' in job:
         handoff, _ = descriptor(job_path, job, 'publicHandoff')
@@ -526,7 +526,8 @@ def record_job(connection, repo, job_path, job, allowed_signers):
         'issueBodySha256': body_hash,
         'snapshotSha256': snapshot_hash,
         'catalogCommit': commit,
-        'captures': proven_sources,
+        'captures': {name: {key: stamp[key] for key in ('revision', 'sha256', 'url')}
+                     for name, stamp in proven_sources.items()},
         'historicalReceiptSha256': seed_hash if historical else None,
         'counts': counts,
         'cases': cases,

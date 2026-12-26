@@ -205,6 +205,10 @@ function Receive-TokenForgePublicHealthRun {
   }
   if($download.StatusCode -ne 200){throw 'GitHub artifact download failed within the transfer budget.'}
   Assert-TokenForgeHealthBudget $budget
+  if($artifact.size_in_bytes -isnot [long] -or $download.Bytes.Length -ne $artifact.size_in_bytes){throw 'Artifact size mismatch.'}
+  if($artifact.Contains('digest') -and $null -ne $artifact.digest){
+   if($artifact.digest -isnot [string] -or $artifact.digest -cne ('sha256:'+(Get-TokenForgeHealthHash $download.Bytes))){throw 'Artifact digest mismatch.'}
+  }
   $archive=Join-Path $temporary archive.zip
   $file=[TokenForge.Core.V0220.PrivateFiles]::Open($archive,$true)
   try{$file.Write([byte[]]$download.Bytes);$file.Flush($true)}finally{$file.Dispose()}

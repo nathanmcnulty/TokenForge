@@ -618,7 +618,7 @@ public sealed partial class PublishedCatalog
             return null;
 
         return new PublishedCatalogMatch(candidate.Id, Partition(candidate), candidate.Evidence,
-            candidate.Disposition, candidate.Reason, metadata, UnknownFields(tenancy));
+            candidate.Disposition, candidate.Reason, metadata, UnknownFields(candidate, tenancy));
     }
 
     private static PublishedCatalogCompactMatch? ProjectCompact(Entry candidate, PublishedCatalogQuery query,
@@ -643,15 +643,21 @@ public sealed partial class PublishedCatalog
             return null;
 
         return new PublishedCatalogCompactMatch(candidate.Id, Partition(candidate), candidate.Evidence,
-            candidate.Disposition, candidate.Reason, UnknownFields(tenancy), names.ToArray());
+            candidate.Disposition, candidate.Reason, UnknownFields(candidate, tenancy), names.ToArray());
     }
 
     private static string Partition(Entry entry) => entry.Verified ? "Verified" : "NonVerified";
 
-    private static IReadOnlyList<string> UnknownFields(CatalogTenancyEvidence tenancy) =>
-        // The published schema has no configured sign-in audience field.
-        tenancy == CatalogTenancyEvidence.Unknown
-            ? ["SignInAudience", "OwnerOutsideTargetTenant"] : ["SignInAudience"];
+    private static IReadOnlyList<string> UnknownFields(Entry candidate, CatalogTenancyEvidence tenancy)
+    {
+        bool knownAudience = candidate.Evidence is JsonElement evidence &&
+            Field(evidence, "SignInAudience") is { ValueKind: JsonValueKind.String } audience &&
+            audience.GetString() is "AzureADMyOrg" or "AzureADMultipleOrgs" or
+                "AzureADandPersonalMicrosoftAccount" or "PersonalMicrosoftAccount";
+        if (tenancy == CatalogTenancyEvidence.Unknown)
+            return knownAudience ? ["OwnerOutsideTargetTenant"] : ["SignInAudience", "OwnerOutsideTargetTenant"];
+        return knownAudience ? [] : ["SignInAudience"];
+    }
 
     private static bool MatchesName(JsonElement claim, string? name) =>
         name == null || Text(claim, "Name")?.Contains(name, StringComparison.OrdinalIgnoreCase) == true;
@@ -679,8 +685,13 @@ public sealed partial class PublishedCatalog
 
     private static bool MatchesGrant(JsonElement grant, Guid? resource, IReadOnlyList<string> scopes)
     {
-        if (!TryReadGrantResource(grant, out var grantResource) ||
-            (resource.HasValue && resource.Value != grantResource))
+        // An explicitly unknown resource can still supply all requested scopes on this row.
+        if (TryReadGrantResource(grant, out var grantResource))
+        {
+            if (resource.HasValue && resource.Value != grantResource)
+                return false;
+        }
+        else if (resource.HasValue || !grant.TryGetProperty("ResourceId", out var id) || id.ValueKind != JsonValueKind.Null)
             return false;
         var observed = ArrayField(grant, "Scopes");
         foreach (var scope in scopes)

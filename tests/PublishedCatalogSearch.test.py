@@ -198,6 +198,70 @@ def check_synthetic(executable):
     print("Synthetic CLI catalog contract passed")
 
 
+def synthetic_search(executable, snapshot, *options):
+    result = run_bounded("synthetic search", [
+        *executable, "catalog", "search", "--snapshot", str(snapshot), "--revision", SYNTHETIC_REVISION,
+        *options], stdout=subprocess.PIPE, check=True)
+    return json.loads(result.stdout)["Applications"]
+
+
+def check_audience(executable):
+    with tempfile.TemporaryDirectory() as directory:
+        snapshot = Path(directory)
+        contract_fixture(snapshot)
+        verified = snapshot / "applications.verified-evidence.json"
+        non_verified = snapshot / "applications.non-verified.json"
+        observations = json.loads(verified.read_bytes())
+        rejected = json.loads(non_verified.read_bytes())
+        rows = dict(observations["Applications"])
+        rows[SYNTHETIC_NON_VERIFIED] = rejected["Applications"][SYNTHETIC_NON_VERIFIED]["Evidence"]
+        for known, values in (
+            (True, ["AzureADMultipleOrgs", "AzureADMyOrg", "PersonalMicrosoftAccount",
+                    "AzureADandPersonalMicrosoftAccount"]),
+            (False, [None, "Unknown", "azureadmultipleorgs", ""]),
+        ):
+            for app_id, value in zip(sorted(rows), values, strict=True):
+                rows[app_id]["SignInAudience"] = value
+            verified.write_text(json.dumps(observations), encoding="utf-8")
+            non_verified.write_text(json.dumps(rejected), encoding="utf-8")
+            for projection in ("full", "compact"):
+                matches = synthetic_search(executable, snapshot, "--projection", projection, "--include-non-verified")
+                assert [match["AppId"] for match in matches] == sorted(rows)
+                for match in matches:
+                    row = rows[match["AppId"]]
+                    assert match["VerificationEvidence"] == row
+                    unknown = [] if known else ["SignInAudience"]
+                    if row.get("OwnerOutsideTargetTenant") is None:
+                        unknown.append("OwnerOutsideTargetTenant")
+                    assert match["UnknownFields"] == unknown, (projection, match)
+
+
+def check_nullable_grants(executable):
+    with tempfile.TemporaryDirectory() as directory:
+        snapshot = Path(directory)
+        fixture(snapshot, [(None, ["Read", "Write"]), (None, ["Other"]), (RESOURCE, ["Admin"])])
+
+        def search_rows(*options):
+            return synthetic_search(executable, snapshot, *options)
+
+        def grants(*options):
+            row, = search_rows(*options)
+            claim, = row["MatchingEvidence"][0]["Claims"]
+            return claim["MatchingGrants"]
+
+        unnamed = {"ResourceId": None, "Scopes": ["Read", "Write"]}
+        identified = {"ResourceId": RESOURCE, "Scopes": ["Admin"]}
+        assert grants() == [unnamed, {"ResourceId": None, "Scopes": ["Other"]}, identified]
+        assert grants("--scope", "Read", "--scope", "Write") == [unnamed]
+        assert grants("--resource", RESOURCE) == [identified]
+        for projection in ("full", "compact"):
+            options = ("--projection", projection, "--scope", "Read")
+            assert len(search_rows(*options)) == 1
+            assert not search_rows(*options, "--resource", RESOURCE)
+            for scope in ("Other", "Admin"):
+                assert not search_rows(*options, "--scope", scope)
+
+
 def check_batch_lookup(executable):
     with tempfile.TemporaryDirectory(prefix="catalog batch ") as directory:
         snapshot = Path(directory)
@@ -563,6 +627,8 @@ if __name__ == "__main__":
     if not executable:
         raise SystemExit("Usage: python3 tests/PublishedCatalogSearch.test.py [--synthetic-only] <tokenforge command...>")
     check_synthetic(executable)
+    check_audience(executable)
+    check_nullable_grants(executable)
     check_batch_lookup(executable)
     check_empty_catalog(executable)
     check_exact_validates_unrequested_rows(executable)

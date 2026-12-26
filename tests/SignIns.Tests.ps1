@@ -419,7 +419,7 @@ Describe 'Sign-in aggregate validation' {
  }
  It 'refuses rows without a valid requested type in a restricted query' -TestCases @(
   @{Types=@('managedIdentity')},@{Types='interactiveUser'},@{Types=@()},@{Types=$null},
-  @{Types=@('interactiveUser',42)},@{Types=@('interactiveUser','unknown')}
+  @{Types=@('unknownFutureValue')},@{Types=@('interactiveUser','')},@{Types=@('interactiveUser',42)},@{Types=@('interactiveUser','unknown')}
  ) {
   param($Types)
   Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
@@ -430,9 +430,13 @@ Describe 'Sign-in aggregate validation' {
   $saved.Enumeration|Should -Be Partial
   $saved.Records|Should -Be 0
  }
- It 'counts a matching multi-type event once and only reports requested labels' {
+ It 'counts a matching multi-type event once and only reports requested labels' -TestCases @(
+  @{Types=@('interactiveUser','managedIdentity','interactiveUser')},
+  @{Types=@('interactiveUser','unknownFutureValue')}
+ ) {
+  param($Types)
   Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
-   @{value=@(@{appId=$id;resourceId=$id;signInEventTypes=@('interactiveUser','managedIdentity','interactiveUser')})}
+   @{value=@(@{appId=$id;resourceId=$id;signInEventTypes=$Types})}
   }
   $r=Get-TokenForgeSignInApplications $token $inventory -EventTypes interactiveUser -Since $since -Until $until
   $r.Applications[0].SignInCount|Should -Be 1

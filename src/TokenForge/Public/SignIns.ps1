@@ -71,7 +71,7 @@ function Get-TokenForgeSignInApplications {
                 if(($row.Contains('signInEventTypes') -and ($labels -isnot [array] -or -not $labels.Count)) -or
                    ($restricted -and $null -eq $labels)){throw 'Invalid sign-in event types.'}
                 foreach($label in $labels){
-                    if($label -isnot [string] -or ($restricted -and $label -cnotin $supportedTypes)){
+                    if($label -isnot [string] -or ($restricted -and $label -cnotin $supportedTypes -and $label -cne 'unknownFutureValue')){
                         throw 'Invalid sign-in event types.'
                     }
                 }

@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 [CmdletBinding()]
 param(
-    [ValidateSet('PublicHealth', 'Weekly', 'Native', 'OfflineCatalog', 'Discovery', 'Collector', 'Changes', 'Admin', 'Refresh', 'Lab', 'Publication', 'Attestation', 'Sealer', 'ReleaseReadiness', 'ReleaseGuards')]
+    [ValidateSet('PublicHealth', 'Weekly', 'Native', 'OfflineCatalog', 'Discovery', 'Collector', 'Changes', 'Admin', 'Refresh', 'Lab', 'Publication', 'Attestation', 'Sealer', 'ReleaseReadiness', 'ReleaseGuards', 'PipelineContracts')]
     [string]$Preset = 'Weekly',
     [string]$NativeExecutable,
     [string]$BasePackage,
@@ -34,8 +34,59 @@ $previousNative = $env:TOKENFORGE_TEST_NATIVE
 $previousBasePackage = $env:TOKENFORGE_TEST_BASE_PACKAGE
 $previousVerifier = $env:TOKENFORGE_TEST_ATTESTATION_VERIFIER
 $previousArchive = $env:TOKENFORGE_TEST_ATTESTATION_ARCHIVE
+$previousGit = $null
 $reportTarget = $null
 $testPaths = @()
+
+function Invoke-PipelineContracts {
+    param($Summary, $PesterResult)
+    $suites = foreach ($container in $PesterResult.Containers) {
+        [pscustomobject]@{
+            name = [IO.Path]::GetFileName($container.Name)
+            passed = $container.PassedCount
+            failed = $container.FailedCount
+            skipped = $container.SkippedCount
+            exitStatus = [int]($container.Result -ne 'Passed' -or !$container.PassedCount)
+        }
+    }
+
+    # The health runtime verifies its own credential assembly in a fresh process.
+    $health = & pwsh -NoProfile -NonInteractive -Command {
+        param($Path)
+        $ErrorActionPreference = 'Stop'
+        Import-Module Pester -RequiredVersion 6.2.0
+        $config = New-PesterConfiguration
+        $config.Run.Path = $Path
+        $config.Run.PassThru = $true
+        $config.Run.SkipRun = !$env:TOKENFORGE_TEST_NATIVE
+        $config.Output.Verbosity = 'None'
+        $result = Invoke-Pester -Configuration $config
+        $discoveryOnly = !$env:TOKENFORGE_TEST_NATIVE
+        $failed = $result.Result -ne 'Passed' -or !$result.TotalCount -or (!$discoveryOnly -and !$result.PassedCount)
+        [pscustomobject]@{
+            name = 'PublicHealthSync.Tests.ps1'
+            passed = $result.PassedCount
+            failed = $result.FailedCount
+            skipped = if ($discoveryOnly) { $result.TotalCount } else { $result.SkippedCount }
+            discoveryOnly = $discoveryOnly
+            exitStatus = [int]$failed
+        }
+        exit [int]$failed
+    } -args (Join-Path $repo 'tests/PublicHealthSync.Tests.ps1')
+    $healthStatus = $LASTEXITCODE
+    if ($health.name -ne 'PublicHealthSync.Tests.ps1') { throw 'Missing health test result.' }
+    $suites += $health
+    $python = & python3 -B (Join-Path $PSScriptRoot 'Invoke-TokenForgePipelineContracts.py') 2>$null
+    $pythonStatus = $LASTEXITCODE
+    $suites += ($python | ConvertFrom-Json)
+    $Summary.suites = $suites
+    foreach ($key in 'passed', 'failed', 'skipped') {
+        $Summary[$key] = [int]($suites | Measure-Object -Property $key -Sum).Sum
+    }
+    if ($healthStatus -or $pythonStatus -or $suites.Count -ne 17 -or $suites.Where({ $_.exitStatus -ne 0 })) {
+        $Summary.code = 'TestsFailed'
+    }
+}
 
 # Track setup stages using fixed codes. Never copy exception details into the summary.
 try {
@@ -71,7 +122,23 @@ try {
             $cursor = if ($cursor.Parent) { Get-Item -LiteralPath $cursor.Parent.FullName -Force } else { $null }
         }
     }
-    if ($Preset -ne 'ReleaseGuards') {
+    if ($Preset -eq 'PipelineContracts') {
+        $setupReason = 'GitEnvironmentSetupFailed'
+        $previousGit = @(Get-ChildItem Env:GIT_*)
+        Remove-Item Env:GIT_*
+        $env:GIT_CONFIG_NOSYSTEM = '1'
+        $env:GIT_CONFIG_GLOBAL = '/dev/null'
+        $env:GIT_TERMINAL_PROMPT = '0'
+        if ($PSBoundParameters.ContainsKey('NativeExecutable') -and [string]::IsNullOrWhiteSpace($NativeExecutable)) {
+            $setupReason = 'NativeExecutableInvalid'
+            throw 'Supply a nonblank NativeExecutable path or omit the parameter.'
+        }
+        $setupReason = 'PythonUnavailable'
+        $summary.python = & python3 -B -c 'import platform; print(platform.python_version())'
+        if ($LASTEXITCODE -or !$summary.python) { throw 'Python 3 is required.' }
+        Remove-Item Env:TOKENFORGE_TEST_NATIVE -ErrorAction SilentlyContinue
+    }
+    if ($Preset -ne 'ReleaseGuards' -and ($Preset -ne 'PipelineContracts' -or $NativeExecutable)) {
         $setupReason = 'NativeExecutableRequired'
         if ([string]::IsNullOrWhiteSpace($NativeExecutable)) { throw 'NativeExecutable is required for this preset.' }
         $setupReason = 'NativeExecutableUnavailable'
@@ -91,12 +158,19 @@ try {
         }
         $setupReason = 'PackagedModuleSetupFailed'
         $env:TOKENFORGE_TEST_NATIVE = $exe
-        Import-Module $packagedManifest -Force -ErrorAction Stop
-        Remove-Module TokenForge -ErrorAction SilentlyContinue
+        if ($Preset -ne 'PipelineContracts') {
+            Import-Module $packagedManifest -Force -ErrorAction Stop
+            Remove-Module TokenForge -ErrorAction SilentlyContinue
+        }
     }
     $setupReason = 'TestPathsInvalid'
     $testPaths = switch ($Preset) {
         'PublicHealth' { @('./tests/MicrosoftAppsAdapter.Tests.ps1', './tests/ApplicationEvidence.Tests.ps1', './tests/MicrosoftAppsDiagnostic.Tests.ps1', './tests/PublicHealthFinishingReview.Tests.ps1', './tests/PublicHealthPackage.Tests.ps1', './tests/PublicHealth.Tests.ps1', './tests/PublicHealthSync.Tests.ps1', './tests/PublicHealthIndependent.Tests.ps1', './tests/DiscoveryClaims.Tests.ps1', './tests/ApplicationMetadata.Tests.ps1', './tests/SqliteCatalog.Tests.ps1', './tests/CatalogDownload.Tests.ps1', './tests/WeeklyCli.Tests.ps1') }
+        'PipelineContracts' {
+            @('./tests/SignIns.Tests.ps1', './tests/GraphSignInCollector.Tests.ps1',
+              './tests/PublicationWriter.Tests.ps1', './tests/PublicationRecovery.Tests.ps1',
+              './tests/PublicationGitProtocol.Tests.ps1')
+        }
         'Weekly' {
             @('./tests/WeeklyCli.Tests.ps1', './tests/NativeWeekly.Tests.ps1', './tests/CiWeekly.Tests.ps1', './tests/CredentialBootstrap.Tests.ps1', './tests/RuntimeAssemblyIdentity.Tests.ps1')
         }
@@ -169,10 +243,17 @@ try {
     } else {
         $summary.code = 'Success'
     }
+    if ($Preset -eq 'PipelineContracts') { Invoke-PipelineContracts $summary $result }
 } catch {
     if ($summary.code -ne 'SetupFailed') { $summary.code = 'TestsFailed' }
     if ($summary.failed -eq 0 -and $summary.containersfailed -eq 0) { $summary.failed = 1 }
 } finally {
+    if ($null -ne $previousGit) {
+        Remove-Item Env:GIT_*
+        foreach ($entry in $previousGit) {
+            [Environment]::SetEnvironmentVariable($entry.Name, $entry.Value)
+        }
+    }
     if ($null -eq $previousBasePackage) { Remove-Item Env:TOKENFORGE_TEST_BASE_PACKAGE -ErrorAction SilentlyContinue }
     else { $env:TOKENFORGE_TEST_BASE_PACKAGE = $previousBasePackage }
     if ($null -eq $previousNative) { Remove-Item Env:TOKENFORGE_TEST_NATIVE -ErrorAction SilentlyContinue }
@@ -183,6 +264,7 @@ try {
     else { $env:TOKENFORGE_TEST_ATTESTATION_ARCHIVE = $previousArchive }
 }
 
+if ($Preset -eq 'PipelineContracts') { $summary.exitStatus = [int]($summary.code -ne 'Success') }
 if ($null -ne $reportTarget -and $summary.code -ne 'SetupFailed') {
     try {
         $json = $summary | ConvertTo-Json -Compress
@@ -193,6 +275,7 @@ if ($null -ne $reportTarget -and $summary.code -ne 'SetupFailed') {
         } finally { $stream.Dispose() }
     } catch {
         $summary.code = 'ReportWriteFailed'
+        if ($Preset -eq 'PipelineContracts') { $summary.exitStatus = 1 }
         if ($summary.failed -eq 0) { $summary.failed = 1 }
     }
 }

@@ -146,6 +146,16 @@ signing key and allowed-signers entry for the worker issuer. Use
 `--publish` in the scheduled invocation. Omitting it prepares a private
 candidate and receipt.
 
+Use `--preflight` with `--repo`, `--config`, `--state` and `--journal` for a
+read-only status check. It reads the remote tip and uses locally available Git
+objects to verify pending attempts. It never fetches, signs, pushes, or updates
+the journal. A partial run with a verified selection and matching draft appears
+in `partialRuns` for information. Its completed prefix remains eligible.
+Exit 2 flags runs or transactions needing attention. A missing
+local commit can leave a transaction unresolved. A torn readback blocks
+publication because it may contain contrary evidence. Inspect the named run
+in private storage before resuming.
+
 The publisher matches completed lookups, including the returned prefix of a
 partial batch, to the reserved issue snapshot and its exact draft. It checks
 the ordered prefix, count, and snapshot digest. Older complete receipts remain

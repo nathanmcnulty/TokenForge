@@ -144,12 +144,24 @@ def sync_directory(path):
         os.close(fd)
 
 
-def write_json(path, document):
+def write_json(path, document, *, replace=False, exclusive=False):
     data = publisher.canonical_json(document)
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
+    fd, temporary = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if exclusive:
+            # The registration interlock must never replace an existing marker.
+            os.link(temporary, path)
+        else:
+            # Run directories have a single writer under the worker lock.
+            if not replace and os.path.lexists(path):
+                raise FileExistsError(path)
+            os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
     sync_directory(path.parent)
     return hashlib.sha256(data).hexdigest()
 
@@ -263,7 +275,8 @@ def run(args):
                 registration_ids = []
             if registration_ids:
                 # Exclusive creation also stops further writes after an interrupted attempt.
-                write_json(pending, {'appIds': registration_ids, 'catalogCommit': catalog_pin, 'startedAt': now.isoformat()})
+                write_json(pending, {'appIds': registration_ids, 'catalogCommit': catalog_pin, 'startedAt': now.isoformat()},
+                           exclusive=True)
                 try:
                     result = readback(state, config, selected, registration_ids)
                 except subprocess.CalledProcessError as exc:

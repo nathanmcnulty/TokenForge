@@ -148,6 +148,30 @@ class PublishedCatalog:
             os.path.abspath(trusted_manifest) if trusted_manifest is not None else None
         )
 
+    def _scope_options(self, public_scope_export, private_scope_audit):
+        if self._trusted_manifest is None or (public_scope_export is None) == (private_scope_audit is None):
+            raise ValueError("Supply a trusted manifest and exactly one scope evidence input")
+        if private_scope_audit is not None:
+            return ["--private-scope-audit", os.path.abspath(private_scope_audit)]
+        return ["--public-scope-export", os.path.abspath(public_scope_export)]
+
+    def check(self, *, public_scope_export=None, private_scope_audit=None):
+        """Validate the snapshot and optional pinned scope evidence, returning the native v1 summary."""
+        scope_expected = public_scope_export is not None or private_scope_audit is not None
+        options = self._scope_options(public_scope_export, private_scope_audit) if scope_expected else []
+        result = self._read_result("check", options, False)
+        self._validate_version(result)
+        if (len(result) != 7 or result.get("Succeeded") is not True
+                or result.get("CatalogRevision") != self._revision
+                or result.get("ManifestValidated") is not (self._trusted_manifest is not None)
+                or result.get("ScopeEvidenceLoaded") is not scope_expected):
+            raise CatalogResultError("Invalid catalog check summary")
+        for field in ("VerifiedApplicationCount", "NonVerifiedApplicationCount"):
+            count = result.get(field)
+            if type(count) is not int or not 0 <= count <= 2**31 - 1:
+                raise CatalogResultError("Invalid catalog check count")
+        return result
+
     def search(self, *, app_id=None, name=None, resource_id=None, scopes=(),
                tenancy_evidence=None, include_non_verified=False, projection="full",
                page_size=None, offset=None):
@@ -216,8 +240,7 @@ class PublishedCatalog:
     def get_scope_evidence_batch(self, pairs, *, public_scope_export=None, private_scope_audit=None,
                                  include_non_verified=False, evidence_summary=False):
         """Return pinned scope evidence for 1–25 exact (AppId, ResourceId) pairs."""
-        if self._trusted_manifest is None or (public_scope_export is None) == (private_scope_audit is None):
-            raise ValueError("Supply a trusted manifest and exactly one scope evidence input")
+        options = self._scope_options(public_scope_export, private_scope_audit)
         if isinstance(pairs, (str, bytes)):
             raise TypeError("Pass pairs as an iterable of (AppId, ResourceId) tuples")
         pairs = list(islice(pairs, _MAX_BATCH_IDS + 1))
@@ -231,8 +254,6 @@ class PublishedCatalog:
                 raise ValueError("Each pair must contain two non-empty hyphenated GUIDs")
             ids.append((pair[0].lower(), pair[1].lower()))
         private = private_scope_audit is not None
-        options = (["--private-scope-audit", os.path.abspath(private_scope_audit)] if private
-                   else ["--public-scope-export", os.path.abspath(public_scope_export)])
         if evidence_summary:
             options.append("--evidence-summary")
         for app, resource in ids:

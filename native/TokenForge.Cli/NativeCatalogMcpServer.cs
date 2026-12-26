@@ -259,6 +259,7 @@ internal static class NativeCatalogMcpServer
     public static int Run(PublishedCatalog catalog, Guid? authorizedClient, bool structuredCatalogResults,
         bool batchLookups, bool evidenceSummary, bool privateAudit)
     {
+        var searches = new SearchCache(catalog);
         var tools = CatalogToolList.GetProperty("tools").EnumerateArray().ToList();
         if (authorizedClient.HasValue)
             tools.Add(PlanTool);
@@ -344,7 +345,7 @@ internal static class NativeCatalogMcpServer
                         result = toolList;
                         break;
                     case "tools/call" when ready:
-                        result = Call(catalog, authorizedClient, parameters, version != "2025-03-26",
+                        result = Call(catalog, searches, authorizedClient, parameters, version != "2025-03-26",
                             structuredCatalogResults, batchLookups, evidenceSummary);
                         break;
                     default:
@@ -392,7 +393,7 @@ internal static class NativeCatalogMcpServer
         return 0;
     }
 
-    private static ToolResult Call(PublishedCatalog catalog, Guid? authorizedClient, JsonElement parameters,
+    private static ToolResult Call(PublishedCatalog catalog, SearchCache searches, Guid? authorizedClient, JsonElement parameters,
         bool structured, bool structuredCatalogResults, bool batchLookups, bool evidenceSummary)
     {
         var tool = RequiredString(parameters, "name");
@@ -404,7 +405,7 @@ internal static class NativeCatalogMcpServer
 
         object result = tool switch
         {
-            "search_applications" => Search(catalog, arguments.Deserialize<SearchArguments>(ToolArguments)!),
+            "search_applications" => Search(searches, arguments.Deserialize<SearchArguments>(ToolArguments)!),
             "get_application" => Get(catalog, arguments.Deserialize<GetArguments>(ToolArguments)!, evidenceSummary),
             "get_applications" when batchLookups =>
                 GetMany(catalog, arguments.Deserialize<GetManyArguments>(ToolArguments)!),
@@ -446,7 +447,7 @@ internal static class NativeCatalogMcpServer
         };
     }
 
-    private static object Search(PublishedCatalog catalog, SearchArguments args)
+    private static object Search(SearchCache searches, SearchArguments args)
     {
         if (args.PageSize is < 1 or > MaxPageSize || args.Offset < 0)
             throw new InvalidOperationException($"Expected pageSize between 1 and {MaxPageSize} and a non-negative offset.");
@@ -464,7 +465,74 @@ internal static class NativeCatalogMcpServer
             args.Scopes,
             args.TenancyEvidence == null ? null : NativePublishedCatalogCommand.ParseTenancy(args.TenancyEvidence),
             args.IncludeNonVerified);
-        return NativePublishedCatalogCommand.Search(catalog, query, args.Projection, args.PageSize, args.Offset);
+        return searches.Page(query, args);
+    }
+
+    // One immutable catalog per stdio session. Retain only ordered IDs, never serialized evidence.
+    private sealed class SearchCache(PublishedCatalog catalog)
+    {
+        private const int Capacity = 64;
+        private sealed record Filter(string? Name, Guid? ResourceId, string[] Scopes,
+            CatalogTenancyEvidence? Tenancy, bool IncludeNonVerified)
+        {
+            public bool Equals(Filter? other) => other != null && ResourceId == other.ResourceId &&
+                Tenancy == other.Tenancy && IncludeNonVerified == other.IncludeNonVerified &&
+                StringComparer.OrdinalIgnoreCase.Equals(Name, other.Name) &&
+                Scopes.AsSpan().SequenceEqual(other.Scopes);
+
+            public override int GetHashCode()
+            {
+                var hash = new HashCode();
+                hash.Add(Name, StringComparer.OrdinalIgnoreCase);
+                hash.Add(ResourceId);
+                hash.Add(Tenancy);
+                hash.Add(IncludeNonVerified);
+                foreach (var scope in Scopes)
+                    hash.Add(scope, StringComparer.Ordinal);
+                return hash.ToHashCode();
+            }
+        }
+
+        private readonly Dictionary<Filter, Guid[]> matches = new();
+        private readonly Queue<Filter> insertionOrder = new();
+
+        public object Page(PublishedCatalogQuery query, SearchArguments args)
+        {
+            // Exact IDs and unfiltered partitions already support direct access.
+            if (query.AppId.HasValue || (query.Name == null && !query.ResourceId.HasValue &&
+                query.Scopes is not { Count: > 0 } && !query.TenancyEvidence.HasValue))
+                return NativePublishedCatalogCommand.Search(catalog, query, args.Projection, args.PageSize, args.Offset);
+
+            // Scope order and repetition are immaterial, but case and element boundaries matter.
+            var scopes = (query.Scopes ?? []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            var filter = new Filter(query.Name, query.ResourceId, scopes, query.TenancyEvidence, query.IncludeNonVerified);
+            if (!matches.TryGetValue(filter, out var ids))
+            {
+                ids = catalog.SearchCompact(query, 0, int.MaxValue).Applications.Select(row => row.AppId).ToArray();
+                if (matches.Count == Capacity)
+                    matches.Remove(insertionOrder.Dequeue());
+                matches.Add(filter, ids);
+                insertionOrder.Enqueue(filter);
+            }
+
+            // Preserve claim and grant filtering when projecting just the requested slice.
+            int length = Math.Min(args.PageSize, Math.Max(0, ids.Length - args.Offset));
+            var applications = new object[length];
+            for (int i = 0; i < length; i++)
+            {
+                var exact = query with { AppId = ids[args.Offset + i] };
+                applications[i] = args.Projection == "compact"
+                    ? catalog.SearchCompact(exact, 0, 1).Applications[0]
+                    : catalog.Search(exact, 0, 1).Applications[0];
+            }
+            return new
+            {
+                SchemaVersion = 1, CatalogRevision = catalog.Revision, Count = ids.Length,
+                args.Offset, args.PageSize,
+                NextOffset = args.Offset < ids.Length - length ? args.Offset + length : (int?)null,
+                Applications = applications
+            };
+        }
     }
 
     private static PublishedScopeEvidenceResult GetScopeEvidence(PublishedCatalog catalog, ScopeEvidenceArguments args, bool summary)

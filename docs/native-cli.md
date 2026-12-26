@@ -598,17 +598,23 @@ result's partition. Choose the revision that matches your local files. The CLI
 checks the verified evidence join by AppId. Verification observations carry
 their own source and observation date. Metadata claims carry their original
 source and the catalog record's last-seen timestamp. Metadata conflicts are
-retained, and configured sign-in audience appears in `UnknownFields`.
-The tenancy filter reads the verification evidence flag. A false flag leaves
-configured sign-in audience unknown.
+retained. Results omit `SignInAudience` from `UnknownFields` when reviewed
+`VerificationEvidence.SignInAudience` is `AzureADMyOrg`, `AzureADMultipleOrgs`,
+`AzureADandPersonalMicrosoftAccount`, or `PersonalMicrosoftAccount`. Otherwise
+`SignInAudience` remains unknown. The tenancy filter reads
+`OwnerOutsideTargetTenant` independently of the configured audience.
 Published grants are catalog observations and confer no authorization.
 
 The offline catalog JSON Schemas describe the
 [verified application records](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/applications.schema.json),
 [non-verified application records](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/applications.non-verified.schema.json),
 [verification observations](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/applications.verified-evidence.schema.json),
-and [successful query results](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/catalog-result.schema.json).
-The result schema covers CLI search and get, MCP get, and the structured content
+[application query results](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/catalog-result.schema.json),
+and [scope evidence results](https://github.com/nathanmcnulty/TokenForge/blob/main/docs/schemas/catalog-scope-evidence.schema.json).
+The scope evidence schema covers public exports (v1), private audits (v2)
+and optional `EvidenceSummary` fields. Keep both result schemas together
+when validating offline so the reference for `PublishedClaims` resolves.
+The application result schema covers CLI search and get, MCP get, and the structured content
 of MCP search pages. Full results carry `MatchingEvidence`. Compact search
 results carry `MatchedNames`. The three pagination fields occur together on
 search pages. `Count` is the total across all pages and `NextOffset` is null on

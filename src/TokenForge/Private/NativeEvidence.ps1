@@ -176,6 +176,7 @@ function Assert-TokenForgeScopeSummary {
 function Invoke-TokenForgePublishedCatalog {
     param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision,
         [int]$PageSize, [int]$Offset, [string]$Projection, [switch]$EvidenceSummary, [switch]$ManifestExpected,
+        [switch]$Check, [switch]$ScopeEvidenceExpected,
         [string]$ExpectedAppId, [guid[]]$BatchAppIds, [string[]]$BatchScopePairs, [switch]$PrivateScopeAuditExpected)
 
     $file = Get-Item -LiteralPath $NativeExecutablePath -ErrorAction SilentlyContinue
@@ -197,8 +198,22 @@ function Invoke-TokenForgePublishedCatalog {
         $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth $depth -DateKind String -NoEnumerate -ErrorAction Stop
         if ($result -isnot [Collections.IDictionary] -or
             $result['SchemaVersion'] -isnot [long] -or $result['SchemaVersion'] -ne 1 -or
-            $result['CatalogRevision'] -cne $CatalogRevision.ToLowerInvariant()) {
+            ![object]::Equals($result['CatalogRevision'], $CatalogRevision.ToLowerInvariant())) {
             throw 'Invalid catalog result.'
+        }
+        if ($Check) {
+            if ($result.psbase.Count -ne 7 -or ![object]::Equals($result['Succeeded'], $true) -or
+                ![object]::Equals($result['ManifestValidated'], $ManifestExpected.IsPresent) -or
+                ![object]::Equals($result['ScopeEvidenceLoaded'], $ScopeEvidenceExpected.IsPresent)) {
+                throw 'Invalid catalog check summary.'
+            }
+            foreach ($field in 'VerifiedApplicationCount', 'NonVerifiedApplicationCount') {
+                $count = $result[$field]
+                if ($count -isnot [long] -or $count -lt 0 -or $count -gt [int]::MaxValue) {
+                    throw 'Invalid catalog check count.'
+                }
+            }
+            return $result
         }
         if ($isBatch -or $isScopeBatch) {
             $rows = $result['Results']

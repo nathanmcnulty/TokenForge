@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Published catalog scope evidence for one application and resource",
+  "type": "object",
+  "required": [
+    "SchemaVersion", "CatalogRevision", "AppId", "ResourceId", "PublishedClaims",
+    "PublicScopeExportSha256", "AnonymousObservations", "Disclaimer"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "SchemaVersion": {"enum": [1, 2]},
+    "CatalogRevision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "AppId": {"$ref": "#/$defs/id"},
+    "ResourceId": {"$ref": "#/$defs/id"},
+    "PublishedClaims": {
+      "$ref": "catalog-result.schema.json",
+      "properties": {
+        "Count": {"maximum": 1},
+        "Applications": {"maxItems": 1, "items": {"required": ["MatchingEvidence"]}},
+        "EvidenceSummary": false,
+        "Offset": false
+      },
+      "if": {"properties": {"Count": {"const": 0}}},
+      "then": {"properties": {"Applications": {"maxItems": 0}}},
+      "else": {"properties": {"Applications": {"minItems": 1}}}
+    },
+    "PublicScopeExportSha256": {},
+    "AnonymousObservations": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/observation", "properties": {"SourcePath": false}}
+    },
+    "Disclaimer": {"type": "string", "minLength": 1},
+    "Audit": {"$ref": "#/$defs/audit"},
+    "EvidenceSummary": {
+      "type": "object",
+      "required": ["SnapshotTrust", "LookupStatus", "TokenScopeStatus", "TenantConsentStatus"],
+      "additionalProperties": false,
+      "properties": {
+        "SnapshotTrust": {"const": "manifestVerified"},
+        "LookupStatus": {"enum": ["matched", "noMatchInSuppliedEvidence"]},
+        "TokenScopeStatus": {},
+        "TenantConsentStatus": {}
+      }
+    }
+  },
+  "if": {"properties": {"SchemaVersion": {"const": 1}}},
+  "then": {
+    "properties": {
+      "Audit": false,
+      "PublicScopeExportSha256": {"$ref": "#/$defs/digest"},
+      "AnonymousObservations": {"items": {"properties": {"SignatureValidated": {"const": false}}}},
+      "EvidenceSummary": {
+        "properties": {
+          "TokenScopeStatus": {"enum": ["observed", "noMatchInSuppliedExport"]},
+          "TenantConsentStatus": {"const": "consentEvidenceNotSupplied"}
+        }
+      }
+    }
+  },
+  "else": {
+    "required": ["Audit"],
+    "properties": {
+      "PublicScopeExportSha256": {"type": "null"},
+      "EvidenceSummary": {
+        "properties": {
+          "TokenScopeStatus": {"enum": ["observed", "noMatchInSuppliedAudit", "outsideSuppliedAudit"]},
+          "TenantConsentStatus": {"enum": ["observed", "noMatchInSuppliedAudit", "outsideSuppliedAudit"]}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+      "not": {"const": "00000000-0000-0000-0000-000000000000"}
+    },
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "scope": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,256}$"},
+    "observation": {
+      "type": "object",
+      "required": ["ClientId", "ResourceId", "ObservedAt", "Scopes", "Evidence", "SignatureValidated"],
+      "additionalProperties": false,
+      "properties": {
+        "ClientId": {"$ref": "#/$defs/id"},
+        "ResourceId": {"$ref": "#/$defs/id"},
+        "ObservedAt": {"type": "string", "format": "date-time"},
+        "Scopes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/scope"}},
+        "Evidence": {"const": "AnonymousTenantTokenObservation"},
+        "SignatureValidated": {"type": "boolean"},
+        "SourcePath": {"type": "string", "minLength": 1}
+      }
+    },
+    "audit": {
+      "type": "object",
+      "required": [
+        "Sha256", "Metadata", "CatalogVerification", "PublishedPermissionClaims",
+        "TenantConsentEvidence", "TokenScopeObservations", "ScopeSourceSha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "Sha256": {"$ref": "#/$defs/digest"},
+        "Metadata": {"type": ["object", "null"]},
+        "CatalogVerification": {"type": ["object", "null"]},
+        "PublishedPermissionClaims": {"type": ["array", "null"]},
+        "TenantConsentEvidence": {"type": ["object", "null"]},
+        "TokenScopeObservations": {
+          "type": ["array", "null"],
+          "items": {"$ref": "#/$defs/observation", "required": ["SourcePath"]}
+        },
+        "ScopeSourceSha256": {
+          "type": "object",
+          "propertyNames": {"minLength": 1},
+          "additionalProperties": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+        }
+      },
+      "oneOf": [
+        {"properties": {"Metadata": {"type": "null"}, "CatalogVerification": {"type": "null"}}},
+        {"properties": {"Metadata": {"type": "object"}, "CatalogVerification": {"type": "object"}}}
+      ],
+      "if": {"properties": {"TokenScopeObservations": {"type": "null"}}},
+      "then": {
+        "description": "The requested pair is outside the audit. The client may still be known.",
+        "properties": {
+          "PublishedPermissionClaims": {"type": "null"},
+          "TenantConsentEvidence": {"type": "null"},
+          "ScopeSourceSha256": {"maxProperties": 0}
+        }
+      },
+      "else": {
+        "properties": {
+          "Metadata": {"type": "object"},
+          "PublishedPermissionClaims": {"type": "array"},
+          "TenantConsentEvidence": {
+            "type": "object",
+            "required": ["status", "observations"],
+            "properties": {
+              "status": {"enum": ["unknown", "observed"]},
+              "observations": {"type": "array", "items": {"$ref": "#/$defs/grant"}}
+            },
+            "if": {"properties": {"status": {"const": "observed"}}},
+            "then": {"properties": {"observations": {"minItems": 1}}},
+            "else": {"properties": {"observations": {"maxItems": 0}}}
+          }
+        },
+        "if": {"properties": {"TokenScopeObservations": {"maxItems": 0}}},
+        "then": {
+          "properties": {
+            "TenantConsentEvidence": {"properties": {"status": {"const": "observed"}}},
+            "ScopeSourceSha256": {"maxProperties": 0}
+          }
+        },
+        "else": {"properties": {"ScopeSourceSha256": {"minProperties": 1}}}
+      }
+    },
+    "grantScopes": {"type": ["array", "null"], "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/scope"}},
+    "source": {
+      "type": "object",
+      "required": ["kind", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "operatorReviewedTenantGrantAudit"},
+        "sha256": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "grant": {
+      "type": "object",
+      "required": ["Activity", "ObservedAt", "ScopesBefore", "ScopesAfter", "AddedScopes", "RemovedScopes"],
+      "additionalProperties": false,
+      "oneOf": [{"required": ["source"]}, {"required": ["sources"]}],
+      "properties": {
+        "Activity": {"enum": ["Add delegated permission grant", "Consent to application", "Remove delegated permission grant"]},
+        "ObservedAt": {"type": "string", "format": "date-time", "pattern": "Z$"},
+        "ScopesBefore": {"$ref": "#/$defs/grantScopes"},
+        "ScopesAfter": {"$ref": "#/$defs/grantScopes"},
+        "AddedScopes": {"$ref": "#/$defs/grantScopes"},
+        "RemovedScopes": {"$ref": "#/$defs/grantScopes"},
+        "source": {"$ref": "#/$defs/source"},
+        "sources": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/source"}}
+      }
+    }
+  }
+}

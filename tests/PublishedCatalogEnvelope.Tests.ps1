@@ -25,6 +25,73 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
         }
     }
 
+    It 'checks partition counts and trust flags for the requested inputs' {
+        $summary = @{
+            SchemaVersion = 1; Succeeded = $true; CatalogRevision = $revision; ManifestValidated = $false
+            VerifiedApplicationCount = 3; NonVerifiedApplicationCount = 0; ScopeEvidenceLoaded = $false
+        }
+        Set-StubResult $summary
+        (Find-TokenForgeApplicationEvidence @catalog -Check).VerifiedApplicationCount | Should -Be 3
+        { Find-TokenForgeApplicationEvidence @catalog -Check -TrustedManifestPath pins } |
+            Should -Throw -ExpectedMessage $failure
+        foreach ($change in @(
+            @{ SchemaVersion = 2 }, @{ Succeeded = 1 }, @{ Succeeded = $false }, @{ CatalogRevision = @($revision) },
+            @{ ManifestValidated = 0 }, @{ ScopeEvidenceLoaded = $true }, @{ NonVerifiedApplicationCount = $null },
+            @{ VerifiedApplicationCount = -1 }, @{ VerifiedApplicationCount = 2147483648L },
+            @{ NonVerifiedApplicationCount = '0' }, @{ NonVerifiedApplicationCount = $false }, @{ Extra = 1 }
+        )) {
+            $invalid = $summary.Clone()
+            foreach ($key in $change.Keys) { $invalid[$key] = $change[$key] }
+            Set-StubResult $invalid
+            { Find-TokenForgeApplicationEvidence @catalog -Check } | Should -Throw -ExpectedMessage $failure
+        }
+        $summary.ManifestValidated = $summary.ScopeEvidenceLoaded = $true
+        Set-StubResult $summary
+        (Find-TokenForgeApplicationEvidence @catalog -Check -TrustedManifestPath pins -PublicScopeExportPath export).ScopeEvidenceLoaded |
+            Should -BeTrue
+        { Find-TokenForgeApplicationEvidence @catalog -Check -PrivateScopeAuditPath audit } |
+            Should -Throw -ExpectedMessage '*TrustedManifestPath*'
+        { Find-TokenForgeApplicationEvidence @catalog -Check -TrustedManifestPath pins -PrivateScopeAuditPath audit -PublicScopeExportPath export } |
+            Should -Throw -ExpectedMessage '*exactly one*'
+        { Find-TokenForgeApplicationEvidence @catalog -Check -Name filter } | Should -Throw
+    }
+
+    It 'checks the example snapshot and a pinned private audit offline' -Skip:(!$env:TOKENFORGE_TEST_NATIVE) {
+        $examples = Join-Path $PSScriptRoot '../docs/examples'
+        $manifest = Join-Path $examples 'catalog-trusted.json'
+        $pins = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json -AsHashtable
+        $options = @{
+            NativeExecutablePath = $env:TOKENFORGE_TEST_NATIVE
+            SnapshotPath = Join-Path $examples 'catalog'
+            CatalogRevision = $pins.CatalogRevision
+        }
+        $plain = Find-TokenForgeApplicationEvidence @options -Check
+        $plain.ManifestValidated | Should -BeFalse
+        $plain.VerifiedApplicationCount | Should -Be 3
+        $plain.NonVerifiedApplicationCount | Should -Be 0
+        (Find-TokenForgeApplicationEvidence @options -Check -TrustedManifestPath $manifest).ManifestValidated | Should -BeTrue
+
+        $audit = Join-Path $TestDrive 'private audit.json'
+        $export = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'fixtures/publication/public-canary/scopes.json') | ConvertFrom-Json
+        @{
+            format = 'TokenForgeObservedClientAudit'; schemaVersion = 1; disclaimer = $export.Disclaimer
+            catalog = @{
+                commit = $pins.CatalogRevision; verifiedIds = @()
+                sources = @(foreach ($file in $pins.Files.Keys) { @{ path = $file; sha256 = $pins.Files[$file] } })
+            }
+            scopeSources = @(); clients = @(); pairs = @()
+            coverage = @{ clients = 0; pairs = 0; observations = 0 }
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $audit
+        $pins.SchemaVersion = 3
+        $pins.PrivateAuditSha256 = (Get-FileHash -LiteralPath $audit).Hash.ToLowerInvariant()
+        $options.TrustedManifestPath = Join-Path $TestDrive 'audit pins.json'
+        $pins | ConvertTo-Json | Set-Content -LiteralPath $options.TrustedManifestPath
+        (Find-TokenForgeApplicationEvidence @options -Check -PrivateScopeAuditPath $audit).ScopeEvidenceLoaded | Should -BeTrue
+        Add-Content -LiteralPath $audit -Value ' '
+        { Find-TokenForgeApplicationEvidence @options -Check -PrivateScopeAuditPath $audit } |
+            Should -Throw -ExpectedMessage $failure
+    }
+
     It 'rejects the schema version <Version> with the redacted adapter error' -ForEach @(
         @{ Version = '"1"' }
         @{ Version = 'true' }

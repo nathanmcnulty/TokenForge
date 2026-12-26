@@ -118,14 +118,15 @@ public sealed class FlowEvidenceStore : IDisposable
             return doc;
         } catch { doc.Dispose(); throw; }
     }
-    public string Export(string? tenant = null, string? principal = null, bool latestOnly = false, string? planFingerprint = null)
+    public string Export(string? tenant = null, string? principal = null, bool latestOnly = false, string? planFingerprint = null, int maxBytes = MaxDocumentBytes)
     {
+        if (maxBytes is < 1 or > MaxDocumentBytes) throw new ArgumentOutOfRangeException(nameof(maxBytes));
         if ((tenant == null) != (principal == null)) throw Invalid();
         if (tenant != null) { HashValue(tenant); HashValue(principal!); }
         if (planFingerprint != null) HashValue(planFingerprint);
         using var transaction = connection.BeginTransaction();
         long bytes = 0;
-        void Bound(string payload) { bytes += Encoding.UTF8.GetByteCount(payload); if (bytes > MaxDocumentBytes) throw new InvalidOperationException("Select a smaller flow export context."); }
+        void Bound(string payload) { bytes += Encoding.UTF8.GetByteCount(payload); if (bytes > maxBytes) throw new InvalidOperationException("Select a smaller flow export context."); }
         var plans = new SortedDictionary<string, JsonElement>(StringComparer.Ordinal);
         using (var command = connection.CreateCommand())
         {
@@ -163,36 +164,151 @@ public sealed class FlowEvidenceStore : IDisposable
         }
         transaction.Commit();
         var json = JsonSerializer.Serialize(new { Format = "TokenForgeFlowEvidence", SchemaVersion = 1, UpdatedAt = DateTimeOffset.UtcNow.ToString("o"), Plans = plans, Attempts = attempts });
-        if (Encoding.UTF8.GetByteCount(json) > MaxDocumentBytes) throw new InvalidOperationException("Select a smaller flow export context.");
+        if (Encoding.UTF8.GetByteCount(json) > maxBytes) throw new InvalidOperationException("Select a smaller flow export context.");
         return json;
     }
 
-    internal void ValidateSnapshot(CancellationToken cancellation)
+    public long Validate(CancellationToken cancellation = default) =>
+        Scan(null, null, cancellation).RowCount;
+
+    public (long RowCount, bool PlanFound) ValidateBinding(string plan, CancellationToken cancellation = default)
     {
-        using var transaction = connection.BeginTransaction();
+        HashValue(plan);
+        return Scan(plan, null, cancellation);
+    }
+
+    public sealed record CollectorCounts(Dictionary<string, int> Pairs, Dictionary<string, int> Cells,
+        int UnmaterializedPairs, bool AccountMismatch);
+
+    public (long RowCount, CollectorCounts Counts) ValidateCollector(EvidenceStore scopes, string cohortId,
+        CancellationToken cancellation = default)
+    {
+        HashValue(cohortId);
+        using var recipe = JsonDocument.Parse(scopes.ExportCohort(cohortId));
+        var collector = new Collector(cohortId, recipe.RootElement.GetProperty("Cohort"));
+        var result = Scan(null, collector, cancellation);
+        return (result.RowCount, collector.Finish());
+    }
+
+    internal void ValidateSnapshot(CancellationToken cancellation) => Validate(cancellation);
+
+    private (long RowCount, bool PlanFound) Scan(string? binding, Collector? collector, CancellationToken cancellation)
+    {
+        using var transaction = connection.BeginTransaction(deferred: true);
         using var plans = connection.CreateCommand();
         plans.Transaction = transaction;
+        SqliteStore.Flows.ValidateDefinition(plans);
+        // The per-plan cursor would otherwise silently skip orphaned attempts.
+        plans.CommandText = "PRAGMA foreign_key_check;";
+        using (var reader = plans.ExecuteReader()) if (reader.Read()) throw Invalid();
         plans.CommandText = "SELECT id,payload,tenant,principal,client,resource,planned FROM flow_plans;";
         using var attempts = connection.CreateCommand();
         attempts.Transaction = transaction;
-        attempts.CommandText = "SELECT plan,payload,slot,observed,outcome,id FROM flow_attempts WHERE plan=$plan;";
+        // flow_latest yields the newest event first for each slot, including sequence ties.
+        attempts.CommandText = """
+            SELECT plan,payload,slot,observed,outcome,id FROM flow_attempts
+            WHERE plan=$plan ORDER BY slot,observed DESC,sequence DESC;
+            """;
         Add(attempts, "$plan", null);
+        long count = 0;
+        bool found = false;
         using (var planReader = plans.ExecuteReader())
             while (planReader.Read())
             {
                 cancellation.ThrowIfCancellationRequested();
                 using var plan = Parse(planReader.GetString(1));
                 ValidateStoredPlan(planReader, plan.RootElement);
-                attempts.Parameters["$plan"].Value = planReader.GetString(0);
+                count++;
+                var id = planReader.GetString(0);
+                found |= id == binding;
+                bool selected = collector?.Select(plan.RootElement) == true;
+                attempts.Parameters["$plan"].Value = id;
                 using var reader = attempts.ExecuteReader();
+                string? previousSlot = null;
                 while (reader.Read())
                 {
                     cancellation.ThrowIfCancellationRequested();
                     using var attempt = Parse(reader.GetString(1));
                     ValidateStoredAttempt(reader, attempt.RootElement, plan.RootElement);
+                    count++;
+                    if (selected && reader.GetString(2) != previousSlot)
+                    {
+                        previousSlot = reader.GetString(2);
+                        collector!.Latest(reader.GetString(4));
+                    }
                 }
+                if (selected) collector!.EndPlan(plan.RootElement);
             }
         transaction.Commit();
+        return (count, found);
+    }
+
+    // Match Get-TokenForgeCollectorStatus for portable evidence. State is bounded by
+    // the frozen recipe and a fixed set of counters, independent of attempt history.
+    private sealed class Collector(string cohortId, JsonElement recipe)
+    {
+        private static readonly string[] Priority =
+            ["InFlightUnknown", "Paused", "TransientExhausted", "Pending", "Failed", "RequestBlocked", "Complete"];
+        private static Dictionary<string, int> Counters() =>
+            Priority.Append("StructurallyExcluded").ToDictionary(state => state, _ => 0);
+        private static (string, string) Pair(JsonElement value) => (Text(value, "ClientId"), Text(value, "ResourceId"));
+        private readonly HashSet<(string, string)> remaining = recipe.GetProperty("Pairs").EnumerateArray().Select(Pair).ToHashSet();
+        private readonly HashSet<string> protocols = recipe.GetProperty("Protocols").EnumerateArray().Select(p => p.GetString()!).ToHashSet();
+        private readonly Dictionary<string, int> pairs = Counters(), cells = Counters();
+        private readonly HashSet<string> states = new();
+        private int observed;
+        private bool mismatch;
+
+        public bool Select(JsonElement plan)
+        {
+            if (!plan.TryGetProperty("CohortFingerprint", out var id) || id.GetString() != cohortId) return false;
+            var matrix = plan.GetProperty("Cells");
+            if (!remaining.Remove(Pair(plan)) || Text(plan, "Tenant") != Text(recipe, "Authority") ||
+                Text(plan, "TenantFingerprint") != Text(recipe, "TenantFingerprint") ||
+                Text(plan, "PrincipalFingerprint") != Text(recipe, "PrincipalFingerprint") ||
+                plan.GetProperty("CatalogHash").GetString() != recipe.GetProperty("CatalogHash").GetString() ||
+                matrix.EnumerateArray().Any(c => !protocols.Contains(Text(c, "Protocol"))) ||
+                matrix.EnumerateArray().Select(c => Text(c, "RedirectFingerprint")).Distinct().Count() > recipe.GetProperty("MaxRedirects").GetInt32())
+                throw Invalid();
+            if (Text(plan, "Eligibility") != "Eligible")
+            {
+                pairs["StructurallyExcluded"]++;
+                return false;
+            }
+            observed = 0;
+            states.Clear();
+            return true;
+        }
+
+        public void Latest(string outcome)
+        {
+            var state = outcome switch
+            {
+                "Started" => "InFlightUnknown", "SessionPaused" => "Paused", "RequestBlocked" => "RequestBlocked",
+                "TransientFailure" => "TransientExhausted", "Failed" or "ContextMismatch" => "Failed",
+                "Succeeded" or "OpaqueToken" or "NoDelegatedScp" => "Complete", _ => throw Invalid()
+            };
+            mismatch |= outcome == "ContextMismatch";
+            observed++;
+            cells[state]++;
+            states.Add(state);
+        }
+
+        public void EndPlan(JsonElement plan)
+        {
+            int pending = plan.GetProperty("Cells").GetArrayLength() - observed;
+            cells["Pending"] += pending;
+            if (pending > 0) states.Add("Pending");
+            string state = !recipe.GetProperty("ExploreAllFlows").GetBoolean() && states.Contains("Complete")
+                ? "Complete" : Priority.FirstOrDefault(states.Contains) ?? "Pending";
+            pairs[state]++;
+        }
+
+        public CollectorCounts Finish()
+        {
+            pairs["Pending"] += remaining.Count;
+            return new(pairs, cells, remaining.Count, mismatch);
+        }
     }
 
     private static void ValidateStoredPlan(SqliteDataReader reader, JsonElement plan)

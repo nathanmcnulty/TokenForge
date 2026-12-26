@@ -49,14 +49,26 @@ function Invoke-TokenForgeScopeProbe {
     $bindFlows=$sqliteFlows -or ($CohortFingerprint -and $DatabasePath.EndsWith('.sqlite',[StringComparison]::OrdinalIgnoreCase))
     $bindingId=if($CohortFingerprint){$CohortFingerprint}else{'default'}
     $boundPlan=if($bindFlows){Get-TokenForgeFlowBinding $DatabasePath $bindingId $FlowDatabasePath -Resume:([bool]$CohortFingerprint)}
-    if($DatabasePath.EndsWith('.sqlite',[StringComparison]::OrdinalIgnoreCase)){
+    # Validate both stores before selecting a plan. First use has no history to scan.
+    $sqliteScopes=$DatabasePath.EndsWith('.sqlite',[StringComparison]::OrdinalIgnoreCase)
+    $existingScopes=$sqliteScopes -and (Test-Path -LiteralPath $DatabasePath -PathType Leaf)
+    $existingFlows=$sqliteFlows -and (Test-Path -LiteralPath $FlowDatabasePath -PathType Leaf)
+    $streaming=($existingScopes -or $existingFlows) -and (Invoke-TokenForgeStoreValidation flows -CheckSupport -NativeExecutablePath $NativeExecutablePath)
+    if($streaming -and $existingScopes){
+        $null=Invoke-TokenForgeStoreValidation evidence $DatabasePath -NativeExecutablePath $NativeExecutablePath
+    }
+    if($streaming -and $existingFlows){
+        $summary=Invoke-TokenForgeStoreValidation flows $FlowDatabasePath -BoundPlan $boundPlan -NativeExecutablePath $NativeExecutablePath
+        if($boundPlan -and !$summary.PlanFound){Stop-TokenForgeFlowStorage}
+    }else{
+        $flows=Get-TokenForgeFlowEvidence $FlowDatabasePath -NativeExecutablePath $NativeExecutablePath
+        if($boundPlan -and !$flows.Plans.ContainsKey($boundPlan)){Stop-TokenForgeFlowStorage}
+    }
+    if($sqliteScopes){
         $null=Invoke-TokenForgeNativeEvidence $DatabasePath update -Document (New-TokenForgeScopeDatabase) -Domain evidence -NativeExecutablePath $NativeExecutablePath
         # Cohorts read each exact flow plan below; do not load unrelated account history.
         $database=if($CohortFingerprint){New-TokenForgeScopeDatabase}else{Get-TokenForgeScopeDatabase $DatabasePath -NativeExecutablePath $NativeExecutablePath -Latest -TenantFingerprint $Inventory.TenantFingerprint -PrincipalFingerprint $probePrincipal}
     }else{$database=Get-TokenForgeScopeDatabase $DatabasePath}
-    # Validate all historical evidence before any selected-plan reads or dispatch.
-    $flows=Get-TokenForgeFlowEvidence $FlowDatabasePath -NativeExecutablePath $NativeExecutablePath
-    if($boundPlan -and -not $flows.Plans.ContainsKey($boundPlan)){Stop-TokenForgeFlowStorage}
     $apps = @($Inventory.Applications | Where-Object { -not $ClientId -or $_.AppId -in @($ClientId | ForEach-Object ToString) } | Sort-Object {[string]$_.AppId})
     $processedApplications = 0
     foreach ($app in $apps) {

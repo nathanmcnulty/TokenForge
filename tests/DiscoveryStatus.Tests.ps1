@@ -14,6 +14,28 @@ Describe 'Read-only discovery progress' {
    else{throw 'Unexpected write.'}
   }
  }
+ It 'AD-H2 keeps the document path for binaries without streaming validation' {
+  $flow=Join-Path $state flows.sqlite
+  [IO.File]::WriteAllText($flow,'synthetic fixture')
+  Mock Invoke-TokenForgeNativeJsonProcess -ModuleName TokenForge {throw 'Native validation support operation failed; details suppressed.'} -ParameterFilter {$StartInfo.ArgumentList[2] -eq '--supported'}
+  Mock Get-TokenForgeScopeDatabase -ModuleName TokenForge {New-TokenForgeScopeDatabase}
+  Mock Get-TokenForgeFlowEvidence -ModuleName TokenForge {@{Plans=@{};Attempts=@()}}
+  $result=Get-TokenForgeCollectorStatus $path $id $flow -NativeExecutablePath '/synthetic/tokenforge'
+  $result.UnmaterializedPairs|Should -Be 2
+  Should -Invoke Get-TokenForgeScopeDatabase -ModuleName TokenForge -Times 1 -Exactly
+  Should -Invoke Get-TokenForgeFlowEvidence -ModuleName TokenForge -Times 1 -Exactly
+ }
+ It 'AD-H2 refuses an invalid validation summary without retrying an export' {
+  $flow=Join-Path $state flows.sqlite
+  [IO.File]::WriteAllText($flow,'synthetic fixture')
+  if(-not $IsWindows){[IO.File]::SetUnixFileMode($path,[IO.UnixFileMode]384)}
+  Mock Invoke-TokenForgeNativeJsonProcess -ModuleName TokenForge {
+   if($StartInfo.ArgumentList[2] -eq '--supported'){return '{"SchemaVersion":1,"StreamingValidation":true}'}
+   '{"SchemaVersion":1,"Valid":false,"RowCount":0}'
+  }
+  {Get-TokenForgeCollectorStatus $path $id $flow -NativeExecutablePath '/synthetic/tokenforge'}|Should -Throw '*Scope evidence cannot be read*'
+  Should -Invoke Invoke-TokenForgeNativeEvidence -ModuleName TokenForge -Times 0 -Exactly
+ }
  It 'returns bounded counts without the recipe or pending membership' {
   $r=Get-TokenForgeResearchCohort $path $id -NativeExecutablePath '/synthetic/tokenforge' -SummaryOnly
   $r.Status|Should -Be Pending

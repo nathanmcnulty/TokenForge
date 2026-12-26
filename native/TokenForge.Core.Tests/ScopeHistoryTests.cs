@@ -16,6 +16,8 @@ internal static class ScopeHistoryTests
    using var store=new EvidenceStore(path);
    var input=Input(new[]{Observation("2026-10-01T00:00:00Z",principal),Observation("2026-10-02T00:00:00Z",principal,"Failed"),Observation("2026-10-01T00:00:00Z",other)},new[]{Attempt("2026-10-01T00:00:00Z","CleanupRequired",tenant),Attempt("2026-10-02T00:00:00Z","CleanupResolved",tenant)});
    Check(store.Import(input,"fixture")==3);Check(store.Import(input,"fixture")==0);
+   Reject(() => store.Export(maxBytes: 1024));
+   Check(store.Validate() == 8); // Three observations, three source links, two registrations.
    using(var full=JsonDocument.Parse(store.Export())){Check(full.RootElement.GetProperty("Observations").GetArrayLength()==3);Check(full.RootElement.GetProperty("RegistrationAttempts")[1].GetProperty("Outcome").GetString()=="CleanupResolved");}
    using(var current=JsonDocument.Parse(store.Export(latest:true,tenant:tenant,principal:principal,resource:resource))){Check(current.RootElement.GetProperty("Observations").GetArrayLength()==1);Check(current.RootElement.GetProperty("Observations")[0].GetProperty("Outcome").GetString()=="Failed");Check(current.RootElement.GetProperty("RegistrationAttempts")[0].GetProperty("Outcome").GetString()=="CleanupResolved");}
    Check(JsonDocument.Parse(store.Export(latest:true,tenant:other,principal:principal)).RootElement.GetProperty("Observations").GetArrayLength()==0);
@@ -40,7 +42,30 @@ internal static class ScopeHistoryTests
    store.Import(Input([], [Attempt("2026-10-05T00:00:00Z", "CleanupResolved", null)]), "fixture");
    CheckNullTenantOutcome("CleanupResolved");
 
-   using(var raw=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString())){raw.Open();using var command=raw.CreateCommand();command.CommandText="UPDATE observations SET client='22222222-2222-2222-2222-222222222222';";command.ExecuteNonQuery();Reject(()=>store.Export());}
+   void Corrupt(string sql, bool exported = true)
+   {
+    var copy = Path.Combine(root, Guid.NewGuid() + ".sqlite");
+    using var fixture = new EvidenceStore(copy);
+    fixture.Import(input, "fixture");
+    var plan = fixture.Plan([client], 1);
+    fixture.Complete(plan, client, "Succeeded");
+    using var reader = new EvidenceStore(copy, readOnly: true);
+    Check(reader.Validate() == 10);
+    using var raw = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = copy, Pooling = false }.ToString());
+    raw.Open();
+    using var command = raw.CreateCommand();
+    command.CommandText = sql;
+    Check(command.ExecuteNonQuery() == 1);
+    if (exported) Reject(() => reader.Export());
+    Reject(() => reader.Validate());
+   }
+   Corrupt("UPDATE observations SET client='22222222-2222-2222-2222-222222222222' WHERE rowid=1");
+   Corrupt("UPDATE observations SET payload=json_remove(payload,'$.Outcome') WHERE rowid=1");
+   Corrupt("UPDATE registration_attempts SET payload=json_set(payload,'$.Outcome','Invalid') WHERE rowid=1");
+   Corrupt("UPDATE registration_attempts SET id='invalid' WHERE rowid=1");
+   Corrupt("UPDATE sources SET observation_id='orphan' WHERE rowid=1", false);
+   Corrupt("UPDATE checkpoints SET completed='invalid'", false);
+   Corrupt("UPDATE plans SET payload='[]'", false);
   }finally{Directory.Delete(root,true);}
   return count;
  }

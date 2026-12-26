@@ -1,3 +1,12 @@
+function Get-TokenForgeCohortInventoryHash {
+    param($Inventory,[string]$FrozenHash)
+    $json=ConvertTo-Json -InputObject @($Inventory.Applications|Sort-Object {[string]$_.AppId}) -Depth 32 -Compress -WarningAction Stop
+    $hash=[TokenForge.Core.FlowEvidencePolicy]::InventoryHash($json)
+    # A legacy digest can only be verified against the original serialization.
+    if($FrozenHash -and $hash -cne $FrozenHash -and (Get-TokenForgeFingerprint $json) -ceq $FrozenHash){return $FrozenHash}
+    $hash
+}
+
 function New-TokenForgeResearchCohort {
     <# .SYNOPSIS
     Freeze a namespace-bound client/resource recipe and deterministic chunk membership in SQLite.
@@ -32,10 +41,12 @@ function New-TokenForgeResearchCohort {
         $expected=Join-Path (Split-Path $DatabasePath -Parent) 'discovery-run.json'
         if((Split-Path $DatabasePath -Leaf) -cne 'scopes.sqlite' -or $RunManifestPath -cne $expected -or (Test-Path -LiteralPath $RunManifestPath)){throw 'Choose a new cohort state directory; the run manifest must be beside its scope database and cannot be replaced.'}
     }
-    $inventoryHash=Get-TokenForgeFingerprint (ConvertTo-Json -InputObject @($Inventory.Applications|Sort-Object {[string]$_.AppId}) -Depth 32 -Compress)
+    $inventoryHash=Get-TokenForgeCohortInventoryHash $Inventory
     $document=@{Format='TokenForgeResearchCohort';SchemaVersion=1;CreatedAt=[DateTimeOffset]::UtcNow.ToString('o');TenantFingerprint=$Inventory.TenantFingerprint;PrincipalFingerprint=$principal;CatalogHash=$Inventory.DiscoveryCatalogHash;InventoryHash=$inventoryHash;Authority=$Tenant;Protocols=@($Protocols|Select-Object -Unique);MaxRedirects=$MaxRedirects;ExploreAllFlows=[bool]$ExploreAllFlows;Pairs=$pairs}
     if(-not $PSCmdlet.ShouldProcess($DatabasePath,'Create a frozen research cohort')){return}
     $created=Invoke-TokenForgeNativeEvidence $DatabasePath cohort -Domain evidence -Document $document -BatchSize $BatchSize -NativeExecutablePath $NativeExecutablePath
+    $binding=Resolve-TokenForgeVaultPath "$DatabasePath.$($created.PlanId).flow-state"
+    if(-not (Test-Path -LiteralPath $binding)){Save-TokenForgeDocument -Path $binding -Document 'New'}
     if($RunManifestPath){
         # Preparation only: create an immutable runner binding, never authenticate or collect.
         $file=Open-TokenForgeVaultFile (Resolve-TokenForgeVaultPath $RunManifestPath -CreateDirectory) -Create
@@ -77,10 +88,13 @@ function Invoke-TokenForgeResearchChunk {
         $lock=if(Test-Path -LiteralPath $lockPath){Open-TokenForgeVaultFile $lockPath}else{Open-TokenForgeVaultFile $lockPath -Create}
         $plan=Get-TokenForgeResearchCohort $DatabasePath $CohortId -NativeExecutablePath $NativeExecutablePath
         $recipe=$plan.Cohort
-        $inventoryHash=Get-TokenForgeFingerprint (ConvertTo-Json -InputObject @($Inventory.Applications|Sort-Object {[string]$_.AppId}) -Depth 32 -Compress)
+        $inventoryHash=Get-TokenForgeCohortInventoryHash $Inventory $recipe.InventoryHash
         if($Inventory.TenantFingerprint -ne $recipe.TenantFingerprint -or $inventoryHash -ne $recipe.InventoryHash -or $Inventory.DiscoveryCatalogHash -ne $recipe.CatalogHash){throw 'Inventory differs from the frozen cohort. Create a new cohort after refreshing metadata.'}
         $captured=[DateTimeOffset]$Inventory.CapturedAt
         if($captured -lt [DateTimeOffset]::UtcNow.AddHours(-$MaxAgeHours) -or $captured -gt [DateTimeOffset]::UtcNow.AddMinutes(5)){throw 'Cohort execution requires a fresh inventory.'}
+        $directory=Split-Path $DatabasePath -Parent
+        if(-not $FlowDatabasePath){$FlowDatabasePath=Join-Path $directory flows.sqlite}
+        $null=Get-TokenForgeFlowBinding $DatabasePath $CohortId $FlowDatabasePath -Resume
         $automaticChunk=$ChunkIndex -lt 0
         if($automaticChunk){
             if(-not $plan.Pending.Count){return [pscustomobject]@{PlanId=$CohortId;Complete=$true;PendingClients=0;NewObservations=0}}
@@ -99,8 +113,6 @@ function Invoke-TokenForgeResearchChunk {
             }
         }
         $pairs=@($recipe.Pairs|Where-Object {$_.ClientId -in $selected}|ForEach-Object {[pscustomobject]$_})
-        $directory=Split-Path $DatabasePath -Parent
-        if(-not $FlowDatabasePath){$FlowDatabasePath=Join-Path $directory flows.sqlite}
         if(-not $MetadataPath){$MetadataPath=Join-Path $directory $(if(Test-Path (Join-Path $directory applications.sqlite)){'applications.sqlite'}else{'applications.json'})}
         $flowChanges=@{Plans=@{};Attempts=@{}};$scopeChanges=@{};$observations=@()
         try{

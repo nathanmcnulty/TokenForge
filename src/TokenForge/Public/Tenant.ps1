@@ -39,8 +39,10 @@ function Get-TokenForgeTenantInventory {
             })
             $grantStatus = 'Complete'
         } catch {
-            # Retain no exception body. Absence of readable grants is not proof of no grants.
-            $grantStatus = if ($_.Exception.Message -match 'HTTP 403') { 'Forbidden' } else { 'Failed' }
+            # Only the definitive Graph permission denial is optional. Preserve typed
+            # budget stops and transport uncertainty, including failures on later pages.
+            if ($_.Exception.Message -cnotmatch '^Graph request failed \(HTTP 403\)(; response details suppressed\.)?\z') { throw }
+            $grantStatus = 'Forbidden'
         }
     }
     $candidates = @{}; foreach ($app in $Discovery.Applications) { $candidates[$app.AppId] = $app }

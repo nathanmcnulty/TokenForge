@@ -1,3 +1,29 @@
+function Stop-TokenForgeFlowStorage {
+    $errorRecord=[Management.Automation.ErrorRecord]::new(
+        [InvalidOperationException]::new('Missing or inconsistent flow storage. Recovery required before resuming this cohort.'),
+        'TokenForge.FlowStorageRecoveryRequired',[Management.Automation.ErrorCategory]::InvalidData,$null)
+    throw $errorRecord
+}
+
+function Get-TokenForgeFlowBinding {
+    param([string]$DatabasePath,[string]$CohortId,[string]$FlowPath,[switch]$Resume)
+    # Keep the immutable two-field runner manifest and native recipe intact. A new
+    # cohort has positive evidence that it has never initialized a flow plan.
+    $path=Resolve-TokenForgeVaultPath "$DatabasePath.$CohortId.flow-state"
+    $exists=Test-Path -LiteralPath $FlowPath -PathType Leaf
+    if(-not (Test-Path -LiteralPath $path)){
+        # A scopes-only restore cannot distinguish an old unstarted cohort from
+        # one interrupted before its first client checkpoint. Never infer empty.
+        if($Resume -and -not $exists -and (Test-Path -LiteralPath $DatabasePath -PathType Leaf)){Stop-TokenForgeFlowStorage}
+        return
+    }
+    if((Get-Item -LiteralPath $path).Length -gt 256){Stop-TokenForgeFlowStorage}
+    $binding=Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+    if($binding -ceq '"New"'){return}
+    if(-not $exists -or $binding -cnotmatch '^"([a-f0-9]{64})"\z'){Stop-TokenForgeFlowStorage}
+    $Matches[1]
+}
+
 function Get-TokenForgeFlowEvidence {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path,[string]$NativeExecutablePath,
@@ -39,6 +65,7 @@ function Export-TokenForgeFlowEvidence {
     $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $rows=@(foreach($row in $db.Attempts){
         if($row.Outcome -ne 'Succeeded'){continue}
+        Assert-TokenForgePublicScopes $row.ScpScopes
         $key=$row.ClientId+'|'+$row.ResourceId+'|'+$row.Protocol+'|'+[int]$row.Spa+'|'+(@($row.ScpScopes|Sort-Object -Unique -CaseSensitive) -join ' ')
         if(-not $seen.Add($key)){continue}
         [ordered]@{ClientId=$row.ClientId;ResourceId=$row.ResourceId;Protocol=$row.Protocol;Spa=$row.Spa;Scopes=@($row.ScpScopes|Sort-Object -Unique -CaseSensitive);SignatureValidated=$false;Evidence='AnonymousObservedFlowNotUniversalCapability'}

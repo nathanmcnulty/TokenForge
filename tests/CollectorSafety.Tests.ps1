@@ -54,6 +54,13 @@ Describe 'Inventory wrapper budget for <Action>' -Tag InventoryBudget -ForEach @
   Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 2 -Exactly
   @((Get-TokenForgeFlowEvidence $opts.FlowPath).Attempts|Where-Object Outcome -eq Succeeded).Count|Should -Be 2
  }
+ It 'AD-M3 leaves no unknown cell when the first HTTP exchange cannot fit' {
+  $budget.Limits.TotalRequests=0
+  {& $stage @opts -OperationBudget $budget}|Should -Throw '*TotalRequests*'
+  (Get-TokenForgeFlowEvidence $opts.FlowPath).Attempts.Count|Should -Be 0
+  $budget.Counts.IssuanceAttempts|Should -Be 0
+  Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 0 -Exactly
+ }
  It 'retains the HTTP request ceiling independently of the issuance ceiling' {
   $budget.Limits.TotalRequests=1
   {& $stage @opts -OperationBudget $budget}|Should -Throw '*TotalRequests*'
@@ -113,6 +120,39 @@ Describe 'Bounded collector safe session and durable resume' {
   Mock Get-TokenForgeToken -ModuleName TokenForge {param($Request) [pscustomobject]@{AccessToken=ConvertTo-SecureString synthetic -AsPlainText -Force;RefreshToken=$null;GrantedScopes=@('User.Read');TokenClaims=[pscustomobject]@{Readable=$true;HasDelegatedScopeClaim=$true;Scopes=@('User.Read');TenantFingerprint=('a'*64);PrincipalFingerprint=('b'*64);ClientId=$Request.ClientId;Audience=$Request.ResourceId}}}
  }
  AfterEach {$secret.Dispose()}
+ It 'AD-M2 separates explicit <Flag> from automatic throttling retries' -ForEach @(
+  @{Flag='ResumePaused';Failure='interaction_required';Attempts=2},
+  @{Flag='RecoverUnknown';Failure='Identity transport failed or timed out.';Attempts=3}
+ ) {
+  $budget.Limits.TransientRetries=0
+  Mock Get-TokenForgeToken -ModuleName TokenForge {throw $Failure}
+  {Invoke-TokenForgeScopeProbe @opts}|Should -Throw
+  $decision=@{$Flag=$true}
+  Mock Get-TokenForgeToken -ModuleName TokenForge {throw 'AADSTS65001'}
+  $null=Invoke-TokenForgeScopeProbe @opts @decision
+  $budget.Counts.IssuanceAttempts|Should -Be $Attempts
+  $budget.RetryCounts.Count|Should -Be 0
+  (Get-TokenForgeFlowEvidence $flow).Attempts[-1].Outcome|Should -Be RequestBlocked
+ }
+ It 'AD-M2 still enforces zero automatic retries after a definite throttle' {
+  $budget.Limits.TransientRetries=0
+  Mock Get-TokenForgeToken -ModuleName TokenForge {throw 'Token request failed (HTTP 429).'}
+  {Invoke-TokenForgeScopeProbe @opts}|Should -Throw '*transient*'
+  {Invoke-TokenForgeScopeProbe @opts -ResumePaused -RecoverUnknown}|Should -Throw '*TransientRetries*'
+  Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 1 -Exactly
+ }
+ It 'AD-M5 keeps qualified scopes private and rejects them in both public projections' {
+  $null=Invoke-TokenForgeScopeProbe @opts
+  $history=Get-TokenForgeFlowEvidence $flow
+  $db=Get-TokenForgeScopeDatabase $path
+  $history.Attempts[0].ScpScopes=$db.Observations[0].ScpScopes=@('https://example.test/User.Read')
+  & (Get-Module TokenForge) {param($p,$d) Save-TokenForgeDocument -Path $p -Document $d} $flow $history
+  (Get-TokenForgeFlowEvidence $flow).Attempts.Count|Should -Be 1
+  $export=Join-Path $root public.json
+  {Export-TokenForgeScopeDatabase $db $export}|Should -Throw '*invalid public scope*'
+  {Export-TokenForgeFlowEvidence $flow $export}|Should -Throw '*invalid public scope*'
+  Test-Path $export|Should -BeFalse
+ }
  It 'pauses ambiguous interaction and requires explicit session continuation' {
   Mock Get-TokenForgeToken -ModuleName TokenForge {throw 'interaction_required private-cookie private-identity'}
   {Invoke-TokenForgeScopeProbe @opts}|Should -Throw '*paused*'

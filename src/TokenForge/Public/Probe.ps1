@@ -43,15 +43,20 @@ function Invoke-TokenForgeScopeProbe {
     try{
         if(-not(Test-Path $probeLockPath)){try{$probeLock=Open-TokenForgeVaultFile $probeLockPath -Create}catch [IO.IOException]{}}
         if(-not $probeLock){$probeLock=Open-TokenForgeVaultFile $probeLockPath}
+    # Check before the scope update can create a first-use database.
+    if(-not $FlowDatabasePath){$FlowDatabasePath=$DatabasePath+'.flows.json'}
+    $sqliteFlows=$FlowDatabasePath.EndsWith('.sqlite',[StringComparison]::OrdinalIgnoreCase)
+    $bindFlows=$sqliteFlows -or ($CohortFingerprint -and $DatabasePath.EndsWith('.sqlite',[StringComparison]::OrdinalIgnoreCase))
+    $bindingId=if($CohortFingerprint){$CohortFingerprint}else{'default'}
+    $boundPlan=if($bindFlows){Get-TokenForgeFlowBinding $DatabasePath $bindingId $FlowDatabasePath -Resume:([bool]$CohortFingerprint)}
     if($DatabasePath.EndsWith('.sqlite',[StringComparison]::OrdinalIgnoreCase)){
         $null=Invoke-TokenForgeNativeEvidence $DatabasePath update -Document (New-TokenForgeScopeDatabase) -Domain evidence -NativeExecutablePath $NativeExecutablePath
         # Cohorts read each exact flow plan below; do not load unrelated account history.
         $database=if($CohortFingerprint){New-TokenForgeScopeDatabase}else{Get-TokenForgeScopeDatabase $DatabasePath -NativeExecutablePath $NativeExecutablePath -Latest -TenantFingerprint $Inventory.TenantFingerprint -PrincipalFingerprint $probePrincipal}
     }else{$database=Get-TokenForgeScopeDatabase $DatabasePath}
-    if(-not $FlowDatabasePath){$FlowDatabasePath=$DatabasePath+'.flows.json'}
-    $sqliteFlows=$FlowDatabasePath.EndsWith('.sqlite',[StringComparison]::OrdinalIgnoreCase)
     # Validate all historical evidence before any selected-plan reads or dispatch.
     $flows=Get-TokenForgeFlowEvidence $FlowDatabasePath -NativeExecutablePath $NativeExecutablePath
+    if($boundPlan -and -not $flows.Plans.ContainsKey($boundPlan)){Stop-TokenForgeFlowStorage}
     $apps = @($Inventory.Applications | Where-Object { -not $ClientId -or $_.AppId -in @($ClientId | ForEach-Object ToString) } | Sort-Object {[string]$_.AppId})
     $processedApplications = 0
     foreach ($app in $apps) {
@@ -94,6 +99,7 @@ function Invoke-TokenForgeScopeProbe {
             $flowPlan=@{TenantFingerprint=$Inventory.TenantFingerprint;PrincipalFingerprint=$probePrincipal;ClientId=$app.AppId;ResourceId=$resource.ToString();Tenant=$Tenant;CatalogHash=if($Inventory.DiscoveryCatalogHash -match '^[a-f0-9]{64}$'){$Inventory.DiscoveryCatalogHash}else{$null};Eligibility=$eligibility;ResourceAliases=$aliases;Cells=@($slots);PlannedAt=[DateTimeOffset]::UtcNow.ToString('o')}
             if($CohortFingerprint){$flowPlan.CohortFingerprint=$CohortFingerprint}
             $planHash=Get-TokenForgeFlowPlanHash $flowPlan
+            if($boundPlan -and -not (Test-Path -LiteralPath $FlowDatabasePath -PathType Leaf)){Stop-TokenForgeFlowStorage}
             if($sqliteFlows){$flows=Get-TokenForgeFlowEvidence $FlowDatabasePath -PlanFingerprint $planHash -IncludeHistory -NativeExecutablePath $NativeExecutablePath}
             if($null -ne $FlowChanges -and $flows.Plans.ContainsKey($planHash)){
                 Add-TokenForgeFlowChanges $FlowChanges $flows.Plans[$planHash] $planHash
@@ -107,6 +113,7 @@ function Invoke-TokenForgeScopeProbe {
             $aggregateDatabase=$database
             if($CohortFingerprint){$aggregateDatabase=Get-TokenForgeScopeDatabase $DatabasePath -NativeExecutablePath $NativeExecutablePath -Latest -TenantFingerprint $Inventory.TenantFingerprint -PrincipalFingerprint $probePrincipal -ClientId $app.AppId -ResourceId $resource -PlanFingerprint $planHash}
             $aggregate=@($aggregateDatabase.Observations|Where-Object {$_.ClientId -eq $app.AppId -and $_.ResourceId -eq $resource.ToString() -and $_.TenantFingerprint -eq $Inventory.TenantFingerprint -and $_.PrincipalFingerprint -eq $probePrincipal}|Sort-Object {([DateTimeOffset]$_.ObservedAt).UtcDateTime} -Descending|Select-Object -First 1)
+            if($bindFlows -and $aggregate.Count -and -not $flows.Plans.ContainsKey($planHash) -and $CohortFingerprint){Stop-TokenForgeFlowStorage}
             $bestPrior=@($previousSuccess|Sort-Object @{Expression={if($_.Outcome -eq 'Succeeded'){0}else{1}}},@{Expression={([DateTimeOffset]$_.ObservedAt).UtcDateTime};Descending=$true}|Select-Object -First 1)
             $hasAggregate=$false
             if($aggregate.Count){
@@ -124,6 +131,12 @@ function Invoke-TokenForgeScopeProbe {
             if(-not $Refresh -and $flows.Plans.ContainsKey($planHash) -and $pairComplete -and $hasAggregate -and -not @($previousAttempts|Where-Object Outcome -eq 'ContextMismatch').Count){if($null -ne $ScopeChanges){$ScopeChanges["$($app.AppId)/$resource"]=$aggregate[0]};continue}
             if(-not $processedThisApp){if($processedApplications -ge $MaxApplications){return};$processedApplications++;$processedThisApp=$true}
             $flows=Save-TokenForgeFlowEvidence $FlowDatabasePath -Plan $flowPlan -PlanFingerprint $planHash -ExistingDocument $flows -NativeExecutablePath $NativeExecutablePath -Changes $FlowChanges
+            if($bindFlows -and -not $boundPlan){
+                # Bind the first durable plan before any Started record or dispatch.
+                $binding=Resolve-TokenForgeVaultPath "$DatabasePath.$bindingId.flow-state"
+                Save-TokenForgeDocument -Path $binding -Document $planHash
+                $boundPlan=$planHash
+            }
             if ($app.Registration -eq 'Missing') { $observation.Outcome = 'MissingRegistration' }
             elseif ($app.Registration -eq 'OwnerMismatch' -or $app.Ownership -ne 'VerifiedMicrosoftOwner') { $observation.Outcome = 'OwnerMismatch' }
             elseif (-not $app.AccountEnabled) { $observation.Outcome = 'Disabled' }
@@ -177,8 +190,10 @@ function Invoke-TokenForgeScopeProbe {
                             continue
                         }
                         if($OperationBudget){
-                            Assert-TokenForgeOperationBudget -Budget $OperationBudget
-                            Start-TokenForgeBudgetIssuance -Budget $OperationBudget -Kind Issuance -Retry:($previous.Count -gt 0) -OperationId $attemptKey
+                            Assert-TokenForgeRequestAllowance $OperationBudget $OperationBudget.IdentityCategory
+                            $retry=$previous.Count -and $previous[0].Outcome -eq 'TransientFailure'
+                            $continuation=$previous.Count -and $previous[0].Outcome -in @('SessionPaused','Started')
+                            Start-TokenForgeBudgetIssuance -Budget $OperationBudget -Kind Issuance -Retry:$retry -OperatorContinuation:$continuation -OperationId $attemptKey
                         }
                         $request = New-TokenForgeDiscoveryRequest -Application $app -ResourceId $resource -RedirectUri $redirect -Tenant $Tenant -Spa:$spa -Protocol $attempt.Protocol
                         $started=[DateTimeOffset]::UtcNow.ToString('o')

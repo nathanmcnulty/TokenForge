@@ -19,6 +19,17 @@ Describe 'Standalone discovery bootstrap boundaries' {
   Mock Invoke-TokenForgeDiscoveryRun {[pscustomobject]@{Status='Complete';CredentialOutput=$false}}
  }
  AfterEach {$cookie.Dispose()}
+ It 'AD-H1 reports a scopes-only restore before bootstrap' {
+  & (Get-Module TokenForge) {
+   param($root)
+   Save-TokenForgeDocument -Path (Join-Path $root discovery-run.json) -Document @{SchemaVersion=1;CohortId=('d'*64)}
+   Save-TokenForgeDocument -Path (Join-Path $root scopes.sqlite) -Document @{}
+  } $state
+  $result=& $runner -StatePath $state -NativeExecutablePath /synthetic/tokenforge -EstsAuth $cookie|ConvertFrom-Json
+  $result.Status|Should -Be Failed
+  $result.Reason|Should -Be FlowStorageRecoveryRequired
+  Should -Invoke Get-TokenForgeToken -Times 0 -Exactly
+ }
  It 'requests existing inventory permission and completes with matching cached identity' {
   $r=& $runner -StatePath $state -NativeExecutablePath /synthetic/tokenforge -EstsAuth $cookie|ConvertFrom-Json
   $r.Status|Should -Be Complete

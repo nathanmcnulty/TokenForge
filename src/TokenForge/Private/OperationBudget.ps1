@@ -49,9 +49,10 @@ function Assert-TokenForgeOperationBudget {
 }
 
 function Start-TokenForgeBudgetIssuance {
-    param($Budget=$script:OperationBudget,[ValidateSet('Issuance','Bootstrap')][string]$Kind='Issuance',[switch]$Retry,[string]$OperationId)
+    param($Budget=$script:OperationBudget,[ValidateSet('Issuance','Bootstrap')][string]$Kind='Issuance',[switch]$Retry,[switch]$OperatorContinuation,[string]$OperationId)
     if($null -eq $Budget){return}
     Assert-TokenForgeOperationBudget $Budget
+    if($Budget.PendingRequest){Throw-TokenForgeCollectorState InFlightUnknown}
     if($Budget.Counts.IssuanceAttempts -ge $Budget.Limits.IssuanceAttempts){Stop-TokenForgeOperationBudget $Budget IssuanceAttempts}
     if($Kind -eq 'Bootstrap' -and $Budget.Counts.BootstrapAttempts -ge $Budget.Limits.BootstrapAttempts){Stop-TokenForgeOperationBudget $Budget BootstrapAttempts}
     if($Retry){
@@ -60,20 +61,28 @@ function Start-TokenForgeBudgetIssuance {
         $used=if($Budget.RetryCounts.ContainsKey($key)){[int]$Budget.RetryCounts[$key]}else{0}
         if($used -ge $Budget.Limits.TransientRetries){Stop-TokenForgeOperationBudget $Budget TransientRetries}
         $Budget.RetryCounts[$key]=$used+1
-        $Budget.Counts.IssuanceRetries++
     }
+    # Keep historical issuance retry telemetry. Only automatic retries spend the transient allowance.
+    if($Retry -or $OperatorContinuation){$Budget.Counts.IssuanceRetries++}
     $Budget.Counts.IssuanceAttempts++
     if($Kind -eq 'Bootstrap'){$Budget.Counts.BootstrapAttempts++}
     Save-TokenForgeBudgetLedger $Budget
 }
 
-function Start-TokenForgeBudgetRequest {
-    param($Budget=$script:OperationBudget,[ValidateSet('Identity','Bootstrap','Inventory','Source')][string]$Category='Identity',[switch]$Retry)
-    if($null -eq $Budget){return}
+function Assert-TokenForgeRequestAllowance {
+    param($Budget,[string]$Category)
     Assert-TokenForgeOperationBudget $Budget
+    if($Budget.PendingRequest){Throw-TokenForgeCollectorState InFlightUnknown}
     if($Budget.Counts.TotalRequests -ge $Budget.Limits.TotalRequests){Stop-TokenForgeOperationBudget $Budget TotalRequests}
     $counter=$Category+'Requests'
     if($Category -ne 'Identity' -and $Budget.Counts[$counter] -ge $Budget.Limits[$counter]){Stop-TokenForgeOperationBudget $Budget $counter}
+}
+
+function Start-TokenForgeBudgetRequest {
+    param($Budget=$script:OperationBudget,[ValidateSet('Identity','Bootstrap','Inventory','Source')][string]$Category='Identity',[switch]$Retry)
+    if($null -eq $Budget){return}
+    Assert-TokenForgeRequestAllowance $Budget $Category
+    $counter=$Category+'Requests'
     # Reserve before dispatch, including transport failures and recognized retries.
     $Budget.Counts.TotalRequests++;$Budget.Counts[$counter]++
     if($Retry){$Budget.Counts.RequestRetries++}
@@ -89,6 +98,7 @@ function Start-TokenForgeBudgetPage {
     param($Budget=$script:OperationBudget)
     if($null -eq $Budget){return}
     Assert-TokenForgeOperationBudget $Budget
+    if($Budget.PendingRequest){Throw-TokenForgeCollectorState InFlightUnknown}
     if($Budget.Counts.InventoryPages -ge $Budget.Limits.InventoryPages){Stop-TokenForgeOperationBudget $Budget InventoryPages}
     $Budget.Counts.InventoryPages++
 }
@@ -226,7 +236,8 @@ function Start-TokenForgeBootstrapIntent {
         if($Budget.Preflight){$Budget.Counts.PreflightRequests+=$unknownRequests}
         $Budget.Counts.ReservedUnknownRequests+=$unknownRequests
     }
-    Start-TokenForgeBudgetIssuance -Budget $Budget -Kind Bootstrap -Retry:([bool]$recoveries) -OperationId bootstrap
+    Assert-TokenForgeRequestAllowance $Budget Bootstrap
+    Start-TokenForgeBudgetIssuance -Budget $Budget -Kind Bootstrap -OperatorContinuation:([bool]$recoveries)
     $Budget.BootstrapIntentPath=$path
     $Budget.BootstrapIntent=[ordered]@{SchemaVersion=1;Kind='TokenForgeBootstrapIntent';State='Started';RecoveryCount=$recoveries;RequestCount=$unknownRequests;StartedAt=[DateTimeOffset]::UtcNow.ToString('o');CompletedAt=$null}
     Save-TokenForgeDocument -Path $path -Document $Budget.BootstrapIntent
@@ -251,21 +262,27 @@ function Get-TokenForgeCollectorStopSummary {
         'TokenForge.TransientIdentity' {if($ErrorRecord.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ResourceUnavailable){'TransientExhausted'}else{'Failed'}}
         'TokenForge.TransientExhausted' {'TransientExhausted'}
         'TokenForge.RequestBlocked' {'RequestBlocked'}
+        'TokenForge.FlowStorageRecoveryRequired' {'FlowStorageRecoveryRequired'}
         'TokenForge.Failed' {'Failed'}
         'TokenForge.BudgetReached' {'BudgetReached'}
         default {if($Stage -eq 'Authorization'){(Get-TokenForgeProbeFailure $ErrorRecord).Status}else{'Failed'}}
     }
-    if($Budget -and $Budget.PendingRequest -and $Budget.LastRequest -and $Budget.LastRequest.Category -in @('Source','Inventory')){$reason='InFlightUnknown'}
     if($Budget -and $Budget.StopReason){$reason='BudgetReached'}
-    $status=if($reason -eq 'SessionPaused'){'Paused'}elseif($reason -in @('InFlightUnknown','RecoveryExhausted')){'InFlightUnknown'}elseif($reason -eq 'TransientFailure'){'TransientExhausted'}else{$reason}
+    # Keep cancellation/deadline in OperationBudget while surfacing unresolved transport first.
+    if($Budget -and $Budget.PendingRequest -and $Budget.LastRequest -and $Budget.LastRequest.Category -in @('Source','Inventory')){$reason='InFlightUnknown'}
+    $status=if($reason -eq 'FlowStorageRecoveryRequired'){'Failed'}elseif($reason -eq 'SessionPaused'){'Paused'}elseif($reason -in @('InFlightUnknown','RecoveryExhausted')){'InFlightUnknown'}elseif($reason -eq 'TransientFailure'){'TransientExhausted'}else{$reason}
     [pscustomobject]@{SchemaVersion=1;Status=$status;Reason=if($reason -eq 'TransientFailure'){'TransientExhausted'}else{$reason};Stage=$Stage;CheckpointsRetained=$true;CredentialOutput=$false;OperationBudget=(Get-TokenForgeOperationBudgetSummary $Budget)}
 }
 
 function Assert-TokenForgePendingRequestRecovery {
     param([string]$StatePath,$Budget,[switch]$RecoverUnknown)
-    $files=@(Get-ChildItem -LiteralPath $StatePath -Filter 'budget-intent-*.json' -File -ErrorAction Stop)
-    if($files.Count -gt 1000){Throw-TokenForgeCollectorState Failed}
-    foreach($file in $files){
+    # The wrapper holds both discovery and writer locks. Retire validated settled
+    # receipts by a no-replace rename, keeping pending operations and the active file.
+    $pending=$null
+    $consumed=$false
+    foreach($file in (Get-ChildItem -LiteralPath $StatePath -Filter 'budget-intent-*.json' -File -Force -ErrorAction Stop)){
+        if($file.FullName -ceq $Budget.LedgerPath){continue}
+        Assert-TokenForgeOperationBudget $Budget
         $stream=$null;$json=$null
         try{
             $path=Resolve-TokenForgeVaultPath -Path $file.FullName
@@ -277,7 +294,7 @@ function Assert-TokenForgePendingRequestRecovery {
             $expected=@('SchemaVersion','Kind','Budget','PendingRequest','LastRequest','ExactlyOnceGuaranteed','RecoveryCount','RecoveryAuthorized')
             $names=@($json.RootElement.EnumerateObject()|ForEach-Object Name)
             if($names.Count -ne $expected.Count -or @($names|Sort-Object -Unique).Count -ne $names.Count -or @(Compare-Object $names $expected).Count){throw 'Invalid budget intent fields.'}
-            $old=ConvertFrom-Json -InputObject $json.RootElement.GetRawText() -AsHashtable
+            $old=ConvertFrom-Json -InputObject $json.RootElement.GetRawText() -AsHashtable -DateKind String
             if(($old.SchemaVersion -isnot [long] -and $old.SchemaVersion -isnot [int]) -or $old.SchemaVersion -ne 1 -or $old.Kind -cne 'TokenForgeOperationBudgetIntent' -or $old.ExactlyOnceGuaranteed -isnot [bool] -or $old.ExactlyOnceGuaranteed -or $old.PendingRequest -isnot [bool] -or $old.RecoveryAuthorized -isnot [bool] -or ($old.RecoveryCount -isnot [int] -and $old.RecoveryCount -isnot [long]) -or $old.RecoveryCount -notin @(0,1)){throw 'Invalid budget intent contract.'}
             $expectedSummary=@('SchemaVersion','Scope','StartedAt','MaxSeconds','TransportTimeoutSeconds','ElapsedSeconds','OverrunSeconds','StopReason','Limits','Counts')
             $names=@($json.RootElement.GetProperty('Budget').EnumerateObject()|ForEach-Object Name)
@@ -310,35 +327,41 @@ function Assert-TokenForgePendingRequestRecovery {
                     if($endedElement.ValueKind -ne [Text.Json.JsonValueKind]::Null){throw 'Pending request has an end timestamp.'}
                 }elseif($endedElement.ValueKind -ne [Text.Json.JsonValueKind]::String -or -not [DateTimeOffset]::TryParseExact($endedElement.GetString(),'o',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$parsed) -or $parsed -lt $requestStartedAt -or $parsed -gt [DateTimeOffset]::UtcNow.AddMinutes(5)){throw 'Invalid request end timestamp.'}
             }elseif($old.PendingRequest){throw 'Missing pending request intent.'}
-            if($old.RecoveryAuthorized){
-                if($null -eq $old.LastRequest -or $old.LastRequest.Category -notin @('Source','Inventory')){throw 'Invalid recovery category.'}
-                # Conservative per-state cap: retain a consumed generic recovery even if the
-                # authorized run stopped before its first network request or new receipt write.
-                $Budget.GenericRecoveryCount=1
-                Save-TokenForgeBudgetLedger $Budget
+            if($old.RecoveryAuthorized -and $old.LastRequest.Category -notin @('Source','Inventory')){throw 'Invalid recovery category.'}
+            if(-not $old.PendingRequest){
+                # Preserve at least one durable record of a consumed authorization,
+                # even if only a subsequent settled receipt survived a restore.
+                if($old.RecoveryCount -and -not $consumed){$consumed=$true;continue}
+                $stream.Dispose();$stream=$null
+                [IO.File]::Move($path,($path+'.settled'),$false)
                 continue
             }
-            if(-not $old.PendingRequest -or $old.LastRequest.Category -notin @('Source','Inventory')){continue}
-            if($old.RecoveryCount -ge 1){Throw-TokenForgeCollectorState RecoveryExhausted}
-            if(-not $RecoverUnknown){Throw-TokenForgeCollectorState InFlightUnknown}
-            Assert-TokenForgeOperationBudget $Budget
-            $counter=$old.LastRequest.Category+'Requests'
-            if($Budget.Counts.TotalRequests -ge $Budget.Limits.TotalRequests){Stop-TokenForgeOperationBudget $Budget TotalRequests}
-            if($Budget.Counts[$counter] -ge $Budget.Limits[$counter]){Stop-TokenForgeOperationBudget $Budget $counter}
-            if($old.LastRequest.Category -eq 'Inventory'){Start-TokenForgeBudgetPage $Budget}
-            $Budget.Counts.TotalRequests++;$Budget.Counts[$counter]++;$Budget.Counts.ReservedUnknownRequests++
-            if($Budget.Preflight){$Budget.Counts.PreflightRequests++}
-            $Budget.GenericRecoveryCount=1
-            $old.RecoveryCount=1;$old.RecoveryAuthorized=$true
-            # Preserve exact timestamp text across PowerShell's automatic JSON date conversion.
-            $old.Budget.StartedAt=$json.RootElement.GetProperty('Budget').GetProperty('StartedAt').GetString()
-            $old.LastRequest.StartedAt=$json.RootElement.GetProperty('LastRequest').GetProperty('StartedAt').GetString()
-            $old.LastRequest.EndedAt=if($json.RootElement.GetProperty('LastRequest').GetProperty('EndedAt').ValueKind -eq [Text.Json.JsonValueKind]::Null){$null}else{$json.RootElement.GetProperty('LastRequest').GetProperty('EndedAt').GetString()}
-            # Preserve the unknown remote outcome while recording its one authorized replay.
-            # The caller retains its discovery lock; Windows needs this reader closed before replacement.
-            $stream.Dispose();$stream=$null
-            Save-TokenForgeDocument -Path $path -Document $old
-            Save-TokenForgeBudgetLedger $Budget
+            if($old.RecoveryCount){$consumed=$true}
+            if($old.RecoveryAuthorized -or $old.LastRequest.Category -notin @('Source','Inventory')){continue}
+            if($pending){Throw-TokenForgeCollectorState RecoveryExhausted}
+            $pending=$old
+            $pendingPath=$path
         }catch{if($_.FullyQualifiedErrorId -match '^TokenForge\.'){throw};Throw-TokenForgeCollectorState Failed}finally{if($json){$json.Dispose()};if($stream){$stream.Dispose()}}
     }
+    # Decide only after checking all ledgers, independent of directory enumeration order.
+    if($consumed){
+        $Budget.GenericRecoveryCount=1
+        Save-TokenForgeBudgetLedger $Budget
+        if($pending){Throw-TokenForgeCollectorState RecoveryExhausted}
+    }
+    if(-not $pending){return}
+    if(-not $RecoverUnknown){Throw-TokenForgeCollectorState InFlightUnknown}
+    Assert-TokenForgeOperationBudget $Budget
+    $counter=$pending.LastRequest.Category+'Requests'
+    if($Budget.Counts.TotalRequests -ge $Budget.Limits.TotalRequests){Stop-TokenForgeOperationBudget $Budget TotalRequests}
+    if($Budget.Counts[$counter] -ge $Budget.Limits[$counter]){Stop-TokenForgeOperationBudget $Budget $counter}
+    if($pending.LastRequest.Category -eq 'Inventory'){Start-TokenForgeBudgetPage $Budget}
+    $Budget.Counts.TotalRequests++;$Budget.Counts[$counter]++;$Budget.Counts.ReservedUnknownRequests++
+    if($Budget.Preflight){$Budget.Counts.PreflightRequests++}
+    $Budget.GenericRecoveryCount=1
+    $pending.RecoveryCount=1;$pending.RecoveryAuthorized=$true
+    try{
+        Save-TokenForgeDocument -Path $pendingPath -Document $pending
+        Save-TokenForgeBudgetLedger $Budget
+    }catch{Throw-TokenForgeCollectorState Failed}
 }

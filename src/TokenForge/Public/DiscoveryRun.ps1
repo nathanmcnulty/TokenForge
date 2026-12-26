@@ -41,13 +41,14 @@ function Invoke-TokenForgeDiscoveryRun {
         if($OperationBudget){Save-TokenForgeBudgetLedger $OperationBudget}
         if((Test-Path -LiteralPath $manifest) -and -not $NewRun){
             $id=Get-TokenForgeDiscoveryRunId $manifest
+            $null=Get-TokenForgeFlowBinding $database $id $flows -Resume
             $cohort=Get-TokenForgeResearchCohort -DatabasePath $database -CohortId $id -NativeExecutablePath $NativeExecutablePath
         }else{
             $cohort=New-TokenForgeResearchCohort -Inventory $Inventory -DatabasePath $database -GraphOnly:$GraphOnly -BatchSize $BatchSize -MaxRedirects $MaxRedirects -ExploreAllFlows:$ExploreAllFlows -NativeExecutablePath $NativeExecutablePath -Confirm:$false
             Save-TokenForgeDocument -Path $manifest -Document @{SchemaVersion=1;CohortId=$cohort.PlanId}
         }
         $recipe=$cohort.Cohort
-        $inventoryHash=Get-TokenForgeFingerprint (ConvertTo-Json -InputObject @($Inventory.Applications|Sort-Object {[string]$_.AppId}) -Depth 32 -Compress)
+        $inventoryHash=Get-TokenForgeCohortInventoryHash $Inventory $recipe.InventoryHash
         if($Inventory.TenantFingerprint -cne $recipe.TenantFingerprint -or $Inventory.PrincipalFingerprint -cne $recipe.PrincipalFingerprint -or $inventoryHash -cne $recipe.InventoryHash -or $Inventory.DiscoveryCatalogHash -cne $recipe.CatalogHash){throw 'Inventory differs from the frozen cohort. Create a new run after reviewing refreshed metadata.'}
         $reason='Complete';$stopReason=$null;$pending=$cohort.Pending.Count
         while($pending){

@@ -96,6 +96,13 @@ try{
  $runLock=[TokenForge.Core.V0220.PrivateFiles]::Open($lockPath,(-not (Test-Path -LiteralPath $lockPath)))
  $budget.LedgerPath=Join-Path $root ('budget-intent-'+[guid]::NewGuid().ToString('N')+'.json')
  & (Get-Module TokenForge) {param($budget) Save-TokenForgeBudgetLedger $budget} $budget
+ if(-not $NewRun -and (Test-Path -LiteralPath (Join-Path $root 'discovery-run.json'))){
+  & (Get-Module TokenForge) {
+   param($root)
+   $id=Get-TokenForgeDiscoveryRunId (Join-Path $root 'discovery-run.json')
+   $null=Get-TokenForgeFlowBinding (Join-Path $root 'scopes.sqlite') $id (Join-Path $root 'flows.sqlite') -Resume
+  } $root
+ }
  $inventoryPath=Join-Path $root 'inventory.json'
  $discoveryPath=Join-Path $root 'discovery.json'
  $old=$null
@@ -121,7 +128,14 @@ try{
   $failure='Configuration'
   & (Get-Module TokenForge) {param($b) Assert-TokenForgeOperationBudget $b} $budget
  }
- & (Get-Module TokenForge) {param($root,$budget,$recover) Assert-TokenForgePendingRequestRecovery -StatePath $root -Budget $budget -RecoverUnknown:$recover} $root $budget ([bool]$RecoverUnknown)
+ & (Get-Module TokenForge) {
+  param($root,$budget,$recover)
+  # A direct module invocation can also own a live ledger.
+  $path=Resolve-TokenForgeVaultPath (Join-Path $root '.writer.lock') -CreateDirectory
+  $writer=Open-TokenForgeVaultFile $path -Create:(-not (Test-Path -LiteralPath $path))
+  try{Assert-TokenForgePendingRequestRecovery -StatePath $root -Budget $budget -RecoverUnknown:$recover}
+  finally{$writer.Dispose()}
+ } $root $budget ([bool]$RecoverUnknown)
  $failure='Authentication'
  Write-Verbose 'Discovery stage: Authentication'
  $cookie=$EstsAuth.Copy()

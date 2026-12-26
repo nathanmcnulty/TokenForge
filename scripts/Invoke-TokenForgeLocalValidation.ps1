@@ -34,6 +34,7 @@ $previousNative = $env:TOKENFORGE_TEST_NATIVE
 $previousBasePackage = $env:TOKENFORGE_TEST_BASE_PACKAGE
 $previousVerifier = $env:TOKENFORGE_TEST_ATTESTATION_VERIFIER
 $previousArchive = $env:TOKENFORGE_TEST_ATTESTATION_ARCHIVE
+$previousGit = $null
 $reportTarget = $null
 $testPaths = @()
 
@@ -122,6 +123,16 @@ try {
         }
     }
     if ($Preset -eq 'PipelineContracts') {
+        $setupReason = 'GitEnvironmentSetupFailed'
+        $previousGit = @(Get-ChildItem Env:GIT_*)
+        Remove-Item Env:GIT_*
+        $env:GIT_CONFIG_NOSYSTEM = '1'
+        $env:GIT_CONFIG_GLOBAL = '/dev/null'
+        $env:GIT_TERMINAL_PROMPT = '0'
+        if ($PSBoundParameters.ContainsKey('NativeExecutable') -and [string]::IsNullOrWhiteSpace($NativeExecutable)) {
+            $setupReason = 'NativeExecutableInvalid'
+            throw 'Supply a nonblank NativeExecutable path or omit the parameter.'
+        }
         $setupReason = 'PythonUnavailable'
         $summary.python = & python3 -B -c 'import platform; print(platform.python_version())'
         if ($LASTEXITCODE -or !$summary.python) { throw 'Python 3 is required.' }
@@ -237,6 +248,12 @@ try {
     if ($summary.code -ne 'SetupFailed') { $summary.code = 'TestsFailed' }
     if ($summary.failed -eq 0 -and $summary.containersfailed -eq 0) { $summary.failed = 1 }
 } finally {
+    if ($null -ne $previousGit) {
+        Remove-Item Env:GIT_*
+        foreach ($entry in $previousGit) {
+            [Environment]::SetEnvironmentVariable($entry.Name, $entry.Value)
+        }
+    }
     if ($null -eq $previousBasePackage) { Remove-Item Env:TOKENFORGE_TEST_BASE_PACKAGE -ErrorAction SilentlyContinue }
     else { $env:TOKENFORGE_TEST_BASE_PACKAGE = $previousBasePackage }
     if ($null -eq $previousNative) { Remove-Item Env:TOKENFORGE_TEST_NATIVE -ErrorAction SilentlyContinue }

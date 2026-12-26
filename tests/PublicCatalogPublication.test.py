@@ -154,6 +154,22 @@ class PublicCatalogPublication(unittest.TestCase):
         (torn / 'readback.json').write_bytes(b'{}')
         self.assertEqual(auto_publisher.publish_ready(args)['runs'], result['runs'])
 
+    def test_corrupt_receipt_message_identifies_run_without_private_path(self):
+        error = auto_publisher.CorruptReceipt(Path('/private/state/example-run/readback.json'))
+        self.assertIn('CorruptReadback', str(error))
+        self.assertIn('example-run', str(error))
+        self.assertNotIn('/private/state', str(error))
+
+    def test_bound_partial_is_informational_and_can_promote_completed_prefix(self):
+        args, checked, run = self.automatic()
+        path = run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}],
+                   failure='LookupFailed')
+        result = auto_publisher.preflight(args)
+        self.assertEqual((result['status'], result['runs']), ('Clear', []))
+        self.assertEqual(result['partialRuns'], [{'run': path.name, 'failure': 'LookupFailed'}])
+        published = auto_publisher.publish_ready(args)
+        self.assertEqual((published['status'], published['promotions']), ('Published', 1))
+
     def test_preflight_preserves_local_diagnostics_when_remote_unavailable(self):
         args, checked, run = self.automatic()
         with patch.object(auto_publisher.publisher, 'remote_tip', side_effect=OSError):
@@ -352,8 +368,11 @@ class PublicCatalogPublication(unittest.TestCase):
 
     def test_legacy_partial_cannot_authorize_promotion(self):
         args, checked, run = self.automatic()
-        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}],
-            'LookupFailed', legacy=True)
+        path = run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}],
+                   'LookupFailed', legacy=True)
+        result = auto_publisher.preflight(args)
+        self.assertEqual(result['status'], 'Blocked')
+        self.assertEqual(result['runs'], [{'run': path.name, 'reason': 'UnboundPartial'}])
         self.assertEqual(auto_publisher.publish_ready(args)['status'], 'Blocked')
 
     def test_restart_reconciles_lost_result_before_new_work(self):

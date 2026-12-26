@@ -35,6 +35,7 @@ class CorruptReceipt(ValueError):
     def __init__(self, path):
         self.run = path.parent.name
         self.reason = 'CorruptReadback' if path.name == 'readback.json' else 'CorruptReceipt'
+        super().__init__(f'{self.reason} in {self.run}')
 
 
 def read_private(path):
@@ -272,7 +273,7 @@ def preflight(args):
     config = lab.load_config(args.config)
     state = lab.private_path(args.state, directory=True)
     journal = lab.private_path(args.journal, directory=True)
-    runs, transactions = [], []
+    runs, partial_runs, transactions = [], [], []
     now = datetime.now(timezone.utc)
     for run in sorted(state.iterdir()):
         if not RUN_NAME.fullmatch(run.name):
@@ -282,8 +283,9 @@ def preflight(args):
             if not (run / 'readback.json').exists():
                 reason = 'IncompleteRun'
             else:
-                receipt, _, _, _, missing = read_run(run, config, now)
-                reason = missing or receipt['failure']
+                receipt, _, _, _, reason = read_run(run, config, now)
+                if not reason and receipt['failure']:
+                    partial_runs.append({'run': run.name, 'failure': receipt['failure']})
         except CorruptReceipt as error:
             reason = error.reason
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -303,7 +305,7 @@ def preflight(args):
             transactions.append(result)
     blocked = bool(runs) or any(row['status'] == 'ReconciliationRequired' for row in transactions)
     report = {'status': 'Blocked' if blocked else 'Clear', 'catalogCommit': tip,
-              'runs': runs, 'transactions': transactions}
+              'runs': runs, 'partialRuns': partial_runs, 'transactions': transactions}
     if tip is None:
         report.update(status='Blocked', reason='RemoteTipUnavailable')
     return report

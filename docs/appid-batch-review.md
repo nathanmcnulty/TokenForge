@@ -149,7 +149,9 @@ candidate and receipt.
 Use `--preflight` with `--repo`, `--config`, `--state` and `--journal` for a
 read-only status check. It reads the remote tip and uses locally available Git
 objects to verify pending attempts. It never fetches, signs, pushes, or updates
-the journal. Exit 2 flags runs or transactions needing attention. A missing
+the journal. A partial run with a verified selection and matching draft appears
+in `partialRuns` for information. Its completed prefix remains eligible.
+Exit 2 flags runs or transactions needing attention. A missing
 local commit can leave a transaction unresolved. A torn readback blocks
 publication because it may contain contrary evidence. Inspect the named run
 in private storage before resuming.

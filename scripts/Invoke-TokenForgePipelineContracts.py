@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 
+sys.dont_write_bytecode = True
 runner = import_module('Invoke-TokenForgeOfflineReviewValidation')
 SUITES = (
     'CatalogCandidateImport', 'AppIdBatchReview', 'PublicIngestionContracts',
@@ -27,6 +28,11 @@ def run_suite(name):
 
 
 if __name__ == '__main__':
+    # This runner can also be invoked directly. Fixtures push to disposable local remotes.
+    for key in tuple(os.environ):
+        if key.startswith('GIT_'):
+            del os.environ[key]
+    os.environ.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT='0')
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     # Keep fixture and subprocess output out of the machine-readable report.
     with os.fdopen(os.dup(sys.stdout.fileno()), 'w') as output:

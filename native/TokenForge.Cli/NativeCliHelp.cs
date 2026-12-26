@@ -62,8 +62,9 @@ internal static class NativeCliHelp
         Returns JSON. Looks up the exact application ID in verified entries by default.
         Use --include-non-verified to include the other partition.
         Use --evidence-summary to show snapshot trust and evidence availability.
-        For scope evidence, also pass --resource GUID and --public-scope-export PATH
-        with a version 2 --trusted-manifest.
+        For scope evidence, also pass --resource GUID and one of the following inputs
+          --public-scope-export PATH with a version 2 --trusted-manifest
+          --private-scope-audit PATH with a version 3 --trusted-manifest
         """;
 
     private static readonly string GetMany = $$"""
@@ -91,24 +92,29 @@ internal static class NativeCliHelp
     private const string Mcp = """
         tokenforge catalog mcp --snapshot DIRECTORY --revision REVISION
           [--trusted-manifest PATH] [--authorized-client-id GUID] [--structured-catalog-results]
+          [--public-scope-export PATH | --private-scope-audit PATH]
           [--batch-catalog-lookups] [--evidence-summary]
 
         Serves the snapshot offline over MCP stdio. An authorized client ID enables
-        the configured-client handoff planning tool. Supply --public-scope-export PATH
-        with a version 2 --trusted-manifest to enable get_scope_evidence.
+        the configured-client handoff planning tool. To enable get_scope_evidence,
+        supply a public export with a version 2 trusted manifest or a private audit
+        with a version 3 trusted manifest.
         Use --structured-catalog-results with clients that consume structuredContent
         to omit the duplicate JSON text from catalog search and lookup results.
         Use --batch-catalog-lookups to expose get_applications for 1–25 known AppIds.
+        With scope evidence loaded, that flag also enables get_scope_evidence_batch
+        for 1–25 application/resource pairs.
         Use --evidence-summary to label trust and evidence availability in exact lookups.
         """;
 
     private const string Check = """
         tokenforge catalog check --snapshot DIRECTORY --revision REVISION
-          [--trusted-manifest PATH] [--public-scope-export PATH] [--json]
+          [--trusted-manifest PATH] [--public-scope-export PATH | --private-scope-audit PATH] [--json]
 
         Loads the local snapshot as MCP would, then exits. Returns a JSON summary
         with the revision, application counts, manifest validation and scope evidence status.
         A public scope export requires a version 2 trusted manifest.
+        A private scope audit requires a version 3 trusted manifest.
         """;
 
     private const string StorageSnapshot = """

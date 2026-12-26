@@ -30,6 +30,13 @@ internal static class NativePublishedCatalogCommand
         var pairs = new List<(Guid AppId, Guid ResourceId)>();
         var scopes = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? repeatable = args[1] switch
+        {
+            "search" => "--scope",
+            "get-many" => "--id",
+            "get-scope-many" => "--pair",
+            _ => null
+        };
         string ReadValue(ref int index)
         {
             if (++index >= args.Length || string.IsNullOrWhiteSpace(args[index]) ||
@@ -47,10 +54,10 @@ internal static class NativePublishedCatalogCommand
                 throw new NativeCatalogArgumentException("Catalog check accepts --snapshot, --revision, and optional --trusted-manifest, --public-scope-export, --private-scope-audit, and --json.");
             if (mcp && option is not ("--snapshot" or "--revision" or "--trusted-manifest" or "--authorized-client-id" or "--public-scope-export" or "--private-scope-audit" or "--structured-catalog-results" or "--batch-catalog-lookups" or "--evidence-summary"))
                 throw new NativeCatalogArgumentException("MCP accepts --snapshot, --revision, and optional --trusted-manifest, --authorized-client-id, --public-scope-export, --private-scope-audit, --structured-catalog-results, --batch-catalog-lookups, and --evidence-summary.");
-            if (!seen.Add(option) && option != "--scope" && !(batch && option == "--id") && !(scopeBatch && option == "--pair"))
-                throw new NativeCatalogArgumentException(scopeBatch ? "An option may only be specified once, except --pair." : batch
-                    ? "An option may only be specified once, except --id."
-                    : "An option may only be specified once, except --scope.");
+            if (!seen.Add(option) && option != repeatable)
+                throw new NativeCatalogArgumentException(repeatable == null
+                    ? "An option may only be specified once."
+                    : $"An option may only be specified once, except {repeatable}.");
             if (option == "--include-non-verified")
             {
                 includeNonVerified = true;
@@ -101,7 +108,7 @@ internal static class NativePublishedCatalogCommand
                     break;
                 case "--name" when !detail && !batch: name = ReadValue(ref i); break;
                 case "--resource" when !batch: resource = ParseGuid(ReadValue(ref i)); break;
-                case "--scope" when !detail && !batch: scopes.Add(ReadValue(ref i)); break;
+                case "--scope" when search: scopes.Add(ReadValue(ref i)); break;
                 case "--tenancy-evidence" when !detail && !batch:
                     tenancy = ReadTenancy(ReadValue(ref i)) ?? throw new NativeCatalogArgumentException("Invalid --tenancy-evidence filter.");
                     break;
@@ -276,7 +283,7 @@ internal static class NativePublishedCatalogCommand
         }
 
         if (!check)
-            return NativeCatalogMcpServer.Run(catalog, authorizedClient, structuredCatalogResults, batchCatalogLookups, evidenceSummary);
+            return NativeCatalogMcpServer.Run(catalog, authorizedClient, structuredCatalogResults, batchCatalogLookups, evidenceSummary, privateAudit: privateScopeAudit != null);
 
         Console.WriteLine(JsonSerializer.Serialize(new
         {

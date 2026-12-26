@@ -24,6 +24,12 @@ For your own snapshot, pass its directory and full 40-character revision to
 as `trusted_manifest` to verify the requested revision and all three files on
 every query.
 
+Use the native `catalog check` command for a separate validation step.
+The [interface comparison](../docs/a1-catalog-search.md#catalog-capabilities-by-interface)
+lists the supported operations and limits. Native `catalog get-many` accepts
+up to 100 IDs. Python, PowerShell and MCP accept up to 25. PowerShell search
+also limits `-Scope` to 64 filters of up to 256 characters each.
+
 Search and single lookup return the CLI's v1 result as a dictionary. Empty results
 have `Count` set to zero and `Applications` set to an empty list.
 A nonzero exit raises `subprocess.CalledProcessError`. Invalid result JSON,
@@ -95,7 +101,20 @@ batch = catalog.get_scope_evidence_batch(
 )
 ```
 
-Pass `private_scope_audit` to use a local private audit. Each entry has an
+Supply 1–25 pairs. For one pair, use a one-element list, equivalent to a
+native scoped `catalog get --id APP_GUID --resource RESOURCE_GUID`. With a
+trusted v3 manifest, query a reviewed private audit as follows.
+
+```python
+row = catalog.get_scope_evidence_batch(
+    [(first_app_id, resource_id)],
+    private_scope_audit=audit_path,
+    evidence_summary=True,
+)["Results"][0]
+```
+
+Choose exactly one of `public_scope_export` and `private_scope_audit`.
+Keep private audit results local to trusted consumers. Each entry has an
 `AppId`, `ResourceId`, and `Result`. The batch preserves the input order,
 duplicates, and empty evidence for misses.
 

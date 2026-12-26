@@ -226,10 +226,11 @@ function Find-TokenForgeApplicationEvidence {
             $arguments += @('--offset', $Offset.ToString([Globalization.CultureInfo]::InvariantCulture))
             if (!$PageSize) { $PageSize = 25 }
         }
+        $expectedAppId = if ($operation -eq 'get') { $AppId.ToString() }
         return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments `
             -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset -Projection $Projection `
             -EvidenceSummary:$EvidenceSummary -ManifestExpected:($PSBoundParameters.ContainsKey('TrustedManifestPath')) `
-            -BatchAppIds $AppIds -BatchScopePairs $ScopePairs -PrivateScopeAuditExpected:([bool]$PrivateScopeAuditPath)
+            -ExpectedAppId $expectedAppId -BatchAppIds $AppIds -BatchScopePairs $ScopePairs -PrivateScopeAuditExpected:([bool]$PrivateScopeAuditPath)
     }
     if ($Scope -cmatch '[:/]') {
         throw 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'

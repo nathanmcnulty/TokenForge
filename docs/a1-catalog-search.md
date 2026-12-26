@@ -71,6 +71,22 @@ if ($null -ne $page.NextOffset) {
 
 See the [Python catalog example](../python/README.md#browse-compact-pages).
 
+### Catalog capabilities by interface
+
+| Operation | Native CLI | Python | PowerShell | MCP |
+| --- | --- | --- | --- | --- |
+| Validate inputs only | `catalog check` | Use CLI | Use CLI | Checked at startup |
+| Exact application | `get --id` | `get_application` | `-Lookup -AppId` | `get_application` |
+| Application batch | `get-many`, 1–100 IDs | `get_applications`, 1–25 | `-AppIds`, 1–25 | `get_applications`, 1–25 |
+| Single scope pair | `get --id … --resource …` | One-pair batch | One-pair batch | `get_scope_evidence` |
+| Scope batch, 1–25 pairs | `get-scope-many` | `get_scope_evidence_batch` | `-ScopePairs` | `get_scope_evidence_batch` |
+
+PowerShell search accepts 1–64 filters when you supply `-Scope`, each up to
+256 characters. Search filters published claims. To retrieve observations,
+use a [pinned scope input](#look-up-dated-anonymous-scope-evidence).
+Start [MCP](a2-catalog-mcp.md#tool-reference) with `--batch-catalog-lookups`
+to enable either batch tool.
+
 ### Look up several AppIDs in one command
 
 ```sh
@@ -229,6 +245,28 @@ The export is limited to 64 MiB. Startup checks the digest and validates every
 row before serving results. Omit the export and use a version 1 manifest or
 caller-labelled mode for existing application lookups and tool discovery.
 
+### Private audits and scope batches
+
+For a reviewed local audit (format v1 or v2), use `--private-scope-audit PATH`
+with an independently trusted v3 manifest. Keep the same three `Files` entries
+and pin the audit bytes with `PrivateAuditSha256`. Choose exactly one evidence
+input per invocation. Pass the same manifest and evidence options to
+`catalog check`, single-pair `catalog get`, or `catalog get-scope-many`.
+
+```sh
+tokenforge catalog get-scope-many --snapshot ./snapshot --revision "$revision" \
+  --trusted-manifest /trusted/private.json --private-scope-audit ./audit.json \
+  --pair "$appId/$resourceId" --pair "$otherAppId/$resourceId" --evidence-summary
+```
+
+Repeat `--pair APP_GUID/RESOURCE_GUID` for 1–25 non-empty GUID pairs. Each
+`Results` row contains `AppId`, `ResourceId`, and `Result` in request order,
+including duplicates and misses. For public batches use the v2 manifest and
+`--public-scope-export` instead. Add `--evidence-summary` to either lookup
+to distinguish a missing pair from a pair with consent events alone.
+Private results use schema 2 and include an `Audit` object. Keep these
+results local to trusted clients.
+
 ## .NET catalog API
 
 Add the `TokenForge.Catalog` package from your local candidate feed to a
@@ -270,13 +308,20 @@ Find-TokenForgeApplicationEvidence @catalog -Lookup -AppId $appId
 Find-TokenForgeApplicationEvidence @catalog -Name 'Example' -ResourceId $resourceId -Scope 'Read','Write'
 ```
 
-Omit `TrustedManifestPath` to use caller-labelled mode. Published snapshot queries return one structured result with `SchemaVersion`,
+Omit `TrustedManifestPath` for caller-labelled application queries.
+Application search and single lookup return one structured result with `SchemaVersion`,
 `CatalogRevision`, `Count`, and `Applications`. An empty result has a count of
 zero and an empty applications array. Use `-IncludeNonVerified` to include
 the non-verified partition and `-TenancyEvidence` to filter searches by the
 recorded owner tenancy evidence. Query failures are terminating errors.
 PowerShell limits the subprocess response to 128 MiB while reading it.
 Use a smaller page if a search reaches that limit.
+
+For scope evidence, set `TrustedManifestPath` in `$catalog` to the appropriate
+manifest. Supply `-ScopePairs "$appId/$resourceId"` with either
+`-PublicScopeExportPath ./scopes.json` (v2) or `-PrivateScopeAuditPath ./audit.json`
+(v3). Use a string array for several pairs. Add `-EvidenceSummary` for the
+status fields on each result.
 
 Use `-Path` for the application ledger, where `-MaxAgeHours` controls
 freshness and `-ObservationPath` accepts anonymous scope exports.

@@ -7,6 +7,17 @@
     "SchemaVersion": {"const": 1},
     "CatalogRevision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "Count": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "EvidenceSummary": {
+      "type": "object",
+      "required": ["SnapshotTrust", "LookupStatus", "TokenScopeStatus", "TenantConsentStatus"],
+      "properties": {
+        "SnapshotTrust": {"enum": ["manifestVerified", "callerLabelled"]},
+        "LookupStatus": {"enum": ["matched", "noMatchInSelectedPartition"]},
+        "TokenScopeStatus": {"const": "scopeEvidenceNotRequested"},
+        "TenantConsentStatus": {"const": "scopeEvidenceNotRequested"}
+      },
+      "additionalProperties": false
+    },
     "Applications": {
       "type": "array",
       "items": {

@@ -51,8 +51,10 @@ executable, revision, and input paths that the client will use.
 ```
 
 The practice snapshot reports three verified applications. If the client will
-use `--trusted-manifest` or `--public-scope-export`, pass those options to the
-check too. It runs the same input checks as MCP startup and prints a summary
+use `--trusted-manifest`, pass it to the check too, along with any pinned
+scope input. Choose `--public-scope-export PATH` with a v2 manifest or
+`--private-scope-audit PATH` with a v3 manifest. The check runs the same
+input checks as MCP startup and prints a summary
 without starting a server.
 
 Configure a stdio server with this command and argument array, using absolute
@@ -125,6 +127,12 @@ which carries the MCP messages.
   partition, provenance, observation dates, matching claims and grants,
   and unknown fields.
 
+For a single scope pair, load one pinned scope input at startup, then call
+`get_scope_evidence` with `appId` and `resourceId`. Add `--evidence-summary`
+to the server arguments for status fields on `get_application`,
+`get_scope_evidence` and `get_scope_evidence_batch`. See the [interface comparison](a1-catalog-search.md#catalog-capabilities-by-interface)
+for CLI, Python and PowerShell equivalents.
+
 For several known AppIds, append `--batch-catalog-lookups` to the server
 arguments to expose `get_applications`. This request looks up two AppIds.
 
@@ -140,7 +148,9 @@ Each row contains the requested `AppId` and the same evidence object as
 rows exceed 4 MiB, send fewer IDs or use individual lookups.
 
 With a trusted public scope export or private scope audit loaded, the same
-flag also exposes `get_scope_evidence_batch`. Pass 1–25 exact pairs.
+flag also exposes `get_scope_evidence_batch`. Pass 1–25 exact pairs as objects.
+The CLI equivalent is `catalog get-scope-many` with one
+`--pair APP_GUID/RESOURCE_GUID` per pair.
 
 ```json
 {"pairs":[{"appId":"abcdef00-0000-0000-0000-000000000001","resourceId":"00000003-0000-0000-c000-000000000000"}]}
@@ -251,8 +261,9 @@ A1 passed: 2066 verified, 5500 total, 3434 unknown tenancy; exact detail, proven
 ## Extracted-package smoke
 
 Run the synthetic protocol checks with Python 3 and the executable from an extracted
-package. The two Python test files can be copied together to a scratch directory.
-This mode uses generated fixtures and works outside a Git checkout.
+package. Copy `PublishedCatalogMcp.test.py` and `PublishedCatalogSearch.test.py`
+together to a scratch directory. This mode generates all fixtures, including
+the empty public scope export, and works outside a Git checkout.
 
 ```sh
 python3 /path/to/tests/PublishedCatalogMcp.test.py --synthetic-only /path/to/extracted/tokenforge

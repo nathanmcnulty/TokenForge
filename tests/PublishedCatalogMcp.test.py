@@ -459,7 +459,12 @@ def check_transport_budget(executable, snapshot, revision):
     claim = applications["Applications"][app]["Records"]["Discovery///"]["Attributes"]["SourceClaims"][0]
     name = claim["Name"]
     export_path, manifest_path = snapshot / "scopes.json", snapshot / "trusted.json"
-    export_path.write_bytes((FIXTURE.parent / "publication/public-canary/scopes.json").read_bytes())
+    export = {
+        "SchemaVersion": 1,
+        "Observations": [],
+        "Disclaimer": "Observed scopes are session/tenant dependent, not universal consent or guaranteed API access.",
+    }
+    export_path.write_bytes((json.dumps(export, indent=2) + "\n").encode("utf-8"))
 
     def exchange(tool, args, protocol, flags, field, value):
         evidence["Applications"][app]["Extra"] = None if field == "name" else value

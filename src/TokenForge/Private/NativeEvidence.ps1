@@ -87,10 +87,96 @@ function Invoke-TokenForgeNativeJsonProcess {
     }
 }
 
+function Assert-TokenForgePrivateScopeAudit {
+    param($Audit, [string]$AppId, [string]$ResourceId, [int]$ObservationCount)
+
+    $fields = 'Sha256', 'Metadata', 'CatalogVerification', 'PublishedPermissionClaims',
+        'TenantConsentEvidence', 'TokenScopeObservations', 'ScopeSourceSha256'
+    foreach ($field in $fields) {
+        if (!$Audit.Contains($field)) { throw 'Missing private audit field.' }
+    }
+    $hashes = $Audit['ScopeSourceSha256']
+    if ($Audit.psbase.Count -ne $fields.Length -or $Audit['Sha256'] -isnot [string] -or
+        $Audit['Sha256'] -cnotmatch '\A[a-f0-9]{64}\z' -or $hashes -isnot [Collections.IDictionary]) {
+        throw 'Invalid private scope audit.'
+    }
+    $metadata = $Audit['Metadata']
+    $verification = $Audit['CatalogVerification']
+    if (!(($null -eq $metadata -and $null -eq $verification) -or
+          ($metadata -is [Collections.IDictionary] -and $verification -is [Collections.IDictionary]))) {
+        throw 'Invalid private audit client.'
+    }
+    $claims = $Audit['PublishedPermissionClaims']
+    $consent = $Audit['TenantConsentEvidence']
+    $tokens = $Audit['TokenScopeObservations']
+    # A known client can have no audited pair. Grant-only pairs have an empty token array.
+    if ($null -eq $tokens) {
+        if ($null -ne $claims -or $null -ne $consent -or $ObservationCount -or $hashes.psbase.Count) {
+            throw 'Invalid private audit miss.'
+        }
+        return
+    }
+    if ($null -eq $metadata -or $claims -isnot [array] -or $tokens -isnot [array] -or
+        $tokens.Length -ne $ObservationCount -or $consent -isnot [Collections.IDictionary] -or
+        $consent['observations'] -isnot [array]) { throw 'Invalid private audit pair.' }
+    $status = if ($consent['observations'].Length) { 'observed' } else { 'unknown' }
+    if (![object]::Equals($consent['status'], $status) -or (!$tokens.Length -and $status -eq 'unknown')) {
+        throw 'Invalid private audit consent.'
+    }
+    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $tokens) {
+        if ($row -isnot [Collections.IDictionary] -or ![object]::Equals($row['ClientId'], $AppId) -or
+            ![object]::Equals($row['ResourceId'], $ResourceId) -or $row['SourcePath'] -isnot [string] -or
+            !$row['SourcePath'] -or $row.psbase.Count -ne 7 -or
+            ![object]::Equals($row['Evidence'], 'AnonymousTenantTokenObservation') -or
+            $row['SignatureValidated'] -isnot [bool] -or $row['ObservedAt'] -isnot [string] -or
+            $row['Scopes'] -isnot [array]) { throw 'Invalid private audit observation.' }
+        foreach ($scope in $row['Scopes']) {
+            if ($scope -isnot [string] -or $scope -cnotmatch '\A[A-Za-z0-9_.-]{1,256}\z') {
+                throw 'Invalid private audit scope.'
+            }
+        }
+        $null = $paths.Add($row['SourcePath'])
+    }
+    if ($paths.Count -ne $hashes.psbase.Count) { throw 'Invalid private audit sources.' }
+    foreach ($path in $paths) {
+        if ($hashes[$path] -isnot [string] -or $hashes[$path] -cnotmatch '\A[a-fA-F0-9]{64}\z') {
+            throw 'Invalid private audit source hash.'
+        }
+    }
+}
+
+function Assert-TokenForgeScopeSummary {
+    param($Detail)
+
+    $audit = $Detail['Audit']
+    if ($null -eq $audit) {
+        $token = 'noMatchInSuppliedExport'
+        $consent = 'consentEvidenceNotSupplied'
+    } elseif ($null -eq $audit['TokenScopeObservations']) {
+        $token = $consent = 'outsideSuppliedAudit'
+    } else {
+        $token = 'noMatchInSuppliedAudit'
+        $consent = if ($audit['TenantConsentEvidence']['status'] -ceq 'observed') { 'observed' } else { 'noMatchInSuppliedAudit' }
+    }
+    if ($Detail['AnonymousObservations'].Length) { $token = 'observed' }
+    $lookup = if ($Detail['PublishedClaims']['Count'] -or $token -eq 'observed' -or $consent -eq 'observed') {
+        'matched'
+    } else { 'noMatchInSuppliedEvidence' }
+    $summary = $Detail['EvidenceSummary']
+    if ($summary -isnot [Collections.IDictionary] -or $summary.psbase.Count -ne 4 -or
+        ![object]::Equals($summary['SnapshotTrust'], 'manifestVerified') -or
+        ![object]::Equals($summary['LookupStatus'], $lookup) -or
+        ![object]::Equals($summary['TokenScopeStatus'], $token) -or
+        ![object]::Equals($summary['TenantConsentStatus'], $consent)) {
+        throw 'Invalid scope evidence summary.'
+    }
+}
+
 function Invoke-TokenForgePublishedCatalog {
     param([string]$NativeExecutablePath, [string[]]$ArgumentList, [string]$CatalogRevision,
         [int]$PageSize, [int]$Offset, [string]$Projection, [switch]$EvidenceSummary, [switch]$ManifestExpected,
-        [guid[]]$BatchAppIds, [string[]]$BatchScopePairs, [switch]$PrivateScopeAuditExpected)
+        [string]$ExpectedAppId, [guid[]]$BatchAppIds, [string[]]$BatchScopePairs, [switch]$PrivateScopeAuditExpected)
 
     $file = Get-Item -LiteralPath $NativeExecutablePath -ErrorAction SilentlyContinue
     if ($file -isnot [IO.FileInfo]) {
@@ -105,6 +191,9 @@ function Invoke-TokenForgePublishedCatalog {
         $isBatch = $null -ne $BatchAppIds -and $BatchAppIds.Length -gt 0
         $isScopeBatch = $null -ne $BatchScopePairs -and $BatchScopePairs.Length -gt 0
         $depth = if ($isBatch -or $isScopeBatch) { 67 } else { 64 }
+        # Reject duplicate keys at every level before ConvertFrom-Json can collapse them.
+        $options = [Text.Json.JsonDocumentOptions]@{ MaxDepth = $depth; AllowDuplicateProperties = $false }
+        [Text.Json.JsonDocument]::Parse($json, $options).Dispose()
         $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth $depth -DateKind String -NoEnumerate -ErrorAction Stop
         if ($result -isnot [Collections.IDictionary] -or
             $result['SchemaVersion'] -isnot [long] -or $result['SchemaVersion'] -ne 1 -or
@@ -137,15 +226,16 @@ function Invoke-TokenForgePublishedCatalog {
                     if ($PrivateScopeAuditExpected) {
                         if ($detail['Audit'] -isnot [Collections.IDictionary] -or !$detail.Contains('PublicScopeExportSha256') -or
                             $null -ne $detail['PublicScopeExportSha256']) { throw 'Invalid private scope audit result.' }
-                    } elseif ($detail.Contains('Audit') -or $detail['PublicScopeExportSha256'] -cnotmatch '^[a-f0-9]{64}$') {
+                        Assert-TokenForgePrivateScopeAudit $detail['Audit'] $expectedId $expectedResource $detail['AnonymousObservations'].Length
+                    } elseif ($detail.Contains('Audit') -or $detail['PublicScopeExportSha256'] -isnot [string] -or
+                        $detail['PublicScopeExportSha256'] -cnotmatch '\A[a-f0-9]{64}\z') {
                         throw 'Invalid public scope export result.'
                     }
                     foreach ($observation in $detail['AnonymousObservations']) {
                         if ($observation -isnot [Collections.IDictionary] -or $observation['ClientId'] -cne $expectedId -or
                             $observation['ResourceId'] -cne $expectedResource) { throw 'Invalid scope observation pair.' }
                     }
-                    if ($EvidenceSummary -and ($detail['EvidenceSummary'] -isnot [Collections.IDictionary] -or
-                        $detail['EvidenceSummary']['SnapshotTrust'] -cne 'manifestVerified')) { throw 'Invalid scope evidence summary.' }
+                    if ($EvidenceSummary -or $detail.Contains('EvidenceSummary')) { Assert-TokenForgeScopeSummary $detail }
                     $detail = $detail['PublishedClaims']
                 }
                 if ($detail -isnot [Collections.IDictionary] -or $detail['SchemaVersion'] -isnot [long] -or
@@ -168,6 +258,7 @@ function Invoke-TokenForgePublishedCatalog {
         }
         $count = $result['Count']
         $length = $result['Applications'].Length
+        if ($ExpectedAppId -and $count -gt 1) { throw 'Invalid exact lookup count.' }
         if ($PageSize) {
             $expectedLength = [Math]::Min([long]$PageSize, [Math]::Max(0L, $count - $Offset))
             $expectedNext = if ($Offset + $expectedLength -lt $count) { $Offset + $expectedLength }
@@ -188,6 +279,7 @@ function Invoke-TokenForgePublishedCatalog {
         }
         foreach ($application in $result['Applications']) {
             if ($application -isnot [Collections.IDictionary] -or
+                ($ExpectedAppId -and ![object]::Equals($application['AppId'], $ExpectedAppId)) -or
                 $application[$expected] -isnot [array] -or $application.Contains($unexpected)) {
                 throw 'Invalid catalog result projection.'
             }

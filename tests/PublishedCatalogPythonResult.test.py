@@ -49,6 +49,82 @@ class CatalogResultTests(unittest.TestCase):
         stdout = json.dumps(self.envelope, ensure_ascii=False).encode("utf-8")
         self.assertEqual(self.query(stdout), self.envelope)
 
+    def test_exact_lookup_checks_identity_and_cardinality(self):
+        app = "abcdef00-0000-0000-0000-000000000001"
+        hit = dict(AppId=app, MatchingEvidence=[])
+        for rows in ([], [hit], [hit, hit], [dict(hit, AppId=app[:-1] + "2")], [{"MatchingEvidence": []}]):
+            result = dict(self.envelope, Count=len(rows), Applications=rows)
+            with self.subTest(rows=rows), patch("tokenforge_catalog._run_catalog", return_value=json.dumps(result).encode()):
+                if rows in ([], [hit]):
+                    self.assertEqual(self.catalog.get_application(app.upper()), result)
+                else:
+                    with self.assertRaises(CatalogResultError):
+                        self.catalog.get_application(app)
+
+    def test_scope_summaries_and_private_audit(self):
+        app = "abcdef00-0000-0000-0000-000000000001"
+        resource = "abcdef00-0000-0000-0000-000000000002"
+        catalog = PublishedCatalog("snapshot", REVISION, executable="tokenforge", trusted_manifest="manifest.json")
+        pair = dict(AppId=app, ResourceId=resource)
+        detail = dict(pair, SchemaVersion=1, CatalogRevision=REVISION, PublicScopeExportSha256="1" * 64,
+                      PublishedClaims=dict(self.envelope, Count=0, Applications=[]), AnonymousObservations=[])
+
+        def check(result, valid=True, summary=True):
+            batch = dict(SchemaVersion=1, CatalogRevision=REVISION, Results=[dict(pair, Result=result)])
+            options = ({"private_scope_audit": "audit.json"} if result["SchemaVersion"] == 2
+                       else {"public_scope_export": "scopes.json"})
+            with self.subTest(result=result), patch("tokenforge_catalog._run_catalog", return_value=json.dumps(batch).encode()):
+                def query():
+                    return catalog.get_scope_evidence_batch([(app, resource)], evidence_summary=summary, **options)
+                if valid:
+                    self.assertEqual(query(), batch)
+                else:
+                    with self.assertRaises(CatalogResultError):
+                        query()
+
+        miss = dict(SnapshotTrust="manifestVerified", LookupStatus="noMatchInSuppliedEvidence",
+                    TokenScopeStatus="noMatchInSuppliedExport", TenantConsentStatus="consentEvidenceNotSupplied")
+        check(dict(detail, EvidenceSummary=miss))
+        for key in miss:
+            check(dict(detail, EvidenceSummary=dict(miss, **{key: "observed"})), False)
+        check(dict(detail, EvidenceSummary={"SnapshotTrust": "manifestVerified"}), False)
+        claims = dict(self.envelope, Applications=[dict(AppId=app, MatchingEvidence=[])])
+        check(dict(detail, PublishedClaims=claims, EvidenceSummary=dict(miss, LookupStatus="matched")))
+
+        audit = dict(Sha256="a" * 64, Metadata=None, CatalogVerification=None, PublishedPermissionClaims=None,
+                     TenantConsentEvidence=None, TokenScopeObservations=None, ScopeSourceSha256={})
+        outside = dict(miss, TokenScopeStatus="outsideSuppliedAudit", TenantConsentStatus="outsideSuppliedAudit")
+        private = dict(detail, SchemaVersion=2, PublicScopeExportSha256=None, Audit=audit)
+        check(dict(private, EvidenceSummary=outside))
+        check(dict(private, EvidenceSummary=miss), False)
+        check(dict(private, Audit={}), False, summary=False)
+        client = dict(audit, Metadata={}, CatalogVerification={})
+        check(dict(private, Audit=client, EvidenceSummary=outside))
+
+        event = dict(Activity="Consent to application", ObservedAt="2026-01-01T00:00:00.0000000Z",
+                     ScopesBefore=None, ScopesAfter=["Read"], AddedScopes=None, RemovedScopes=None,
+                     source=dict(kind="operatorReviewedTenantGrantAudit", sha256="7" * 64))
+        grant = dict(client, PublishedPermissionClaims=[], TokenScopeObservations=[],
+                     TenantConsentEvidence={"status": "observed", "observations": [event]})
+        summary = dict(miss, LookupStatus="matched", TokenScopeStatus="noMatchInSuppliedAudit",
+                       TenantConsentStatus="observed")
+        check(dict(private, Audit=grant, EvidenceSummary=summary))
+        check(dict(private, Audit=grant, EvidenceSummary=dict(summary, LookupStatus=miss["LookupStatus"])), False)
+
+        observation = dict(ClientId=app, ResourceId=resource, ObservedAt="2026-01-01T00:00:00Z",
+                           Scopes=["Read"], Evidence="AnonymousTenantTokenObservation", SignatureValidated=False)
+        token = dict(grant, TokenScopeObservations=[dict(observation, SourcePath="source")],
+                     ScopeSourceSha256={"source": "B" * 64}, TenantConsentEvidence={"status": "unknown", "observations": []})
+        observed = dict(private, AnonymousObservations=[observation], Audit=token,
+                        EvidenceSummary=dict(summary, TokenScopeStatus="observed", TenantConsentStatus="noMatchInSuppliedAudit"))
+        check(observed)
+        for change in (dict(Sha256="bad"), dict(Metadata=[]), dict(CatalogVerification=None),
+                       dict(PublishedPermissionClaims={}), dict(TokenScopeObservations=[None]),
+                       dict(TokenScopeObservations=[dict(observation, SourcePath="source", Scopes=[None])]),
+                       dict(TenantConsentEvidence={"status": "observed", "observations": []}),
+                       dict(ScopeSourceSha256={"source": "bad"}), dict(ScopeSourceSha256=[])):
+            check(dict(observed, Audit=dict(token, **change)), False)
+
     def test_scope_batch_rejects_misbound_nested_results(self):
         app = "abcdef00-0000-0000-0000-000000000001"
         resource = "abcdef00-0000-0000-0000-000000000002"

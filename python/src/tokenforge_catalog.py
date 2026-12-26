@@ -178,14 +178,18 @@ class PublishedCatalog:
                 raise ValueError("offset must be a non-negative 32-bit integer")
             options.extend(("--offset", str(offset)))
         page = None if page_size is None and offset is None else (page_size or 25, offset or 0)
-        return self._query("search", options, include_non_verified, page, projection)
+        result = self._read_result("search", options, include_non_verified)
+        self._validate_result(result, page, projection, False)
+        return result
 
     def get_application(self, app_id, *, include_non_verified=False, evidence_summary=False):
         """Return the CLI's v1 result for an exact application ID."""
         options = ["--id", app_id]
         if evidence_summary:
             options.append("--evidence-summary")
-        return self._query("get", options, include_non_verified, evidence_summary=evidence_summary)
+        result = self._read_result("get", options, include_non_verified)
+        self._validate_result(result, None, "full", evidence_summary, expected_id=app_id.strip().lower())
+        return result
 
     def get_applications(self, app_ids, *, include_non_verified=False):
         """Return up to 25 exact lookups in one call, preserving order, duplicates and misses."""
@@ -206,9 +210,7 @@ class PublishedCatalog:
             if not isinstance(row, dict) or row.get("AppId") != expected:
                 raise CatalogResultError("Catalog batch result does not match the requested AppId")
             detail = row.get("Result")
-            self._validate_result(detail, None, "full", False)
-            if detail["Count"] > 1 or any(app.get("AppId") != expected for app in detail["Applications"]):
-                raise CatalogResultError("Catalog batch lookup returned an unexpected application")
+            self._validate_result(detail, None, "full", False, expected_id=expected)
         return batch
 
     def get_scope_evidence_batch(self, pairs, *, public_scope_export=None, private_scope_audit=None,
@@ -255,13 +257,72 @@ class PublishedCatalog:
             for observation in observations:
                 self._validate_scope_pair(observation, pair, keys=("ClientId", "ResourceId"))
             claims = detail.get("PublishedClaims")
-            self._validate_result(claims, None, "full", False)
-            if claims["Count"] > 1 or any(app.get("AppId") != pair[0] for app in claims["Applications"]):
-                raise CatalogResultError("Scope evidence returned an unexpected application")
-            summary = detail.get("EvidenceSummary")
-            if evidence_summary and (not isinstance(summary, dict) or summary.get("SnapshotTrust") != "manifestVerified"):
-                raise CatalogResultError("Invalid scope evidence summary")
+            self._validate_result(claims, None, "full", False, expected_id=pair[0])
+            if private:
+                self._validate_audit(audit, pair, len(observations))
+            if evidence_summary or "EvidenceSummary" in detail:
+                self._validate_scope_summary(detail.get("EvidenceSummary"), claims["Count"], observations, audit)
         return batch
+
+    @staticmethod
+    def _validate_scope_summary(summary, count, observations, audit):
+        if audit is None:
+            token, consent = "noMatchInSuppliedExport", "consentEvidenceNotSupplied"
+        elif audit["TokenScopeObservations"] is None:
+            token = consent = "outsideSuppliedAudit"
+        else:
+            token = "noMatchInSuppliedAudit"
+            consent = ("observed" if audit["TenantConsentEvidence"]["status"] == "observed"
+                       else "noMatchInSuppliedAudit")
+        matched = count or observations or consent == "observed"
+        if summary != {
+                "SnapshotTrust": "manifestVerified",
+                "LookupStatus": "matched" if matched else "noMatchInSuppliedEvidence",
+                "TokenScopeStatus": "observed" if observations else token,
+                "TenantConsentStatus": consent}:
+            raise CatalogResultError("Invalid scope evidence summary")
+
+    @classmethod
+    def _validate_audit(cls, audit, pair, observation_count):
+        if (audit.keys() != {"Sha256", "Metadata", "CatalogVerification", "PublishedPermissionClaims",
+                             "TenantConsentEvidence", "TokenScopeObservations", "ScopeSourceSha256"}
+                or not isinstance(audit["Sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", audit["Sha256"])
+                or not isinstance(audit["ScopeSourceSha256"], dict)):
+            raise CatalogResultError("Invalid private scope audit")
+        metadata, verification = audit["Metadata"], audit["CatalogVerification"]
+        if not ((metadata is None and verification is None)
+                or (isinstance(metadata, dict) and isinstance(verification, dict))):
+            raise CatalogResultError("Invalid private audit client")
+
+        claims, consent = audit["PublishedPermissionClaims"], audit["TenantConsentEvidence"]
+        tokens, hashes = audit["TokenScopeObservations"], audit["ScopeSourceSha256"]
+        # A client can be known even when the requested pair is outside the audit.
+        if tokens is None:
+            if claims is not None or consent is not None or observation_count or hashes:
+                raise CatalogResultError("Invalid private audit miss")
+            return
+        if (metadata is None or not isinstance(claims, list) or not isinstance(tokens, list)
+                or len(tokens) != observation_count or not isinstance(consent, dict)
+                or not isinstance(consent.get("observations"), list)
+                or consent.get("status") != ("observed" if consent["observations"] else "unknown")
+                or not (tokens or consent["observations"])):
+            raise CatalogResultError("Invalid private audit pair")
+        paths = set()
+        for row in tokens:
+            cls._validate_scope_pair(row, pair, keys=("ClientId", "ResourceId"))
+            path = row.get("SourcePath")
+            if (len(row) != 7 or not isinstance(path, str) or not path
+                    or row.get("Evidence") != "AnonymousTenantTokenObservation"
+                    or not isinstance(row.get("SignatureValidated"), bool)
+                    or not isinstance(row.get("ObservedAt"), str)
+                    or not isinstance(row.get("Scopes"), list)
+                    or any(not isinstance(scope, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", scope)
+                           for scope in row["Scopes"])):
+                raise CatalogResultError("Invalid private audit observation")
+            paths.add(path)
+        if paths != hashes.keys() or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value)
+                                         for value in hashes.values()):
+            raise CatalogResultError("Invalid private audit source hashes")
 
     @staticmethod
     def _validate_scope_pair(row, pair, *, keys=("AppId", "ResourceId")):
@@ -296,12 +357,7 @@ class PublishedCatalog:
         if type(version) is not int or version != expected:
             raise CatalogResultError("Unsupported catalog result schema version")
 
-    def _query(self, operation, options, include_non_verified, page=None, projection="full", evidence_summary=False):
-        result = self._read_result(operation, options, include_non_verified)
-        self._validate_result(result, page, projection, evidence_summary)
-        return result
-
-    def _validate_result(self, result, page, projection, evidence_summary):
+    def _validate_result(self, result, page, projection, evidence_summary, *, expected_id=None):
         self._validate_version(result)
         count = result.get("Count")
         applications = result.get("Applications")
@@ -311,6 +367,8 @@ class PublishedCatalog:
                 or not isinstance(applications, list)
                 or any(not isinstance(row, dict) for row in applications)):
             raise CatalogResultError("Invalid catalog result envelope")
+        if expected_id is not None and (count > 1 or any(row.get("AppId") != expected_id for row in applications)):
+            raise CatalogResultError("Catalog lookup returned an unexpected application")
         if page is None:
             if count != len(applications):
                 raise CatalogResultError("Invalid catalog result envelope")

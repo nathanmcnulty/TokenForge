@@ -274,6 +274,28 @@ class CatalogCandidateTests(unittest.TestCase):
                  'captureSha256': OLD_HASH, 'values': [TARGET]},
             ])
 
+    def test_nullable_resource_grants_keep_scope_sets_separate(self):
+        stamps = self.observations()
+        stamps['roadtools'].update(revision=NEW_REVISION, sha256=NEW_HASH)
+        known = {'ResourceId': TARGET, 'Scopes': ['A']}
+        unknown = {'ResourceId': None, 'Scopes': ['B', 'A']}
+        prior = dict(claim('roadtools', 'App'), Grants=[known, unknown])
+        current = dict(prior, Grants=[dict(unknown, Scopes=['A', 'B']), known])
+
+        def replay():
+            return delta.compare(self.nonverified, stamps, lambda: {NONVERIFIED: [prior]},
+                                 lambda *_: projection({NONVERIFIED: [current]}))
+
+        result = replay()
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['sources']['roadtools']['provenanceChanges'], [])
+        current['Grants'][0]['Scopes'] = ['B']
+        change, = replay()['fieldChanges']
+        self.assertEqual(change['removedValues'], [{'ResourceId': None, 'Scope': 'A'}])
+        for invalid in (dict(unknown, Scopes=[None]), dict(unknown, ResourceId=42)):
+            current['Grants'][0] = invalid
+            self.assertEqual(replay()['coverageGaps'], {'roadtools': 'InvalidCapture'})
+
     def test_field_changes_treat_scopes_as_resource_scoped_sets(self):
         stamps = self.observations()
         stamps['roadtools'].update(revision=NEW_REVISION, sha256=NEW_HASH)

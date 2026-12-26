@@ -444,9 +444,10 @@ new applications. It then reconstructs field changes and conflicts using
 unchanged contributors and claim removals, and rejects receipts with differing
 evidence before emitting a backlog.
 
-For an unreconciled addition, use the review handoff above. The separate
-private backlog importer expects a single previous stamp per source and can
-reject transitions whose previous pin comes from `PublicAdditions`.
+For an unreconciled addition, intake checks the previous revision and capture
+hash against the AppId’s admission pin, including pins recovered from older
+pending rows. A rollback to the baseline revision or bytes still requires a
+full comparison while additions are active.
 
 Regenerate older backlog receipts with the updated replay command so new
 applications carry projected claim digests. These checks establish consistency

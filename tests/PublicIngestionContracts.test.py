@@ -4,6 +4,7 @@ from importlib import import_module
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 ingest = import_module('Invoke-TokenForgePublicCatalogIngestion')
 NATIVE = os.getenv('TOKENFORGE_TEST_NATIVE')
+requires_projector = unittest.skipUnless(NATIVE and shutil.which('pwsh'), 'Requires reviewed Linux package and pwsh')
 APP = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 OTHER = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 TIME = '2026-12-01T00:00:00Z'
@@ -28,6 +30,8 @@ def save(path, value):
 
 class PublicIngestion(unittest.TestCase):
     def setUp(self):
+        clean_env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        self.enterContext(patch.dict(os.environ, clean_env, clear=True))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -91,7 +95,7 @@ class PublicIngestion(unittest.TestCase):
         return self.cli('Review-TokenForgeAppIdBatch', '--state', self.root / 'state.sqlite',
                         '--repo', self.repo, '--job', path)
 
-    @unittest.skipUnless(NATIVE, 'Requires reviewed Linux package')
+    @requires_projector
     def test_additive_candidate_replays_and_reviews(self):
         commit = self.ingest()['candidate']
         with self.subTest('unrelated review'):
@@ -101,7 +105,7 @@ class PublicIngestion(unittest.TestCase):
                 self.observe(rows, revision)
                 delta = self.cli('Diff-TokenForgePublicCatalog', '--baseline-repo', self.repo,
                                  '--baseline-commit', commit, '--observations', self.obs,
-                                 '--captures', self.inputs, '--native', NATIVE, '--review')
+                                 '--captures', self.inputs, '--native', NATIVE, '--review', '--backlog-evidence')
                 self.assertEqual(delta['review']['reviewItemCount'], 1)
                 evidence, = delta['review']['reviewItems'][0]['evidence']
                 self.assertEqual(evidence['reason'], 'SourceClaimChanged' if rows else 'SourceClaimRemoved')
@@ -113,8 +117,18 @@ class PublicIngestion(unittest.TestCase):
                                   '--report', str(review['run']))
                 self.assertEqual(report['counts'], {'Unresolved': 2})
                 self.assertEqual(report['cases'][APP]['publicMatches'], [])
+                receipt = self.root / 'delta.json'
+                save(receipt, delta)
+                backlog = self.cli('Import-TokenForgeSignInGapReports', '--catalog-repo', self.repo,
+                                   '--catalog-commit', commit, '--public-delta', receipt,
+                                   '--since', '2026-11-30T00:00:00Z', '--until', TIME)
+                case, = backlog['Cases']
+                transition, = case['PublicClaimChanges']
+                self.assertEqual((case['AppId'], transition['reason']), (APP, evidence['reason']))
+                self.assertEqual((transition['previousRevision'], transition['previousCaptureSha256']),
+                                 ('2'*40, self.pin))
 
-    @unittest.skipUnless(NATIVE, 'Requires reviewed Linux package')
+    @requires_projector
     def test_generated_catalog_passes_discovery_reader(self):
         commit = self.ingest()['candidate']
         doc = json.loads(subprocess.check_output([*self.git, 'show', commit + ':applications.non-verified.json']))
@@ -131,7 +145,7 @@ class PublicIngestion(unittest.TestCase):
                         "$null=[TokenForge.Core.DiscoverySourceClaims]::ReadCatalog([Console]::In.ReadToEnd())"],
                        input=json.dumps(catalog), text=True, cwd=SCRIPTS.parent, check=True, timeout=30)
 
-    @unittest.skipUnless(NATIVE, 'Requires reviewed Linux package')
+    @requires_projector
     def test_limit_is_actionable(self):
         self.observe([dict(ROW, AppId=f'aaaaaaaa-aaaa-aaaa-aaaa-{i:012x}') for i in range(26)], '2')
         result = self.ingest()
@@ -161,7 +175,7 @@ class PublicIngestion(unittest.TestCase):
         self.assertEqual(result, json.loads((self.output / 'result.json').read_bytes()))
         self.assertFalse((self.output / 'candidate.json').exists())
 
-    @unittest.skipUnless(NATIVE, 'Requires reviewed Linux package')
+    @requires_projector
     def test_projector_failure_is_incomplete(self):
         self.observe([{'bad': 'shape'}], '2')
         result = self.ingest(expected=2)

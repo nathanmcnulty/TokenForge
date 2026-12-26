@@ -37,7 +37,7 @@ def utc(value):
 
 
 def claims_for(claims, url):
-    # Match DiscoverySourceClaims' per-resource sets before hashing or comparing.
+    # Preserve the publisher's nullable resource bucket separately from named resources.
     normalized = set()
     for claim in claims:
         if claim['Location'] != url:
@@ -46,12 +46,13 @@ def claims_for(claims, url):
             grants = defaultdict(set)
             for grant in claim['Grants']:
                 if (not isinstance(grant, dict) or grant.keys() != {'ResourceId', 'Scopes'}
-                        or not isinstance(grant['ResourceId'], str) or not isinstance(grant['Scopes'], list)
+                        or (grant['ResourceId'] is not None and not isinstance(grant['ResourceId'], str))
+                        or not isinstance(grant['Scopes'], list)
                         or not all(isinstance(scope, str) for scope in grant['Scopes'])):
                     raise ValueError('Invalid grant claim')
                 grants[grant['ResourceId']].update(grant['Scopes'])
-            claim = dict(claim, Grants=[{'ResourceId': key, 'Scopes': sorted(scopes)}
-                                        for key, scopes in sorted(grants.items())])
+            claim = dict(claim, Grants=[{'ResourceId': key, 'Scopes': sorted(grants[key])}
+                                        for key in sorted(grants, key=canonical)])
         normalized.add(canonical(claim))
     return sorted(normalized)
 
@@ -216,6 +217,23 @@ def has_entra_docs_claim(claims):
     return any(decode(claim).get('Evidence') == 'PublishedEntraDocs' for claim in claims)
 
 
+def comparison_status(old, revision, capture_hash):
+    # Both replay and private intake must account for additions outside the full stamp.
+    if capture_hash and any(pin['revision'] == revision and pin['sha256'] != capture_hash
+                            for pin in old['additions'].values()):
+        return 'StampConflict'
+    if revision == old['revision']:
+        if capture_hash not in (None, old['sha256']):
+            return 'StampConflict'
+        if not old['additions']:
+            return 'Unchanged'
+    if not capture_hash:
+        return 'NeedsCapture'
+    if capture_hash == old['sha256'] and not old['additions']:
+        return 'RevisionChangedSameContent'
+    return 'Compared'
+
+
 def compare(baseline, observations, load_ledger, project, review_evidence=None, conflict_evidence=None):
     prior = pinned_sources(baseline)
     if not isinstance(observations, dict) or set(observations) - set(prior):
@@ -241,19 +259,9 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
             continue
         item.update(revision=stamp['revision'], checkedAt=stamp['checkedAt'], committedAt=stamp.get('committedAt'))
         capture_hash = stamp.get('sha256')
-        if capture_hash and any(pin['revision'] == stamp['revision'] and pin['sha256'] != capture_hash
-                                for pin in old['additions'].values()):
-            item['status'] = 'StampConflict'
-            continue
-        if stamp['revision'] == old['revision']:
-            if capture_hash not in (None, old['sha256']):
-                item['status'] = 'StampConflict'
-                continue
-            if not old['additions']:
-                item['status'] = 'Unchanged'
-                continue
-        if not capture_hash:
-            item['status'] = 'NeedsCapture'
+        status = comparison_status(old, stamp['revision'], capture_hash)
+        if status not in ('Compared', 'RevisionChangedSameContent'):
+            item['status'] = status
             continue
         try:
             projected = project(name, capture_hash)
@@ -270,8 +278,8 @@ def compare(baseline, observations, load_ledger, project, review_evidence=None, 
         if not projected['projectionComplete'] or (projected['inputRecordCount'] and not current):
             item.update(status='IncompleteProjection', verifiedCaptureSha256=capture_hash)
             continue
-        if capture_hash == old['sha256'] and not old['additions']:
-            item.update(status='RevisionChangedSameContent', verifiedCaptureSha256=capture_hash)
+        if status == 'RevisionChangedSameContent':
+            item.update(status=status, verifiedCaptureSha256=capture_hash)
             continue
         if ledger is None:
             ledger = load_ledger()

@@ -95,6 +95,46 @@ class PrivateIntakeTests(unittest.TestCase):
                 **receipt, 'claimChanges': f.delta.backlog_claim_changes(receipt, evidence),
                 'conflictEvidence': conflicts}
 
+    def test_backlog_uses_legacy_admission_pin_and_refuses_false_shortcuts(self):
+        f = entra.fixtures
+        url = f.URLS['microsoftApps']
+        claim = dict(Location=url, SourceName=url, Evidence='PublishedEntraDocs',
+                     Name='Original', IsResourceCandidate=False)
+        self.nonverified['Applications'][APP] = {
+            'Disposition': 'Pending', 'CatalogRecord': f.record([claim]),
+            'Evidence': dict(EvidenceSource='PublishedEntraDocs', PublicSourceRevision=f.NEW_REVISION,
+                             PublicCaptureSha256=f.NEW_HASH)}
+        self.pin_claims()
+        ledger = f.delta.claim_ledger(self.verified['Applications'], self.nonverified['Applications'])
+        stamps = {name: dict(revision=f.OLD, checkedAt=f.TIME) for name in f.NAMES}
+        stamps['microsoftApps'].update(revision='3' * 40, sha256='c' * 64)
+        evidence, conflicts = {}, {}
+        delta = f.delta.compare(self.nonverified, stamps, lambda: ledger,
+                                lambda *_: f.projection({APP: [dict(claim, Name='Renamed')]}),
+                                evidence, conflicts)
+        receipt = dict(delta, format='TokenForgePublicCatalogDelta', schemaVersion=1, baselineCommit=self.commit,
+                       claimChanges=f.delta.backlog_claim_changes(delta, evidence), conflictEvidence=conflicts)
+        result = self.intake('--public-delta', self.write('legacy.json', receipt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        transition, = json.loads(result.stdout)['Cases'][0]['PublicClaimChanges']
+        self.assertEqual((transition['previousRevision'], transition['previousCaptureSha256']),
+                         (f.NEW_REVISION, f.NEW_HASH))
+        for field, value in [('previousRevision', f.OLD), ('previousCaptureSha256', f.OLD_HASH)]:
+            forged = copy.deepcopy(receipt)
+            forged['claimChanges'][0][field] = value
+            self.assert_refused(forged)
+
+        for status in ('Unchanged', 'RevisionChangedSameContent'):
+            forged = dict(receipt, sources=copy.deepcopy(receipt['sources']), claimChanges=[],
+                          conflictEvidence={}, fieldChanges=[])
+            stamp = forged['sources']['microsoftApps']
+            del stamp['provenanceChanges']
+            stamp.update(status=status, verifiedCaptureSha256=f.OLD_HASH)
+            if status == 'Unchanged':
+                stamp.update(revision=f.OLD)
+                del stamp['verifiedCaptureSha256']
+            self.assert_refused(forged)
+
     def test_backlog_ranks_public_evidence_and_joins_matching_observations(self):
         observed = '11111111-1111-1111-1111-111111111111'
         more_observed = '22222222-2222-2222-2222-222222222222'

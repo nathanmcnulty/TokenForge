@@ -209,8 +209,7 @@ def transition_inventory(delta, prior, ledger):
         capture = stamp.get('verifiedCaptureSha256', old['sha256'])
         require(stamp['url'] == old['url'] and stamp['previousRevision'] == old['revision']
                 and public_delta.hex_id(stamp['revision'], 40) and public_delta.hex_id(capture, 64)
-                and (stamp['revision'] == old['revision']) == (status == 'Unchanged')
-                and (capture == old['sha256']) == (status != 'Compared')
+                and status == public_delta.comparison_status(old, stamp['revision'], capture)
                 and public_delta.utc(stamp['checkedAt'])
                 and (stamp['committedAt'] is None or public_delta.utc(stamp['committedAt'])),
                 'Source replay does not match pinned provenance')
@@ -257,6 +256,7 @@ def field_row(row):
 
 
 def reconstruct(delta, prior, ledger):
+    public_delta.validate_additions(prior['microsoftApps'], ledger)
     inventory = transition_inventory(delta, prior, ledger)
     sources = delta['sources']
     changed_apps = {app_id for app_id, _ in inventory}
@@ -277,7 +277,8 @@ def reconstruct(delta, prior, ledger):
                 'Public transition claims disagree with pinned claims or receipt inventory')
         reason = ('NewAppId' if app_id not in ledger else 'SourceClaimAdded' if not before else
                   'SourceClaimRemoved' if not after else 'SourceClaimChanged')
-        header = {'url': old['url'], 'previousRevision': old['revision'], 'previousCaptureSha256': old['sha256'],
+        pin = public_delta.claim_pin(old, app_id)
+        header = {'url': old['url'], 'previousRevision': pin['revision'], 'previousCaptureSha256': pin['sha256'],
                   'revision': stamp['revision'], 'captureSha256': stamp['verifiedCaptureSha256'],
                   'checkedAt': stamp['checkedAt'], 'reason': reason}
         require(all(row[key] == value for key, value in header.items()),

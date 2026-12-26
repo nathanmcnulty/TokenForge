@@ -136,13 +136,32 @@ def validate_rows(result, selected):
     return rows
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_json(path, document):
     data = publisher.canonical_json(document)
-    with path.open('xb') as stream:
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as stream:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
+    sync_directory(path.parent)
     return hashlib.sha256(data).hexdigest()
+
+
+def failure_phase(error):
+    if not isinstance(error, subprocess.CalledProcessError) or not isinstance(error.stderr, bytes):
+        return None
+    match = re.fullmatch(
+        rb'Lab AppId verification stopped during '
+        rb'(Configuration|PasskeyAuthentication|GraphAuthorization|IdentityBinding|LabReadback)'
+        rb'\. Details suppressed\.\r?\n(?:AADSTS[0-9]{4,9}\r?\n)?', error.stderr)
+    return match[1].decode('ascii') if match else None
 
 
 def readback(state, config, selected, registration_ids=()):
@@ -150,9 +169,29 @@ def readback(state, config, selected, registration_ids=()):
         request = Path(work) / 'request.json'
         write_json(request, {'config': config, 'appIds': selected, 'registrationIds': list(registration_ids)})
         script = Path(__file__).with_name('Read-TokenForgeLabAppIdBatch.ps1')
-        result = subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-File', str(script),
-                                 '-RequestPath', str(request)], check=True, capture_output=True,
-                                stdin=subprocess.DEVNULL, timeout=540)
+        try:
+            result = subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-File', str(script),
+                                     '-RequestPath', str(request)], check=True, capture_output=True,
+                                    stdin=subprocess.DEVNULL, timeout=540)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            rows = []
+            for index in range(len(selected)):
+                path = Path(work) / f'row-{index}.json'
+                if not path.exists():
+                    break
+                with private_path(path).open('rb') as stream:
+                    raw = stream.read(1025)
+                if len(raw) > 1024:
+                    raise ValueError('Oversized lookup checkpoint')
+                rows.append(decode(raw))
+            if not rows:
+                raise
+            failure = None
+            if len(rows) < len(selected):
+                failure = 'RegistrationUncertain' if selected[len(rows)] in registration_ids else 'LookupFailed'
+            recovered = {'rows': rows, 'failure': failure}
+            validate_rows(recovered, selected)
+            return recovered
         return decode(result.stdout)
 
 
@@ -213,6 +252,12 @@ def run(args):
                 return result
             registration_ids = [app for app in selected
                                 if queue[app]['source'] in ('sign-in', 'sign-in and provisioning')]
+            # Offer the bounded slots least-recently-used first, independently of lookup cooldowns.
+            connection.execute('CREATE TABLE IF NOT EXISTS registration_slots (identity TEXT, app_id TEXT, '
+                               'offered_at TEXT NOT NULL, PRIMARY KEY (identity, app_id))')
+            offered = dict(connection.execute('SELECT app_id, offered_at FROM registration_slots '
+                                              'WHERE identity = ?', (identity,)))
+            registration_ids.sort(key=lambda app: offered.get(app, ''))
             registration_ids = registration_ids[:config.get('registrationLimit', 0)]
             if registration_blocked:
                 registration_ids = []
@@ -222,19 +267,21 @@ def run(args):
                 try:
                     result = readback(state, config, selected, registration_ids)
                 except subprocess.CalledProcessError as exc:
-                    if re.fullmatch(rb'Lab AppId verification stopped during (?:Configuration|PasskeyAuthentication|GraphAuthorization|IdentityBinding)\. Details suppressed\.\r?\n(?:AADSTS[0-9]{4,9}\r?\n)?', exc.stderr or b''):
-                        pending.unlink()
+                    if failure_phase(exc) in ('Configuration', 'PasskeyAuthentication', 'GraphAuthorization',
+                                              'IdentityBinding'):
+                        pending.unlink(missing_ok=True)
+                        sync_directory(state)
                     raise
             else:
                 result = readback(state, config, selected)
             rows = validate_rows(result, selected)
-            if registration_ids and result['failure'] != 'RegistrationUncertain':
-                pending.unlink()
             output = Path(tempfile.mkdtemp(prefix=now.strftime('%Y%m%dT%H%M%SZ-'), dir=state))
-            write_json(output / 'issue.json', snapshot)
+            sync_directory(state)
+            issue_pin = write_json(output / 'issue.json', snapshot)
             checked = datetime.now(timezone.utc).replace(microsecond=0)
             pin = write_json(output / 'readback.json', {'checkedAt': checked.isoformat(),
-                             'catalogCommit': catalog_pin, 'issue': ISSUE, **result})
+                             'catalogCommit': catalog_pin, 'issue': ISSUE, 'issueSha256': issue_pin,
+                             'selectedAppIds': selected, 'completedCount': len(rows), **result})
             records = draft_records(rows, pin, checked.date().isoformat())
             write_json(output / 'reviewed-draft.json', {'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1,
                        'issue': ISSUE, 'issuer': config['issuer'], 'records': records})
@@ -246,11 +293,18 @@ def run(args):
                 # The next selected ID failed. IDs after it were never attempted.
                 checks.append((identity, selected[len(rows)], (checked + timedelta(hours=6)).isoformat()))
             connection.executemany('INSERT OR REPLACE INTO lookups VALUES (?, ?, ?)', checks)
+            connection.executemany('INSERT OR REPLACE INTO registration_slots VALUES (?, ?, ?)',
+                                   [(identity, row['appId'], checked.isoformat()) for row in rows
+                                    if row['appId'] in registration_ids])
             summary = {'status': 'Partial' if result['failure'] else 'Complete', 'lookedUp': len(rows),
                        'selected': len(selected), 'reviewRecords': len(records), 'run': output.name}
             if registration_blocked or result['failure'] == 'RegistrationUncertain':
                 summary['registrationBlocked'] = True
-            return summary
+        # The connection context has committed both cooldowns and registration history.
+        if registration_ids and result['failure'] != 'RegistrationUncertain':
+            pending.unlink(missing_ok=True)
+            sync_directory(state)
+        return summary
 
 
 def main():
@@ -266,7 +320,9 @@ def main():
     try:
         report = run(args)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError) as exc:
-        parser.exit(1, f'Lab AppId review stopped ({type(exc).__name__})\n')
+        phase = failure_phase(exc)
+        detail = f' during {phase}' if phase else ''
+        parser.exit(1, f'Lab AppId review stopped{detail} ({type(exc).__name__})\n')
     print(json.dumps(report, sort_keys=True))
     return 2 if report['status'] == 'Partial' else 0
 

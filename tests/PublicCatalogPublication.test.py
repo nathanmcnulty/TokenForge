@@ -91,7 +91,7 @@ class PublicCatalogPublication(unittest.TestCase):
         self.assertEqual(publisher.publish(self.repo, self.parent, candidate, digest)['status'], 'AlreadyPublished')
         self.assertEqual(publisher.remote_tip(self.repo), candidate)
 
-    def test_paseo_publication_promotes_only_unambiguous_matching_readbacks(self):
+    def automatic(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         state, journal = root / 'state', root / 'journal'
         state.mkdir(mode=0o700)
@@ -101,7 +101,7 @@ class PublicCatalogPublication(unittest.TestCase):
                               'node_id': 'fixture', 'updated_at': checked.strftime('%Y-%m-%dT%H:%M:%SZ'),
                               'body': '<!-- tokenforge-signin-review:v3 -->\n' + '\n'.join(
                                   f'- `{app}` | sign-in | audience unknown | publisher unknown'
-                                  for app in (APP_ID, OTHER_APP_ID))}}
+                                  for app in (APP_ID, OTHER_APP_ID, '11111111-1111-1111-1111-111111111111'))}}
         config = {'issueNodeId': 'fixture', 'issuer': 'fixture'}
 
         def private_file(path, document):
@@ -109,46 +109,206 @@ class PublicCatalogPublication(unittest.TestCase):
             path.chmod(0o600)
             return digest
 
-        def run(timestamp, rows, failure=None):
+        def run(timestamp, rows, failure=None, *, legacy=False, **overrides):
             path = state / (timestamp.strftime('%Y%m%dT%H%M%SZ') + '-fixture')
             path.mkdir(mode=0o700)
-            private_file(path / 'issue.json', snapshot)
-            digest = private_file(path / 'readback.json', {
-                'checkedAt': timestamp.isoformat(), 'catalogCommit': self.parent,
-                'issue': 151, 'rows': rows, 'failure': failure})
+            pin = private_file(path / 'issue.json', snapshot)
+            selected = [row['appId'] for row in rows]
+            if failure:
+                selected.append('11111111-1111-1111-1111-111111111111')
+            receipt = {'checkedAt': timestamp.isoformat(), 'catalogCommit': self.parent,
+                       'issue': 151, 'rows': rows, 'failure': failure,
+                       'selectedAppIds': selected, 'completedCount': len(rows), 'issueSha256': pin}
+            if legacy:
+                for field in ('selectedAppIds', 'completedCount', 'issueSha256'):
+                    del receipt[field]
+            digest = private_file(path / 'readback.json', receipt | overrides)
             records = auto_publisher.lab.draft_records(rows, digest, timestamp.date().isoformat())
             private_file(path / 'reviewed-draft.json', {
                 'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1, 'issue': 151,
                 'issuer': config['issuer'], 'records': records})
+            return path
 
-        run(checked, [{'appId': app, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}
-                      for app in (APP_ID, OTHER_APP_ID)], failure='LookupFailed')
-        run(checked + timedelta(minutes=1), [{'appId': OTHER_APP_ID, 'outcome': 'ManagedIdentity', 'audience': None}])
         key, signers = root / 'key', root / 'signers'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
         signers.write_text('fixture namespaces="tokenforge-appid-review" ' + key.with_suffix('.pub').read_text())
         signers.chmod(0o600)
         args = SimpleNamespace(repo=self.repo, state=state, journal=journal, config=None,
                                signing_key=key, allowed_signers=signers, publish=True)
-        with (patch.object(auto_publisher.publisher, 'DATA_URL', self.remote),
-              patch.object(auto_publisher.lab, 'load_config', return_value=config),
-              patch.object(auto_publisher.lab, 'read_queue', return_value=snapshot)):
-            draft = state / (checked.strftime('%Y%m%dT%H%M%SZ') + '-fixture') / 'reviewed-draft.json'
-            original = draft.read_bytes()
-            altered = json.loads(original)
-            altered['records'][0]['receiptSha256'] = '0' * 64
-            draft.write_bytes(json.dumps(altered).encode())
-            with self.assertRaisesRegex(ValueError, 'disagrees with its exact readback'):
-                auto_publisher.publish_ready(args)
-            self.assertEqual(auto_publisher.publisher.remote_tip(self.repo), self.parent)
-            draft.write_bytes(original)
-            result = auto_publisher.publish_ready(args)
-            self.assertEqual((result['status'], result['promotions']), ('Published', 1))
-            self.assertEqual(auto_publisher.publish_ready(args)['status'], 'NoWork')
+        self.enterContext(patch.object(auto_publisher.publisher, 'DATA_URL', self.remote))
+        self.enterContext(patch.object(auto_publisher.lab, 'load_config', return_value=config))
+        self.enterContext(patch.object(auto_publisher.lab, 'read_queue', return_value=snapshot))
+        return args, checked, run
+
+    def test_paseo_publication_promotes_only_unambiguous_matching_readbacks(self):
+        args, checked, run = self.automatic()
+        journal = args.journal
+        run(checked, [{'appId': app, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}
+                      for app in (APP_ID, OTHER_APP_ID)], failure='LookupFailed')
+        run(checked + timedelta(minutes=1), [{'appId': OTHER_APP_ID, 'outcome': 'ManagedIdentity', 'audience': None}])
+        draft = args.state / (checked.strftime('%Y%m%dT%H%M%SZ') + '-fixture') / 'reviewed-draft.json'
+        original = draft.read_bytes()
+        altered = json.loads(original)
+        altered['records'][0]['receiptSha256'] = '0' * 64
+        draft.write_bytes(json.dumps(altered).encode())
+        with self.assertRaisesRegex(ValueError, 'disagrees with its exact readback'):
+            auto_publisher.publish_ready(args)
+        self.assertEqual(auto_publisher.publisher.remote_tip(self.repo), self.parent)
+        draft.write_bytes(original)
+        result = auto_publisher.publish_ready(args)
+        self.assertEqual((result['status'], result['promotions']), ('Published', 1))
+        self.assertEqual(result['blocked'], 1)
+        blocked = auto_publisher.publish_ready(args)
+        self.assertEqual((blocked['status'], blocked['blocked'], blocked['reasons']),
+                         ('Blocked', 1, {'ManagedIdentity': 1}))
         published = auto_publisher.publisher.PublicCatalogReview(self.repo, result['commit']).snapshot()[0]
         self.assertEqual(set(published[0]['Applications']), {APP_ID})
         self.assertEqual(published[2]['Applications'][APP_ID]['SignInAudience'], 'AzureADMultipleOrgs')
         self.assertTrue((journal / result['receipt'] / 'reviewed.json.sig').is_file())
+
+    def test_contradiction_has_actionable_summary(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}], legacy=True)
+        run(checked + timedelta(minutes=1), [
+            {'appId': APP_ID, 'outcome': 'ManagedIdentity', 'audience': None}], legacy=True)
+        result = auto_publisher.publish_ready(args)
+        self.assertEqual(result['status'], 'Blocked')
+        self.assertEqual(result['reasons'], {'ManagedIdentity': 1})
+        self.assertEqual(result['contradicted'], 1)
+
+    def test_interrupted_contradiction_blocks_earlier_positive(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMyOrg'}], legacy=True)
+        later = run(checked + timedelta(minutes=1), [
+            {'appId': APP_ID, 'outcome': 'OwnerOutsideRegistry', 'audience': None}], legacy=True)
+        (later / 'reviewed-draft.json').unlink()
+        for missing in (False, True):
+            if missing:
+                (later / 'issue.json').unlink()
+            result = auto_publisher.publish_ready(args)
+            self.assertEqual(result['status'], 'Blocked')
+            self.assertEqual(result['reasons'], {'OwnerOutsideRegistry': 1})
+            self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+
+    def test_incomplete_audience_conflict_and_incomplete_positive(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMyOrg'}])
+        later = run(checked + timedelta(minutes=1), [
+            {'appId': app, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}
+            for app in (APP_ID, OTHER_APP_ID)])
+        (later / 'reviewed-draft.json').unlink()
+        result = auto_publisher.publish_ready(args)
+        self.assertEqual(result['reasons'], {'AudienceConflict': 1, 'IncompleteRun': 1})
+        self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+
+    def test_partial_prefix_must_match_selection_and_snapshot(self):
+        args, checked, run = self.automatic()
+        for offset, override in enumerate(({'selectedAppIds': [OTHER_APP_ID, APP_ID]},
+                                           {'selectedAppIds': [APP_ID]}, {'completedCount': True},
+                                           {'issueSha256': '0' * 64}, {'selectedAppIds': [APP_ID, APP_ID]},
+                                           {'selectedAppIds': [APP_ID, '22222222-2222-2222-2222-222222222222']})):
+            with self.subTest(override):
+                path = run(checked + timedelta(seconds=offset), [
+                    {'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}], 'LookupFailed', **override)
+                try:
+                    with self.assertRaisesRegex(ValueError, 'selection|AppId|completion'):
+                        auto_publisher.publish_ready(args)
+                finally:
+                    path.rename(args.journal / path.name)
+        self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+
+    def test_legacy_partial_cannot_authorize_promotion(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}],
+            'LookupFailed', legacy=True)
+        self.assertEqual(auto_publisher.publish_ready(args)['status'], 'Blocked')
+
+    def test_restart_reconciles_lost_result_before_new_work(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}], legacy=True)
+        publish = auto_publisher.publisher.publish
+
+        def crash(*params):
+            publish(*params)
+            raise SystemExit()
+
+        with patch.object(auto_publisher.publisher, 'publish', side_effect=crash), self.assertRaises(SystemExit):
+            auto_publisher.publish_ready(args)
+        work, = args.journal.glob('review-*')
+        with (patch.object(auto_publisher.publisher, 'publish') as retry,
+              patch.object(auto_publisher.lab, 'read_queue', side_effect=AssertionError('new work'))):
+            result = auto_publisher.publish_ready(args)
+            retry.assert_not_called()
+        self.assertEqual(result['commit'], publisher.remote_tip(self.repo))
+        self.assertEqual(json.loads((work / 'result.json').read_bytes())['state'], 'confirmed')
+        self.assertEqual(auto_publisher.publish_ready(args)['status'], 'NoWork')
+
+    def test_unconfirmed_attempt_blocks_redispatch(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}], legacy=True)
+        with patch.object(auto_publisher.publisher, 'publish', side_effect=OSError()) as push:
+            with self.assertRaises(OSError):
+                auto_publisher.publish_ready(args)
+            for _ in range(2):
+                result = auto_publisher.publish_ready(args)
+                self.assertEqual(result['state'], 'reconciliation-required')
+            push.assert_called_once()
+        self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+
+    def test_legacy_unfinished_journal_recovers_ancestor_without_writing(self):
+        args, _, _ = self.automatic()
+        candidate, receipt = self.candidate()
+        self.update(publisher.CATALOG_FILES[1], UpdatedAt='2026-12-12')
+        child = self.commit('Later publication')
+        self.git('push', self.remote, f'{child}:{publisher.DATA_REF}')
+        work = args.journal / 'review-legacy'
+        work.mkdir(mode=0o700)
+        auto_publisher.lab.write_json(work / 'authorization.json', {
+            'policy': 'PaseoMicrosoftOwnerV1', 'candidate': candidate, 'expectedParent': self.parent,
+            'reviewSha256': hashlib.sha256(receipt).hexdigest(), 'sourceRuns': {}})
+        with patch.object(auto_publisher.publisher, 'publish') as retry:
+            result = auto_publisher.publish_ready(args)
+            retry.assert_not_called()
+        self.assertEqual((result['state'], result['status'], result['commit'], result['tip']),
+                         ('confirmed', 'PublishedThenAdvanced', candidate, child))
+
+    def test_missing_attempt_cannot_downgrade_uncertain_outcome(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
+        with patch.object(auto_publisher.publisher, 'publish', side_effect=OSError()) as push:
+            with self.assertRaises(OSError):
+                auto_publisher.publish_ready(args)
+            work, = args.journal.glob('review-*')
+            (work / 'attempted.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'Missing publication attempt'):
+                auto_publisher.publish_ready(args)
+            push.assert_called_once()
+
+    def test_prepared_dry_run_does_not_block_publication(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}], legacy=True)
+        args.publish = False
+        ready = auto_publisher.publish_ready(args)
+        self.assertEqual(ready['state'], 'prepared')
+        args.publish = True
+        self.assertEqual(auto_publisher.publish_ready(args)['state'], 'confirmed')
+
+    def test_remote_child_confirms_candidate_after_push_and_on_retry(self):
+        candidate, receipt = self.candidate()
+        self.update(publisher.CATALOG_FILES[1], UpdatedAt='2026-12-12')
+        child = self.commit('Later publication')
+        tip = publisher.remote_tip
+
+        def advance(repo):
+            if tip(repo) == candidate:
+                self.git('push', self.remote, f'{child}:{publisher.DATA_REF}')
+            return tip(repo)
+
+        with patch.object(publisher, 'remote_tip', side_effect=advance):
+            for _ in range(2):
+                result = publisher.publish(self.repo, self.parent, candidate, hashlib.sha256(receipt).hexdigest())
+                self.assertEqual(result, {'status': 'PublishedThenAdvanced', 'commit': candidate, 'tip': child})
+        self.assertEqual(tip(self.repo), child)
 
     def test_rejects_rewritten_read_or_push_destination(self):
         candidate, receipt = self.candidate()

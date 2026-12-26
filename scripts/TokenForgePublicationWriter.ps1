@@ -107,9 +107,7 @@ function Read-TfPublicationWriterLedger($Policy,[string]$PolicyHash,[bool]$Synth
  if((Test-Path -LiteralPath $marker) -and -not (Test-Path -LiteralPath $path)){throw 'Missing writer journal; do not reset.'}
  $ledger=@{SchemaVersion=1;Synthetic=$Synthetic;RepositoryId=$Policy.RepositoryId;Ref=('refs/heads/'+$Policy.DataBranch);PolicySha256=$PolicyHash;Records=@()}
  if(Test-Path -LiteralPath $path){
-  $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
-  try{if($stream.Length -lt 1 -or $stream.Length -gt 16KB){throw 'Writer journal bound.'};$bytes=[byte[]]::new($stream.Length);$stream.ReadExactly($bytes,0,$bytes.Length);if($stream.ReadByte() -ne -1){throw 'Journal changed.'}}finally{$stream.Dispose()}
-  $ledger=Read-TfPublicationJson $bytes
+  $ledger=Read-TfPublicationLedger $path
   Assert-TokenForgePermissionFields $ledger @('SchemaVersion','Synthetic','RepositoryId','Ref','PolicySha256','Records')
   if(($ledger.SchemaVersion -isnot [long] -and $ledger.SchemaVersion -isnot [int]) -or $ledger.SchemaVersion -ne 1 -or $ledger.Synthetic -isnot [bool] -or $ledger.Synthetic -ne $Synthetic -or $ledger.RepositoryId -cne $Policy.RepositoryId -or $ledger.Ref -cne ('refs/heads/'+$Policy.DataBranch) -or $ledger.PolicySha256 -cne $PolicyHash -or $ledger.Records -isnot [array] -or $ledger.Records.Count -gt 100){throw 'Writer journal context.'}
  }

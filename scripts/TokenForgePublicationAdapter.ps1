@@ -137,9 +137,20 @@ function Copy-TfPublicationInput([string]$Source,[string]$Target,[long]$Maximum)
   if($total -ne $length){throw 'Input changed size.'};$output.Flush($true)
  }finally{if($output){$output.Dispose()};$input.Dispose()}
 }
+# Both 100-record ledgers fit in 64 KiB. Individual planning documents retain their 16 KiB limit.
+function Read-TfPublicationLedger([string]$StatePath) {
+ $stream=[IO.File]::Open($StatePath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+ try{
+  if($stream.Length -lt 1 -or $stream.Length -gt 64KB){throw 'Journal bound.'}
+  $bytes=[byte[]]::new($stream.Length)
+  $stream.ReadExactly($bytes,0,$bytes.Length)
+  if($stream.ReadByte() -ne -1){throw 'Journal changed.'}
+ }finally{$stream.Dispose()}
+ Read-TokenForgePermissionJson -Bytes $bytes
+}
 function Save-TfPublicationLedger([string]$StatePath,$Ledger) {
  $bytes=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Ledger -Depth 10 -Compress))
- if($bytes.Length -gt 16KB){throw 'Journal size bound; do not reset.'}
+ if($bytes.Length -gt 64KB -or $Ledger.Records.Count -gt 100){throw 'Journal size bound; do not reset.'}
  $mode=if(Test-Path -LiteralPath $StatePath){'Update'}else{'Create'}
  $transaction=[TokenForge.Core.V0220.VaultFileTransaction]::Begin($StatePath,$mode)
  try{if($mode -ceq 'Update'){$null=$transaction.ReadEnvelope()};$transaction.Commit($bytes)}finally{$transaction.Dispose()}
@@ -281,8 +292,7 @@ function Invoke-TfPublicationOperation {
   if((Test-Path -LiteralPath $marker) -and -not (Test-Path -LiteralPath $statePath)){throw 'Missing canonical journal; do not reset.'}
   if(Test-Path -LiteralPath $statePath){
    $null=[TokenForge.Core.V0220.PrivateFiles]::Resolve($statePath,$false)
-   if((Get-Item -LiteralPath $statePath).Length -gt 1MB){throw 'Journal bound.'}
-   $ledger=Read-TokenForgePublicationPlanJson ([IO.File]::ReadAllText($statePath))
+   $ledger=Read-TfPublicationLedger $statePath
    Assert-TokenForgePermissionFields $ledger @('SchemaVersion','Synthetic','RepositoryId','Ref','PolicySha256','Records')
    if($ledger.Synthetic -isnot [bool] -or $ledger.Synthetic -ne $context.Synthetic -or $ledger.SchemaVersion -ne 1 -or $ledger.RepositoryId -cne $policy.RepositoryId -or $ledger.Ref -cne ('refs/heads/'+$policy.DataBranch) -or $ledger.PolicySha256 -cne $PolicySha256 -or $ledger.Records -isnot [array] -or $ledger.Records.Count -gt 100){throw 'Journal context mismatch.'}
   }

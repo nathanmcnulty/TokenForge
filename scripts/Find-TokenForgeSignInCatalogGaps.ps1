@@ -89,7 +89,7 @@ for ($start = $since; $start -lt $until; $start = $end) {
         if ($null -ne $next) {
             $uri = $null
             if ($next -isnot [string] -or $next.Length -gt 16384 -or
-                -not [uri]::TryCreate($next,[UriKind]::Absolute,[ref]$uri) -or
+                -not [uri]::TryCreate($next,[UriKind]::Absolute,[ref]$uri) -or -not $uri.IsWellFormedOriginalString() -or
                 $next -notmatch '\Ahttps://graph\.microsoft\.com(?::443)?/' -or
                 $uri.Scheme -ne 'https' -or $uri.Host -ne 'graph.microsoft.com' -or $uri.Port -ne 443 -or
                 $uri.UserInfo -or $uri.Fragment -or $uri.AbsolutePath -ine $path) {
@@ -128,7 +128,7 @@ for ($start = $since; $start -lt $until; $start = $end) {
             } elseif ($eventTime -is [DateTime] -and $eventTime.Kind -ne [DateTimeKind]::Unspecified) {
                 $stamp = [DateTimeOffset]::new($eventTime); $true
             } else {
-                $eventTime -is [string] -and $eventTime -match '(?:Z|[+-]\d{2}:\d{2})$' -and
+                $eventTime -is [string] -and $eventTime -cmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?(?:Z|[+-][0-9]{2}:[0-9]{2})\z' -and
                     [DateTimeOffset]::TryParse($eventTime,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$stamp)
             }
             if (-not $hasTime -or $stamp -lt $start -or $stamp -gt $end) { $window.MalformedEvents++; continue }
@@ -160,11 +160,11 @@ for ($start = $since; $start -lt $until; $start = $end) {
             Add-Candidate GraphResourceId $resource $stamp $eventTypes
         }
         $next = $page['@odata.nextLink']
-        $page = $null
-        $event = $null
-        if ($null -ne $next -and ($next -isnot [string] -or [string]::IsNullOrWhiteSpace($next))) {
+        if ($page.Contains('@odata.nextLink') -and ($next -isnot [string] -or [string]::IsNullOrWhiteSpace($next))) {
             $window.Status = 'InvalidNextLink'; break
         }
+        $page = $null
+        $event = $null
     } while ($null -ne $next)
     if ($window.Status -eq 'Complete' -and $window.MalformedEvents) { $window.Status = 'MalformedEvents' }
     if ($window.Status -ne 'Complete') { $complete = $false }

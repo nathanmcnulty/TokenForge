@@ -54,24 +54,48 @@ function Save-TokenForgeSignInCheckpoint {
     param([string]$Path,$Payload)
     if(-not $Path){return}
     $json=ConvertTo-Json -InputObject $Payload -Depth 100 -Compress
-    Save-TokenForgeDocument -Document ([ordered]@{Format='TokenForgePrivateSignInCheckpoint';SchemaVersion=1;Payload=$Payload;ContentSha256=(Get-TokenForgeFingerprint $json)}) -Path $Path
+    Save-TokenForgeDocument -Document ([ordered]@{Format='TokenForgePrivateSignInCheckpoint';SchemaVersion=2;Payload=$Payload;ContentSha256=(Get-TokenForgeFingerprint $json)}) -Path $Path
 }
 
 function Read-TokenForgeSignInCheckpoint {
     param([string]$Path,[string]$Binding)
-    $bytes=[IO.File]::ReadAllBytes($Path)
-    if($bytes.Length -gt 67108864){throw 'Sign-in checkpoint exceeds the supported size.'}
+    $stream=[IO.File]::OpenRead($Path)
+    try {
+        $length=$stream.Length
+        if($length -gt 67108864){throw 'Sign-in checkpoint exceeds the supported size.'}
+        $bytes=[byte[]]::new([int]$length)
+        $stream.ReadExactly($bytes)
+        if($stream.ReadByte() -ne -1){throw 'Sign-in checkpoint grew during reading.'}
+    } finally {$stream.Dispose()}
     $value=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([Text.UTF8Encoding]::new($false,$true).GetString($bytes))
-    if($value.Format -cne 'TokenForgePrivateSignInCheckpoint' -or $value.SchemaVersion -ne 1 -or $value.Payload.Binding -cne $Binding -or $value.ContentSha256 -cne (Get-TokenForgeFingerprint (ConvertTo-Json -InputObject $value.Payload -Depth 100 -Compress))){throw 'Sign-in checkpoint binding or integrity mismatch.'}
+    # Earlier checkpoints can contain raw resource paths and unvalidated page aggregates.
+    if($value.Format -cne 'TokenForgePrivateSignInCheckpoint' -or $value.SchemaVersion -ne 2){
+        throw 'Unsupported sign-in checkpoint. Start a fresh scan with a new checkpoint path.'
+    }
+    if($value.Payload.Binding -cne $Binding -or $value.ContentSha256 -cne (Get-TokenForgeFingerprint (ConvertTo-Json -InputObject $value.Payload -Depth 100 -Compress))){throw 'Sign-in checkpoint binding or integrity mismatch.'}
     return $value.Payload
 }
 
 function ConvertTo-TokenForgeSignInResourceIdentifier {
     param($Value)
-    $guid=ConvertTo-TokenForgeSignInGuid $Value
-    if($guid){return $guid}
-    if($Value -isnot [string] -or $Value.Length -gt 2048){return $null}
-    $uri=$null
-    if([uri]::TryCreate($Value,[UriKind]::Absolute,[ref]$uri) -and $uri.Scheme -cin @('https','api') -and $uri.Host -and -not $uri.UserInfo -and -not $uri.Query -and -not $uri.Fragment){return $Value}
+    if($Value -isnot [string]){return $null}
+    # Match the literal input. URI normalization could hide user-specific path segments.
+    if($Value -cmatch '\Ahttps://(?:graph\.microsoft\.com|management\.azure\.com)/?\z'){return $Value}
+    if($Value -cmatch '\A(?<prefix>api://)?(?<id>[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12})\z'){
+        $guid=ConvertTo-TokenForgeSignInGuid $Matches.id
+        if($guid){return $Matches['prefix']+$guid}
+    }
     return $null
+}
+
+function ConvertTo-TokenForgeSignInPageUri {
+    param($Link)
+    $uri=$null
+    if($Link -isnot [string] -or $Link.Length -gt 16384 -or
+       $Link -notmatch '\Ahttps://graph\.microsoft\.com(?::443)?/' -or
+       -not [uri]::TryCreate($Link,[UriKind]::Absolute,[ref]$uri) -or -not $uri.IsWellFormedOriginalString() -or
+       $uri.UserInfo -or $uri.Fragment -or $uri.AbsolutePath -cne '/beta/auditLogs/signIns'){
+        throw 'Invalid sign-in pagination link or endpoint boundary.'
+    }
+    return $uri
 }

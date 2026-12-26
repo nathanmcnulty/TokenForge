@@ -119,6 +119,8 @@ def validated_report(report, commit, version, known, since, until):
         require(unique_events + malformed + duplicate_events + count(window['BoundaryEventsSkipped'])
                 <= rows_per_page * window_pages, 'Replay window counts exceed page capacity')
         require(status != 'Complete' or (window_pages > 0 and malformed == 0), 'Invalid complete replay window')
+        if len(windows) == 1 and status == 'Complete':
+            require(unique_events or not duplicate_events, 'Duplicates require an original event')
         for kind, field in KINDS.items():
             unusable = count(window[field])
             require(unusable <= unique_events, 'Unusable identifiers exceed observed events')

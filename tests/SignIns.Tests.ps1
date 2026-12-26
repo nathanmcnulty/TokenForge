@@ -225,7 +225,7 @@ Describe 'Sign-in timestamp kind preservation' {
  }
  It 'preserves a real ConvertFrom-Json UTC DateTime near the requested window end' {
   Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
-   ('{"value":[{"appId":"11111111-1111-1111-1111-111111111111","createdDateTime":"2026-11-01T23:30:00Z","signInEventTypes":["interactiveUser"]}]}'|ConvertFrom-Json -AsHashtable)
+   ('{"value":[{"appId":"11111111-1111-1111-1111-111111111111","createdDateTime":"2026-11-01T23:30:00Z","signInEventTypes":["interactiveUser"]}]}'|ConvertFrom-Json -AsHashtable -DateKind Default)
   }
   $r=Get-TokenForgeSignInApplications $token $inventory -Since $since -Until $until
   $r.Enumeration|Should -Be Complete
@@ -245,7 +245,7 @@ Describe 'Sign-in timestamp kind preservation' {
  }
  It 'refuses out-of-window typed dates without changing the fixed window' {
   Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
-   ('{"value":[{"appId":"11111111-1111-1111-1111-111111111111","createdDateTime":"2026-11-02T00:30:00Z","signInEventTypes":["interactiveUser"]}]}'|ConvertFrom-Json -AsHashtable)
+   ('{"value":[{"appId":"11111111-1111-1111-1111-111111111111","createdDateTime":"2026-11-02T00:30:00Z","signInEventTypes":["interactiveUser"]}]}'|ConvertFrom-Json -AsHashtable -DateKind Default)
   }
   {Get-TokenForgeSignInApplications $token $inventory -Since $since -Until $until}|Should -Throw '*outside requested coverage*'
  }
@@ -359,5 +359,101 @@ Describe 'Expired sign-in cursor recovery preserves distinct aggregates' {
   $fresh.Coverage.ByEventType.nonInteractiveUser.RecordCount|Should -Be 1
   [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldCheckpoint))|Should -BeExactly $oldBytes
   Should -Invoke Invoke-TokenForgeGraph -ModuleName TokenForge -Times 4
+ }
+}
+
+Describe 'Sign-in aggregate validation' {
+ BeforeEach {
+  $inventory=[pscustomobject]@{TenantFingerprint=$fp;Applications=@()}
+  $since=[DateTimeOffset]'2026-11-01T00:00:00Z'
+  $until=$since.AddDays(1)
+  $checkpoint=Join-Path $TestDrive "private-$([guid]::NewGuid())/summary.json"
+ }
+ It 'omits identifying resource paths from observations, targets and checkpoints' {
+  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
+   @{value=@(foreach($resource in @(
+    'https://graph.microsoft.com/users/private-account',
+    'https://private-tenant.example.test/',
+    'https://graph.microsoft.com/private-tenant/..',
+    "https://graph.microsoft.com/`0",
+    'api://11111111-1111-1111-1111-111111111111/private-account',
+    "api://$id", $id, "{$id}"
+   )){@{appId=$id;resourceId=$resource;signInEventTypes=@('interactiveUser')}})}
+  }
+  $r=Get-TokenForgeSignInApplications $token $inventory -Since $since -Until $until -CheckpointPath $checkpoint
+  ($r|ConvertTo-Json -Depth 20)|Should -Not -Match 'private-account|private-tenant'
+  (Get-Content $checkpoint -Raw)|Should -Not -Match 'private-account|private-tenant'
+  $r.Resources.Count|Should -Be 2
+  $r.Resources.SignInResourceId|Should -Contain "api://$id"
+  $r.Applications[0].ResourceCounts[0].Count|Should -Be 1
+  $r.Applications[0].SignInCount|Should -Be 8
+ }
+ It 'keeps the pre-page checkpoint when a present continuation is malformed' -TestCases @(
+  @{Link=$null},@{Link=''},@{Link=' '},@{Link=42},@{Link=@('https://graph.microsoft.com/beta/auditLogs/signIns?page=2')},
+  @{Link='https://graph.microsoft.com/beta/auditLogs/signIns?bad query'}
+ ) {
+  param($Link)
+  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
+   @{value=@(@{appId=$id});'@odata.nextLink'=$Link}
+  }
+  {Get-TokenForgeSignInApplications $token $inventory -Since $since -Until $until -CheckpointPath $checkpoint}|Should -Throw '*pagination*'
+  $saved=(Get-Content $checkpoint -Raw|ConvertFrom-Json).Payload
+  $saved.Enumeration|Should -Be Partial
+  $saved.Requests|Should -Be 1
+  $saved.Pages|Should -Be 0
+  $saved.Records|Should -Be 0
+  Should -Invoke Invoke-TokenForgeGraph -ModuleName TokenForge -Times 1 -Exactly
+ }
+ It 'requires a full zoned timestamp with at most seven fractional digits' -TestCases @(
+  @{Stamp='12:00:00Z'},@{Stamp='2026-11-01T23:59:59.99999999Z'},@{Stamp='2026-11-01 12:00:00Z'}
+ ) {
+  param($Stamp)
+  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {@{value=@(@{appId=$id;createdDateTime=$Stamp;signInEventTypes=@('interactiveUser')})}}
+  {Get-TokenForgeSignInApplications $token $inventory -Since $since -Until $until}|Should -Throw '*timezone context*'
+ }
+ It 'validates precision before the Graph JSON decoder can discard digits' {
+  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
+   ConvertFrom-Json -InputObject '{"value":[{"appId":"11111111-1111-1111-1111-111111111111","createdDateTime":"2026-11-01T23:59:59.99999999Z","signInEventTypes":["interactiveUser"]}]}' -AsHashtable
+  }
+  {Get-TokenForgeSignInApplications $token $inventory -Since $since -Until $until}|Should -Throw '*timezone context*'
+ }
+ It 'refuses rows without a valid requested type in a restricted query' -TestCases @(
+  @{Types=@('managedIdentity')},@{Types='interactiveUser'},@{Types=@()},@{Types=$null},
+  @{Types=@('interactiveUser',42)},@{Types=@('interactiveUser','unknown')}
+ ) {
+  param($Types)
+  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
+   @{value=@(@{appId=$id;resourceId=$id;signInEventTypes=$Types})}
+  }
+  {Get-TokenForgeSignInApplications $token $inventory -EventTypes interactiveUser -Since $since -Until $until -CheckpointPath $checkpoint}|Should -Throw '*event type*'
+  $saved=(Get-Content $checkpoint -Raw|ConvertFrom-Json).Payload
+  $saved.Enumeration|Should -Be Partial
+  $saved.Records|Should -Be 0
+ }
+ It 'counts a matching multi-type event once and only reports requested labels' {
+  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {
+   @{value=@(@{appId=$id;resourceId=$id;signInEventTypes=@('interactiveUser','managedIdentity','interactiveUser')})}
+  }
+  $r=Get-TokenForgeSignInApplications $token $inventory -EventTypes interactiveUser -Since $since -Until $until
+  $r.Applications[0].SignInCount|Should -Be 1
+  $r.Applications[0].EventTypeCounts.Count|Should -Be 1
+  $r.Resources[0].EventTypeCounts.Count|Should -Be 1
+  $r.Resources[0].EventTypeCounts.interactiveUser|Should -Be 1
+ }
+ It 'refuses reuse of a checkpoint created under the original resource policy' {
+  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {@{value=@()}}
+  $null=Get-TokenForgeSignInApplications $token $inventory -Since $since -Until $until -CheckpointPath $checkpoint
+  $saved=Get-Content $checkpoint -Raw|ConvertFrom-Json -AsHashtable -DateKind String
+  $saved.SchemaVersion=1
+  $saved|ConvertTo-Json -Depth 100|Set-Content $checkpoint
+  {Get-TokenForgeSignInApplications $token $inventory -Since $since -Until $until -CheckpointPath $checkpoint}|Should -Throw '*checkpoint*'
+  Should -Invoke Invoke-TokenForgeGraph -ModuleName TokenForge -Times 1 -Exactly
+ }
+ It 'checks checkpoint length before trying to allocate a byte array' {
+  # A sparse file larger than the maximum array length distinguishes a preflight from ReadAllBytes.
+  $path=Join-Path $TestDrive oversized.json
+  $stream=[IO.File]::Create($path)
+  try{$stream.SetLength(2147483648)}finally{$stream.Dispose()}
+  {& (Get-Module TokenForge) {param($file) Read-TokenForgeSignInCheckpoint $file 'unused'} $path}|Should -Throw '*checkpoint exceeds*'
  }
 }

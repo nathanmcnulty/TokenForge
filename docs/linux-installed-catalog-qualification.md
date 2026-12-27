@@ -1,5 +1,38 @@
 # Linux x64 installed catalog qualification
 
+## 2026-12-27 installed checks for `0c438591340332abe23592b1c8497d0ce27ebcc9`
+
+The same four local Linux x64 artifacts were used for the installed
+catalog harness and the follow-up operator checks. The native and module
+build used the integration tree, identical to the merged tree at this pin.
+The wheel and NuGet package used the merged checkout. The updated scope
+schema and its validation harness were tested separately against this set.
+
+| Retained file | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0.zip` | `13d9842eea0d97a860f4f986c68c7d615f6eec28a58353574de687ac1c05d2dd` |
+| `TokenForge-linux-x64.tar.gz` | `2e6c138f868373b8de88c4218d89b4b8b93c7207772a2b5d15abd14bfa31a0d7` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `606416fc7ff1828db370c0406bb346db6e40223eb0b1c017db863d358f784216` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `8446e881e75bbe2ade10237c049d34b3e098bb248ea8141f2402614b2e2d805e` |
+
+- The CLI, stdio MCP, PowerShell ZIP, installed Python wheel and local-feed
+  NuGet consumer passed caller-labelled and manifest-verified lookups and
+  refused tampered snapshots. Starting from an empty directory, the CLI
+  rejected a mismatched revision, accepted the corrected pin and returned
+  the same verified evidence summary as the other four interfaces.
+- CLI and MCP agreed on filtered pages across projection and page-size
+  changes and cache eviction. The installed bindings also handled a synthetic
+  grant-only batch. The .NET consumer matched the CLI for a hit, a miss
+  and a repeated pair. Both .NET private-audit APIs refused changed bytes.
+- PowerShell 7.6.6 and 7.6.7 ran the scope evidence suite. Its offline
+  schema check bundles the adjacent catalog schema in memory. A negative
+  case checks that the nested revision is still validated. When either
+  grant scope list is unknown, both change lists must be null. With both
+  lists known, the native loader also checks the actual differences.
+
+These are local functional results. Live authentication, publication
+and other platforms remain outside this qualification.
+
 ## 2026-12-12 qualification at `0da2a80ca4c93ff834f840150d579622f981bd6d`
 
 Linux x64 qualification after #355 used .NET SDK 10.0.401 and runtime

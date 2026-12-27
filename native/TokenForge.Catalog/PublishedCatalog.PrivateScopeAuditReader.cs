@@ -4,12 +4,16 @@ namespace TokenForge.Core;
 
 public sealed partial class PublishedCatalog
 {
-    // Index only the top-level values so validation can follow dependencies regardless of
+    // Index top-level values and row boundaries so validation can follow dependencies regardless of
     // property order. All slices refer to the same bounded, digest-verified input.
     private sealed class PrivateAuditReader
     {
         private const int MaxDepth = 64; // JsonDocument default, measured from the audit root.
         private readonly Dictionary<string, ReadOnlyMemory<byte>> fields = new(StringComparer.Ordinal);
+
+        // Limit each row index to 512 KiB. Larger arrays use the ordinary reader below.
+        private const int MaxIndexedRows = 65_536;
+        private readonly Dictionary<string, List<Range>> rowRanges = new(StringComparer.Ordinal);
 
         public PrivateAuditReader(ReadOnlyMemory<byte> bytes)
         {
@@ -34,11 +38,30 @@ public sealed partial class PublishedCatalog
                 string name = reader.GetString()!;
                 reader.Read();
                 int start = (int)reader.TokenStartIndex;
-                ValidateValue(ref reader, names);
+                if (reader.TokenType == JsonTokenType.StartArray && name is "clients" or "pairs")
+                {
+                    // Capture boundaries during the mandatory duplicate/depth scan so
+                    // Rows can parse each value without traversing it again to find its end.
+                    List<Range>? rows = [];
+                    while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+                    {
+                        int rowStart = (int)reader.TokenStartIndex - start;
+                        ValidateValue(ref reader, names);
+                        if (rows?.Count == MaxIndexedRows)
+                            rows = null;
+                        rows?.Add(rowStart..((int)reader.BytesConsumed - start));
+                    }
+                    if (rows != null)
+                        rowRanges[name] = rows;
+                }
+                else
+                    ValidateValue(ref reader, names);
                 if (!fields.TryAdd(name, bytes[start..(int)reader.BytesConsumed]))
                     throw new JsonException("Duplicate private scope audit property.");
             }
-            reader.Read(); // Reject trailing content.
+            // Only whitespace may follow the root, even if reader options change.
+            if (reader.Read())
+                throw new JsonException("Unexpected content after the private scope audit.");
         }
 
         private static void ValidateValue(ref Utf8JsonReader reader, HashSet<string>?[] names)
@@ -85,6 +108,16 @@ public sealed partial class PublishedCatalog
         public IEnumerable<JsonElement> Rows(string name)
         {
             var remaining = fields[name];
+            if (rowRanges.TryGetValue(name, out var rows))
+            {
+                foreach (var range in rows)
+                {
+                    using var row = JsonDocument.Parse(remaining[range]);
+                    yield return row.RootElement;
+                }
+                yield break;
+            }
+
             var reader = new Utf8JsonReader(remaining.Span);
             reader.Read();
             if (reader.TokenType != JsonTokenType.StartArray)

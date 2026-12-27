@@ -303,6 +303,41 @@ def check(directory, command):
     rejected(run("mcp", data=handshake))
 
 
+def check_audit_row_limits(report, pin_bytes, run):
+    """Exercise both client and pair arrays at the index cap and just beyond it."""
+    client = dict(AppId=APP, after={}, catalogVerification={})
+    pair = dict(report["pairs"][0], publishedPermissionClaims=[],
+                tenantConsentEvidence=dict(status="unknown", observations=[]))
+    header = {k: v for k, v in report.items() if k not in ("clients", "pairs")}
+    for count in (65_536, 65_537):
+        ids = [APP] + [f"abcd0000-0000-0000-0000-{i:012x}" for i in range(1, count)]
+        header["catalog"] = dict(report["catalog"], verifiedIds=[*ids, RESOURCE])
+        header["coverage"] = dict(clients=count, pairs=count, observations=count)
+        # Expand compact row templates without building a second large object graph.
+        raw = bytearray(json.dumps(header)[:-1].encode())
+        for name, row in (("clients", client), ("pairs", pair)):
+            raw.extend(f',"{name}":['.encode())
+            template = json.dumps(row, separators=(",", ":")).encode()
+            for index, app_id in enumerate(ids):
+                if index:
+                    raw.extend(b",")
+                raw.extend(template.replace(APP.encode(), app_id.encode()))
+            raw.extend(b"]")
+        raw.extend(b"}")
+        pin_bytes(raw)
+        last = run("get", "--id", ids[-1], "--resource", RESOURCE)
+        assert last.returncode == 0, last
+        assert json.loads(last.stdout)["Audit"]["TokenScopeObservations"][0]["ClientId"] == ids[-1]
+
+        # A lookup of the first pair must still reject a bad source in the last pair.
+        source = report["scopeSources"][0]["path"].encode()
+        raw[raw.rindex(source)] = ord("!")
+        pin_bytes(raw)
+        invalid = run("get", "--id", APP, "--resource", RESOURCE)
+        assert invalid.returncode == 1 and not invalid.stdout, invalid
+        assert json.loads(invalid.stderr)["Code"] == "OperationFailed"
+
+
 def check_private_audit(directory, command):
     CATALOG["fixture"](directory, [(RESOURCE, ["Claim.Read"])])
     audit, manifest = directory / "local-audit.json", directory / "trusted.json"
@@ -398,7 +433,7 @@ def check_private_audit(directory, command):
                   coverage=dict(clients=2, pairs=2, observations=1, grantOnlyPairs=1))
     ordered = {"pairs": report["pairs"], **report}
     raw = json.dumps(ordered, indent=2).encode().replace(b'"pairs"', br'"p\u0061irs"', 1)
-    pin_bytes(b"\xef\xbb\xbf" + raw)
+    pin_bytes(b"\xef\xbb\xbf" + raw + b" \t\r\n")
     requested = [(APP, RESOURCE), (RESOURCE, RESOURCE), (APP, RESOURCE)]
     _, batch = check_batch(run, requested)
     assert batch["Results"][0]["Result"]["Audit"]["Sha256"] == digest(audit)
@@ -420,7 +455,8 @@ def check_private_audit(directory, command):
 
     for invalid in (raw[:-1] + br', "schema\u0056ersion": 2}',
                     raw.replace(b'"key": 1', br'"key": 1, "k\u0065y": 2'),
-                    raw[:-1] + b', "unused": [{"a": 0, "a": 1}]}', raw + b" {}", raw[:-1]):
+                    raw.replace(b'"key": 1', b'"\xff": 1'), raw[:-1] + b', "\xff": 1}',
+                    raw[:-1] + b', "unused": [{"a": 0, "a": 1}]}', raw + b" \t\r\n{}", raw[:-1]):
         pin_bytes(invalid)
         rejected_lookup()
 
@@ -432,6 +468,8 @@ def check_private_audit(directory, command):
     audit.write_bytes(b"{")
     error = json.loads(run("check").stderr)
     assert error["Message"] == "The private scope audit digest does not match the trusted manifest."
+
+    check_audit_row_limits(audit_report, pin_bytes, run)
 
     def check_grant(report, event, valid):
         pair = dict(report["pairs"][0], tenantConsentEvidence=dict(consent, observations=[event]))

@@ -64,35 +64,10 @@ public sealed partial class PublishedCatalog
         if (!SHA256.HashData(bytes).AsSpan().SequenceEqual(Convert.FromHexString(hex)))
             throw PinMismatch("The private scope audit digest does not match the trusted manifest.");
 
-        using var document = ParseBytes(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
-        var root = document.RootElement;
-        var catalog = root.GetProperty("catalog");
-        int version = root.GetProperty("schemaVersion").GetInt32();
-        if (Text(root, "format") != "TokenForgeObservedClientAudit" ||
-            version is not (1 or 2) ||
-            Text(catalog, "commit") != revision || Text(root, "disclaimer") != ExportDisclaimer)
-            throw new InvalidDataException("Invalid private scope audit format or revision.");
-
-        var pinnedFiles = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var file in catalog.GetProperty("sources").EnumerateArray())
-        {
-            if (Text(file, "path") is not string name || !pinnedFiles.Add(name) ||
-                !snapshotHashes.TryGetValue(name, out var expected) ||
-                !string.Equals(Text(file, "sha256"), Convert.ToHexString(expected), StringComparison.OrdinalIgnoreCase))
-                throw PinMismatch("The private scope audit was built from different catalog files.");
-        }
-        if (pinnedFiles.Count != snapshotHashes.Count)
-            throw new InvalidDataException("The private scope audit must identify all three catalog files.");
-
-        var verifiedIds = new HashSet<Guid>();
-        foreach (var item in catalog.GetProperty("verifiedIds").EnumerateArray())
-        {
-            if (item.GetString() is not string id || !Guid.TryParseExact(id, "D", out Guid appId) ||
-                appId == Guid.Empty || id != appId.ToString("D") || !verifiedIds.Add(appId))
-                throw new InvalidDataException("Invalid private scope audit verified IDs.");
-        }
+        var root = new PrivateAuditReader(bytes);
+        var (version, verifiedIds) = ReadPrivateAuditHeader(root, revision, snapshotHashes);
         var sources = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var source in root.GetProperty("scopeSources").EnumerateArray())
+        foreach (var source in root.Rows("scopeSources"))
         {
             if (Text(source, "path") is not { Length: > 0 } sourcePath ||
                 Text(source, "sha256") is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit))
@@ -101,7 +76,7 @@ public sealed partial class PublishedCatalog
         }
         var clients = new Dictionary<Guid, AuditedClient>();
         var clientIds = new HashSet<Guid>();
-        foreach (var row in root.GetProperty("clients").EnumerateArray())
+        foreach (var row in root.Rows("clients"))
         {
             if (!TryReadId(row, "AppId", out var client) || !verifiedIds.Contains(client) || !clientIds.Add(client))
                 throw new InvalidDataException("Invalid private scope audit client.");
@@ -118,11 +93,11 @@ public sealed partial class PublishedCatalog
         long observationCount = 0;
         int grantOnlyPairs = 0;
         var grantCapturePins = version == 2
-            ? root.GetProperty("additionalSources").EnumerateArray()
+            ? root.Rows("additionalSources")
                 .Where(source => Text(source, "kind") == "operatorReviewedTenantGrantAudit")
                 .Select(source => Text(source, "sha256")).ToHashSet(StringComparer.Ordinal)
             : null;
-        foreach (var row in root.GetProperty("pairs").EnumerateArray())
+        foreach (var row in root.Rows("pairs"))
         {
             if (!TryReadId(row, "AppId", out var client) || !clientIds.Contains(client) ||
                 !TryReadId(row, "ResourceId", out var resource) || !verifiedIds.Contains(resource) ||
@@ -158,13 +133,47 @@ public sealed partial class PublishedCatalog
                 pairs.Add((client, resource), new AuditedPair(claims.Clone(), consent.Clone(), observations.Clone(),
                     decoded!.ToArray(), hashes!));
         }
-        var coverage = root.GetProperty("coverage");
+        using var coverageDocument = root.Read("coverage");
+        var coverage = coverageDocument.RootElement;
         if (!clientIds.SetEquals(observedClientIds) || coverage.GetProperty("clients").GetInt32() != clientIds.Count ||
             coverage.GetProperty("pairs").GetInt32() != pairIds.Count ||
             coverage.GetProperty("observations").GetInt64() != observationCount ||
             (version == 2 && coverage.GetProperty("grantOnlyPairs").GetInt32() != grantOnlyPairs))
             throw new InvalidDataException("Private scope audit coverage does not match its evidence.");
         return new PrivateScopeAudit(hex.ToLowerInvariant(), clients, pairs);
+    }
+
+    private static (int Version, HashSet<Guid> VerifiedIds) ReadPrivateAuditHeader(PrivateAuditReader root,
+        string revision, Dictionary<string, byte[]> snapshotHashes)
+    {
+        using var catalogDocument = root.Read("catalog");
+        var catalog = catalogDocument.RootElement;
+        using var schemaVersion = root.Read("schemaVersion");
+        int version = schemaVersion.RootElement.GetInt32();
+        if (root.Text("format") != "TokenForgeObservedClientAudit" ||
+            version is not (1 or 2) ||
+            Text(catalog, "commit") != revision || root.Text("disclaimer") != ExportDisclaimer)
+            throw new InvalidDataException("Invalid private scope audit format or revision.");
+
+        var pinnedFiles = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in catalog.GetProperty("sources").EnumerateArray())
+        {
+            if (Text(file, "path") is not string name || !pinnedFiles.Add(name) ||
+                !snapshotHashes.TryGetValue(name, out var expected) ||
+                !string.Equals(Text(file, "sha256"), Convert.ToHexString(expected), StringComparison.OrdinalIgnoreCase))
+                throw PinMismatch("The private scope audit was built from different catalog files.");
+        }
+        if (pinnedFiles.Count != snapshotHashes.Count)
+            throw new InvalidDataException("The private scope audit must identify all three catalog files.");
+
+        var verifiedIds = new HashSet<Guid>();
+        foreach (var item in catalog.GetProperty("verifiedIds").EnumerateArray())
+        {
+            if (item.GetString() is not string id || !Guid.TryParseExact(id, "D", out Guid appId) ||
+                appId == Guid.Empty || id != appId.ToString("D") || !verifiedIds.Add(appId))
+                throw new InvalidDataException("Invalid private scope audit verified IDs.");
+        }
+        return (version, verifiedIds);
     }
 
     private static void ValidateGrantObservation(JsonElement row, HashSet<string?>? capturePins)

@@ -9,7 +9,7 @@ param(
  [ValidateSet('Memory','Passphrase','OperatingSystem')][string]$Storage='Memory',
  [ValidateSet('graph','arm')][string]$Resource='graph',[string[]]$Scope,
  [securestring]$VaultPassword,[securestring]$EstsAuth,
- [string]$ExchangePath,[string]$OutputPath,[string]$FixturePath,[string]$PreviousExchangePath,[string]$SourceRevision,[string]$ContributionPath,
+ [string]$ExchangePath,[switch]$ReplayCatalog,[string]$OutputPath,[string]$FixturePath,[string]$PreviousExchangePath,[string]$SourceRevision,[string]$ContributionPath,
  [string]$Repository,[string]$RepositoryId,[string]$WorkflowId,[string]$RunId,[string]$SourceBranch,[securestring]$GitHubToken,
  [ValidateLength(1,256)][string]$Name,[guid]$AppId=[guid]::Empty,[ValidateRange(1,100)][int]$Limit=20,
  [ValidateRange(0.01,600)][double]$MaxSeconds=600,
@@ -20,6 +20,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $manifest=Join-Path $PSScriptRoot '../src/TokenForge/TokenForge.psd1'
+if($ReplayCatalog -and ($Command -ne 'health' -or $Operation -ne 'sync' -or $Repository)){throw '-ReplayCatalog requires health sync with a local exchange.'}
 if($Command -eq 'health'){
  if(@($PSBoundParameters.Keys|Where-Object {$_ -in @('Profile','Root','Tenant','VaultPassword','EstsAuth','PasskeyPath','XdrModulePath','LoginHint','Browser','Interactive','PromptPassphrase','Scope','ApiUri','GraphCommand')}).Count){throw 'Public health does not accept account authentication options.'}
  if(-not $NativeExecutablePath){$NativeExecutablePath=Join-Path $PSScriptRoot '../tokenforge'}
@@ -33,7 +34,7 @@ if($Command -eq 'health'){
   sync {
    $options.StatePath=$StatePath
    if($Repository){foreach($key in @('Repository','RepositoryId','WorkflowId','RunId','SourceRevision','SourceBranch')){$options[$key]=$PSBoundParameters[$key]};if($GitHubToken){$options.GitHubToken=$GitHubToken}}
-   else{$options.ExchangePath=$ExchangePath}
+   else{$options.ExchangePath=$ExchangePath;$options.ReplayCatalog=$ReplayCatalog}
    $healthResult=& (Join-Path $PSScriptRoot 'Sync-TokenForgePublicHealth.ps1') @options
   }
   status {$options.StatePath=$StatePath;$options.Status=$true;$healthResult=& (Join-Path $PSScriptRoot 'Sync-TokenForgePublicHealth.ps1') @options}

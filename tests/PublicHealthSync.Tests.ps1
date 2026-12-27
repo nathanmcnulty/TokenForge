@@ -22,6 +22,14 @@ BeforeAll {
 }
 Describe 'Workstation public health sync actual entry points' {
  BeforeEach {$root=Join-Path $TestDrive ([guid]::NewGuid().ToString('N'));$null=[IO.Directory]::CreateDirectory($root,[IO.UnixFileMode]448);$state=Join-Path $root state}
+ It 'leaves unrelated workspace files intact during transfer cleanup' {
+  $path=Join-Path $TestDrive unrelated
+  $null=[IO.Directory]::CreateDirectory($path)
+  Set-Content (Join-Path $path archive.zip) fixture
+  Set-Content (Join-Path $path unrelated) other
+  {Clear-TokenForgeHealthTransferWorkspace $path}|Should -Throw '*Unexpected transfer workspace*'
+  @(Get-ChildItem $path).Count|Should -Be 2
+ }
  It 'collects imports and repeats without duplicate catalog history' {
   $exchange=New-SyncExchange $root
   $result=& "$repo/scripts/Sync-TokenForgePublicHealth.ps1" -ExchangePath $exchange -StatePath $state -NativeExecutablePath $native
@@ -90,6 +98,25 @@ Describe 'Workstation public health sync actual entry points' {
   $row.Name|Should -BeExactly 'Local [private] Discovery';$row.Evidence|Should -BeExactly SavedDiscoveryMetadata
   $row.PublicClient|Should -BeNullOrEmpty;$row.Foci|Should -BeNullOrEmpty;$row.MetadataScopeHints|Should -BeNullOrEmpty
  }
+ It 'serializes zero, one and two scope hints as arrays' {
+  Mock Initialize-TokenForgeHealthSyncModule {}
+  $null=Resolve-TokenForgeHealthPrivateFile (Join-Path $state '.state') -CreateDirectory
+  $null=New-Item -ItemType File -Path (Join-Path $state applications.sqlite)
+  [IO.File]::SetUnixFileMode((Join-Path $state applications.sqlite),[IO.UnixFileMode]384)
+  Mock Get-TokenForgeApplicationMetadata {
+   @{Applications=@{
+    zero=@{AppId='0';Records=@{'Discovery///'=@{Attributes=@{};PresentInLatestRun=$true;LastSeenAt=$null}}}
+    one=@{AppId='1';Records=@{'Discovery///'=@{Attributes=@{Grants=@(@{Scopes=@('A')})};PresentInLatestRun=$true;LastSeenAt=$null}}}
+    two=@{AppId='2';Records=@{'Discovery///'=@{Attributes=@{Grants=@(@{Scopes=@('A')},@{Scopes=@('B')})};PresentInLatestRun=$true;LastSeenAt=$null}}}
+   }}
+  }
+  $lookup=Find-TokenForgePublicHealthApplication $state $native|ConvertTo-Json -Depth 10|ConvertFrom-Json -AsHashtable
+  for($i=0;$i -lt 3;$i++){
+   $hints=$lookup.Matches[$i].MetadataScopeHints
+   ($hints -is [array])|Should -BeTrue
+   $hints.Count|Should -Be $i
+  }
+ }
  It 'distinguishes a missing catalog from saved completion and accepts legacy status receipts' {
   $exchange=New-SyncExchange $root;$null=Import-TokenForgePublicHealthExchange $exchange $state $native
   $index=Join-Path $state public-health-status.json
@@ -99,6 +126,19 @@ Describe 'Workstation public health sync actual entry points' {
   $status=Get-TokenForgePublicHealthStatus $state
   $status.import|Should -BeExactly Complete;$status.catalog|Should -BeExactly Missing;$status.sources.Count|Should -Be 0
   {Find-TokenForgePublicHealthApplication $state $native}|Should -Throw '*No workstation catalog*'
+  {Import-TokenForgePublicHealthExchange $exchange $state $native}|Should -Throw '*-ReplayCatalog*'
+  $hash=(Get-FileHash (Join-Path $exchange manifest.json)).Hash.ToLowerInvariant()
+  $receipt=Join-Path $state "public-health-receipts/$hash/import.json"
+  $receiptHash=(Get-FileHash $receipt).Hash
+  $snapshot=@{CapturedAt='2026-01-01T00:00:00Z';TenantFingerprint=('b'*64);Applications=@(@{AppId=$id;Name='Restored Private';Ownership='Unverified';PublicClient=$false;Foci=0;Grants=@();Sources=@()})}
+  $restored=& "$repo/scripts/tokenforge.ps1" health sync -ExchangePath $exchange -StatePath $state -NativeExecutablePath $native -ReplayCatalog
+  $restored.catalog|Should -BeExactly Present_NotVerified
+  Remove-Item (Join-Path $state applications.sqlite)
+  $null=Update-TokenForgeApplicationMetadata (Join-Path $state applications.sqlite) $snapshot Inventory -NativeExecutablePath $native
+  $null=Import-TokenForgePublicHealthExchange $exchange $state $native -ReplayCatalog
+  $catalog=Get-TokenForgeApplicationMetadata (Join-Path $state applications.sqlite) -NativeExecutablePath $native
+  $catalog.Applications[$id].Records.Count|Should -Be 2
+  (Get-FileHash $receipt).Hash|Should -BeExactly $receiptHash
  }
  It 'retains complete date and values on partial collection and honors explicit empty tombstones' {
   $complete=New-SyncExchange $root;$null=Import-TokenForgePublicHealthExchange $complete $state $native
@@ -157,6 +197,20 @@ Describe 'Workstation public health sync actual entry points' {
   $status=Get-TokenForgePublicHealthStatus $state
   $status.lastCollectedAt|Should -BeExactly $newest
   $status.lastCompleteAt|Should -BeExactly (Read-TokenForgeHealthExchange $older).Health.lastCompleteAt
+ }
+ It 'binds complete counts independently of standalone incomplete evidence (<order>)' -ForEach @(
+  @{order='complete first'},@{order='incomplete first'}
+ ) {
+  $complete=New-SyncExchange $root
+  $partial=New-SyncExchange $root -Partial
+  $paths=if($order -eq 'complete first'){@($complete,$partial)}else{@($partial,$complete)}
+  foreach($path in $paths){$status=Import-TokenForgePublicHealthExchange $path $state $native}
+  $status.collection|Should -BeExactly Incomplete
+  $status.lastCompleteAt|Should -BeExactly (Read-TokenForgeHealthExchange $complete).Health.lastCompleteAt
+  $status.candidateCount|Should -Be 1
+  $status.conflictCount|Should -Be 0
+  $status.latestExchangeCandidateCount|Should -Be 0
+  $status.lastCompleteStats.exchangeId|Should -BeExactly (Get-FileHash (Join-Path $complete manifest.json)).Hash.ToLowerInvariant()
  }
  It 'retains standalone older distinct payload once when importing B then A then A' {
   $older=New-SyncExchange $root -Name A
@@ -242,7 +296,20 @@ Describe 'Named GitHub health transfer with fake transport only' {
   $script:listing.artifacts[0].digest='sha256:'+(Get-TokenForgeHealthHash $script:downloadBytes)
   (Receive-TokenForgePublicHealthRun @receive).import|Should -Be Complete
   $script:requests.Count|Should -Be 3
+  @(Get-ChildItem $state -Directory -Filter 'public-health-transfer-*').Count|Should -Be 0
   @($script:requests|Where-Object {$_.headers.ContainsKey('Authorization')}).Count|Should -Be 0
+ }
+ It 'supersedes an obsolete failure on first local import and duplicate replay' {
+  $script:run.head_sha='b'*40
+  {Receive-TokenForgePublicHealthRun @receive}|Should -Throw
+  (Get-TokenForgePublicHealthStatus $state).transfer|Should -BeExactly RefusedOrInterrupted
+  foreach($attempt in 1,2){
+   $status=Import-TokenForgePublicHealthExchange $exchange $state $native
+   $status.transfer|Should -BeExactly Complete
+   $status.transferExchangeId|Should -BeExactly $status.exchangeId
+  }
+  {Receive-TokenForgePublicHealthRun @receive}|Should -Throw
+  (Get-TokenForgePublicHealthStatus $state).transfer|Should -BeExactly RefusedOrInterrupted
  }
  It 'rejects wrong source and rerun before download' {
   $script:run.head_sha='b'*40
@@ -270,6 +337,7 @@ Describe 'Named GitHub health transfer with fake transport only' {
   $script:listing.artifacts[0].size_in_bytes=$script:downloadBytes.Length
   {Receive-TokenForgePublicHealthRun @receive}|Should -Throw
   Test-Path (Join-Path $state applications.sqlite)|Should -BeFalse
+  @(Get-ChildItem $state -Directory -Filter 'public-health-transfer-*').Count|Should -Be 0
  }
  It 'does not forward explicitly supplied synthetic authorization onto artifact capability host' {
   Mock Invoke-TokenForgeHealthGet {

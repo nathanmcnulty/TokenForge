@@ -4,6 +4,7 @@ Import public metadata into the workstation's private catalog, or report saved s
 [CmdletBinding(DefaultParameterSetName='Local')]
 param(
  [Parameter(Mandatory,ParameterSetName='Local')][string]$ExchangePath,
+ [Parameter(ParameterSetName='Local')][switch]$ReplayCatalog,
  [Parameter(Mandatory)][string]$StatePath,
  [string]$NativeExecutablePath,
  [Parameter(Mandatory,ParameterSetName='Status')][switch]$Status,
@@ -23,4 +24,4 @@ if($Status){
  Get-TokenForgePublicHealthStatus $StatePath
 }elseif($PSCmdlet.ParameterSetName -eq 'GitHub'){
  Receive-TokenForgePublicHealthRun -Repository $Repository -RepositoryId $RepositoryId -WorkflowId $WorkflowId -RunId $RunId -SourceRevision $SourceRevision -SourceBranch $SourceBranch -StatePath $StatePath -NativeExecutablePath $NativeExecutablePath -GitHubToken $GitHubToken
-}else{Import-TokenForgePublicHealthExchange -ExchangePath $ExchangePath -StatePath $StatePath -NativeExecutablePath $NativeExecutablePath}
+}else{Import-TokenForgePublicHealthExchange -ExchangePath $ExchangePath -StatePath $StatePath -NativeExecutablePath $NativeExecutablePath -ReplayCatalog:$ReplayCatalog}

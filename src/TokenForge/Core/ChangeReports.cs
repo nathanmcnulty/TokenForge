@@ -119,10 +119,11 @@ public static partial class ChangeReports
         if(maxAgeHours is <1 or >87600)throw Invalid();var now=asOf ?? DateTimeOffset.UtcNow;if(now>DateTimeOffset.UtcNow.AddMinutes(5))throw Invalid();
         var before=Snapshot(Parse(beforeJson));var after=Snapshot(Parse(afterJson));var b=Arr(before["Collections"]).Select(Obj).ToList();var a=Arr(after["Collections"]).Select(Obj).ToList();
         if(publicOnly && b.Concat(a).Any(c=>Text(c,"Privacy")=="Private"))throw Invalid();
-        var entries=new List<JsonObject>();var used=new HashSet<JsonObject>();var exact=b.ToDictionary(CollectionKey,StringComparer.Ordinal);var anchors=b.GroupBy(Anchor).ToDictionary(g=>g.Key,g=>g.ToList(),StringComparer.Ordinal);
+        var entries=new List<JsonObject>();var used=new HashSet<JsonObject>();var exact=b.ToDictionary(CollectionKey,StringComparer.Ordinal);var exactKeys=a.Select(CollectionKey).Where(exact.ContainsKey).ToHashSet(StringComparer.Ordinal);var anchors=b.Where(c=>!exactKeys.Contains(CollectionKey(c))).GroupBy(Anchor).ToDictionary(g=>g.Key,g=>g.ToList(),StringComparer.Ordinal);
+        var priorAnchors=b.Select(Anchor).ToHashSet(StringComparer.Ordinal);
         foreach(var newer in a.OrderBy(CollectionKey,StringComparer.Ordinal)){
             exact.TryGetValue(CollectionKey(newer),out var older);bool changed=false;
-            if(older==null && anchors.TryGetValue(Anchor(newer),out var anchored)){changed=true;if(anchored.Count==1 && !used.Contains(anchored[0]))older=anchored[0];}
+            if(older==null && priorAnchors.Contains(Anchor(newer))){changed=true;if(anchors.TryGetValue(Anchor(newer),out var anchored) && anchored.Count==1 && !used.Contains(anchored[0]))older=anchored[0];}
             if(older!=null)used.Add(older);CompareCollection(older,newer,changed,now,maxAgeHours,entries);
         }
         foreach(var older in b.Where(c=>!used.Contains(c)).OrderBy(CollectionKey,StringComparer.Ordinal))CompareCollection(older,null,false,now,maxAgeHours,entries);

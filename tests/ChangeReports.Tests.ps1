@@ -315,6 +315,24 @@ Describe 'Goal 2 real discovery and maintenance histories' {
   $r.Entries[0].FirstCollectedObservationAt|Should -Be '2026-01-01T00:00:00Z'
   $r.Entries[0].After.Source.CollectedAt|Should -Be '2026-01-05T01:00:00Z'
   $r.Entries[0].RemovedScopes.Count|Should -Be 0
+  $payload.GrantHistory[1].LastSeenAt='2026-01-05T01:00:01Z'
+  {[TokenForge.Core.MaintenanceSnapshot]::ValidateDocument(($payload|ConvertTo-Json -Depth 40 -Compress),('a'*64),('b'*64))}|Should -Throw
+  {ConvertTo-TokenForgeChangeSnapshot $payload -Kind Maintenance}|Should -Throw
+ }
+}
+
+Describe 'Collection matching precedence' {
+ It 'reserves a prior collection for its exact successor before matching changed contexts' {
+  $before=New-ChangeFixture
+  $before.Collections[0].Context.ExecutionPolicyFingerprint='f'*64
+  $after=Copy-ChangeFixture $before
+  $changed=Copy-ChangeFixture $after.Collections[0]
+  $changed.Context.ExecutionPolicyFingerprint='0'*64
+  $after.Collections=@($changed,$after.Collections[0])
+  $report=Compare-ChangeFixture $before $after
+  @($report.Entries|Where-Object {$null -ne $_.Before}).Count|Should -Be 1
+  @($report.Entries|Where-Object EventType -eq Unchanged).Count|Should -Be 1
+  @($report.Entries|Where-Object EventType -eq Incomparable).Count|Should -Be 1
  }
 }
 

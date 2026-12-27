@@ -176,14 +176,35 @@ public static class ScopePlanning
             return new CoverageRow(o.Client,resource,missing.Length==0,missing,additional,additional.Length,api.Length,o.Redirect,o.Date.ToUniversalTime().ToString("o"),o.Protocol,o.Spa);
         }).OrderBy(r=>r.MissingScopes.Length).ThenBy(r=>r.AdditionalScopeCount).ThenBy(r=>r.ObservedApiScopeCount).ThenBy(r=>r.ClientId,StringComparer.Ordinal).ToArray();
     }
-    private static Dictionary<string,Observation> Latest(Observation[] rows,string resource,string tenant,string principal)
+    private static string ObservationState(Observation row) => JsonSerializer.Serialize(new
     {
-        var latest=new Dictionary<string,Observation>(StringComparer.Ordinal);
-        foreach(var row in rows.Where(r=>r.Resource==resource && r.Tenant==tenant && r.Principal==principal))
-            if(!latest.TryGetValue(row.Client,out var previous) || row.Date>=previous.Date)latest[row.Client]=row;
-        // Equal timestamp: last input wins, before success/verification filtering.
-        return latest;
+        row.Outcome, row.Namespace, row.Request, Scopes = Canonical(row.Scopes),
+        row.Redirect, row.Protocol, row.Spa, Requested = Canonical(row.Requested)
+    });
+
+    private static Observation ResolveLatest(IEnumerable<Observation> rows)
+    {
+        var latest = rows.Max(row => row.Date);
+        var tied = rows.Where(row => row.Date == latest).ToArray();
+        var first = tied[0] with { Date = latest.ToUniversalTime() };
+        return tied.Select(ObservationState).Distinct(StringComparer.Ordinal).Skip(1).Any()
+            ? first with { Outcome = "ConflictingObservations", Namespace = null, Request = null, Scopes = System.Array.Empty<string>(),
+                Redirect = null, Protocol = "Unknown", Spa = null, Requested = System.Array.Empty<string>() }
+            : first;
     }
+
+    private static Dictionary<string,Observation> Latest(Observation[] rows,string resource,string tenant,string principal) =>
+        rows.Where(r => r.Resource == resource && r.Tenant == tenant && r.Principal == principal)
+            .GroupBy(r => r.Client).ToDictionary(g => g.Key, ResolveLatest, StringComparer.Ordinal);
+
+    public static string MaintenanceObservations(string databaseJson, string tenant, string principal) =>
+        JsonSerializer.Serialize(ParseObservations(databaseJson).Where(r => r.Tenant == tenant && r.Principal == principal)
+            .GroupBy(r => (r.Client, r.Resource)).Select(ResolveLatest).Select(r => new
+            {
+                ClientId = r.Client, ResourceId = r.Resource, ObservedAt = r.Date.ToString("o"), r.Outcome,
+                NamespaceVerification = r.Namespace, RequestVerification = r.Request
+            }));
+
     private static Observation[] ParseObservations(string json)
     {
         using var document=Parse(json);var root=document.RootElement;

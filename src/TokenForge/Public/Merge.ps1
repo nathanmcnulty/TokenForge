@@ -18,7 +18,7 @@ function Merge-TokenForgeScopeDatabase {
         foreach ($attempt in $source.RegistrationAttempts) {
             $id = [guid]::Empty
             if (-not [guid]::TryParse([string]$attempt.AppId,[ref]$id) -or $attempt.TenantFingerprint -notmatch '^[a-f0-9]{64}$') { throw 'Invalid registration merge identity.' }
-            if ($attempt.Outcome -notin @('Created','AlreadyPresent','Failed','OwnerRejected','CleanupRequired','CleanupResolved')) { throw 'Invalid registration merge outcome.' }
+            if (-not [TokenForge.Core.ChangeReports]::IsRegistrationOutcome([string]$attempt.Outcome)) { throw 'Invalid registration merge outcome.' }
             $status = $null
             if ($attempt.PSObject.Properties['HttpStatus'] -and $null -ne $attempt.HttpStatus) {
                 $number = 0

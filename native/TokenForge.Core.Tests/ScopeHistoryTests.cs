@@ -41,6 +41,8 @@ internal static class ScopeHistoryTests
    CheckNullTenantOutcome("CleanupRequired");
    store.Import(Input([], [Attempt("2026-10-05T00:00:00Z", "CleanupResolved", null)]), "fixture");
    CheckNullTenantOutcome("CleanupResolved");
+   store.Import(Input([], [Attempt("2026-10-06T00:00:00Z", "NotCreated", null)]), "fixture");
+   CheckNullTenantOutcome("NotCreated");
 
    void Corrupt(string sql, bool exported = true)
    {

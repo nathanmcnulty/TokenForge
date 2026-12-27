@@ -110,7 +110,7 @@ Describe 'Tenant inventory' {
             if ($Uri.AbsolutePath -eq '/v1.0/oauth2PermissionGrants') { return ,@(@{ clientId = 'private-client-object'; resourceId = 'private-resource-object'; principalId = 'synthetic-user'; consentType = 'Principal'; scope = 'User.Read' }) }
             return ,@(
                 @{ id = 'private-client-object'; displayName='Tenant fixture';servicePrincipalType='Application';preferredSingleSignOnMode='oidc';loginUrl='https://example.test/login';logoutUrl='https://example.test/logout';homepage='https://example.test';appId = '11111111-1111-1111-1111-111111111111'; appOwnerOrganizationId = 'f8cdef31-a31e-4b4a-93e4-5f571e91255a'; accountEnabled = $true; replyUrls = @('https://example.test/callback'); oauth2PermissionScopes = @(); appRoles = @(); servicePrincipalNames = @(); appRoleAssignmentRequired = $false; signInAudience = 'AzureADMultipleOrgs' },
-                @{ id = 'private-resource-object'; appId = '00000003-0000-0000-c000-000000000000'; appOwnerOrganizationId = 'f8cdef31-a31e-4b4a-93e4-5f571e91255a'; accountEnabled = $true; replyUrls = @(); oauth2PermissionScopes = @(@{ value = 'User.Read'; isEnabled = $true; type = 'User' }); appRoles = @(); servicePrincipalNames = @(); appRoleAssignmentRequired = $false; signInAudience = 'AzureADMultipleOrgs' }
+                @{ id = 'private-resource-object'; appId = '00000003-0000-0000-c000-000000000000'; appOwnerOrganizationId = 'f8cdef31-a31e-4b4a-93e4-5f571e91255a'; accountEnabled = $true; replyUrls = @(); oauth2PermissionScopes = @(@{ id = '33333333-3333-3333-3333-333333333333'; value = 'User.Read'; isEnabled = $true; type = 'User' }); appRoles = @(); servicePrincipalNames = @(); appRoleAssignmentRequired = $false; signInAudience = 'AzureADMultipleOrgs' }
             )
         }
     }
@@ -150,6 +150,11 @@ Describe 'Tenant inventory' {
         $private.DirectoryObjects[0].Ownership | Should -Be VerifiedMicrosoftOwner
         $default = Get-TokenForgeTenantInventory -GraphToken $jwt -Discovery $discovery -SkipGrants
         $default.DirectoryObjects.Count | Should -Be 0
+        foreach($inventory in @($default,$private)){
+            $snapshot = ConvertTo-TokenForgeChangeSnapshot $inventory -Kind Inventory
+            $snapshot.Collections.EvidenceType | Should -Contain PermissionDefinition
+            ($snapshot | ConvertTo-Json -Depth 30) | Should -Not -Match 'private-client-object|private-resource-object'
+        }
         Should -Invoke Get-TokenForgeGraphCollection -ModuleName TokenForge -Times 2 -Exactly
         ($private | ConvertTo-Json -Depth 30) | Should -Not -Match 'synthetic-tenant|synthetic-user'
     }

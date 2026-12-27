@@ -350,7 +350,9 @@ public sealed class EvidenceStore : IDisposable
         var allowed=new HashSet<string>(new[]{"AppId","TenantFingerprint","AttemptedAt","Outcome","HttpStatus"});
         var seen=new HashSet<string>();
         foreach(var field in row.EnumerateObject()) if(!allowed.Contains(field.Name) || !seen.Add(field.Name)) throw new InvalidOperationException("Invalid registration fields.");
-        var clean=new SortedDictionary<string,object?> { ["AppId"]=GuidValue(row.GetProperty("AppId")),["TenantFingerprint"]=Fingerprint(row.GetProperty("TenantFingerprint")),["AttemptedAt"]=Date(row.GetProperty("AttemptedAt")),["Outcome"]=Choice(row.GetProperty("Outcome"),"Created AlreadyPresent Failed OwnerRejected CleanupRequired CleanupResolved") };
+        var outcome = row.GetProperty("Outcome").GetString();
+        if (outcome == null || !ChangeReports.IsRegistrationOutcome(outcome)) throw new InvalidOperationException("Invalid registration outcome.");
+        var clean=new SortedDictionary<string,object?> { ["AppId"]=GuidValue(row.GetProperty("AppId")),["TenantFingerprint"]=Fingerprint(row.GetProperty("TenantFingerprint")),["AttemptedAt"]=Date(row.GetProperty("AttemptedAt")),["Outcome"]=outcome };
         clean["HttpStatus"]=null;
         if(row.TryGetProperty("HttpStatus",out var status) && status.ValueKind!=JsonValueKind.Null){var code=status.GetInt32();if(code<100 || code>599) throw new InvalidOperationException("Invalid status.");clean["HttpStatus"]=code;}
         return clean;

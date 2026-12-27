@@ -5,6 +5,26 @@ Describe 'Goal 4 private refresh compatibility and freshness' {
   $p.SelectedCount|Should -Be 1;$p.Candidates[0].Reason|Should -Be MissingEvidence;$p.AuthorizationEstablished|Should -BeFalse
   $p.Candidates[0].ExactIdentity.LegacyInventoryHash|Should -Be ('7'*64);$p.Candidates[0].RequiredIssuanceAttempts|Should -Be 2
  }
+ It 'accepts producer inventory with separate private directory mappings' {
+  $i=New-RefreshInput
+  $i.Inventory.DirectoryObjects=@(@{AppId=$script:rfClient;ServicePrincipalObjectId='99999999-9999-9999-9999-999999999999'})
+  $p=Plan-Refresh $i
+  $p.SelectedCount|Should -Be 1
+  $p.FrozenInput.Inventory.Contains('DirectoryObjects')|Should -BeFalse
+ }
+ It 'applies the strict profile age limit to reusable evidence' {
+  $i=New-RefreshInput
+  $i.Profile.MaxAgeHours=1
+  $i.Inventory.CapturedAt=$script:rfNow.AddHours(-3).ToString('o')
+  $p=Plan-Refresh $i $script:rfNow.AddHours(-3)
+  $s=New-RefreshObservation $p -At $script:rfNow.AddHours(-2)
+  $i.History=Capture-Refresh $p $s $i.History
+  $i.Snapshot=$s
+  $i.Inventory.CapturedAt=$script:rfNow.AddMinutes(-1).ToString('o')
+  $q=Plan-Refresh $i
+  $q.Candidates[0].Reason|Should -Be OverdueRefresh
+  $q.ReusedCount|Should -Be 0
+ }
  It 'produces no issuance plan for all fresh compatible evidence and retains original references' {
   $i=New-WarmRefreshInput;$p=Plan-Refresh $i
   $p.HasIssuancePlan|Should -BeFalse;$p.ReusedCount|Should -Be 1
@@ -89,11 +109,12 @@ Describe 'Goal 4 full validation and independent review regressions' {
   $i.Snapshot=$s;$q=Plan-Refresh $i;$q.ReusedCount|Should -Be 0;$q.Candidates[0].LastKnownSuccess.Outcome|Should -Be Succeeded
  }
  It 'resolves equal-time contradictory snapshots without history-order dependence' {
-  $i=New-RefreshInput;$p=Plan-Refresh $i $script:rfNow.AddMinutes(-10)
+  $i=New-RefreshInput;$i.Policy.MaxUnresolvedAttempts=1;$p=Plan-Refresh $i $script:rfNow.AddMinutes(-10)
   $good=New-RefreshObservation $p;$bad=New-RefreshObservation $p -Outcome RequestBlocked
   $i.History=Capture-Refresh $p $good $i.History;$i.History=Capture-Refresh $p $bad $i.History;$i.Snapshot=$bad
   $a=Plan-Refresh $i;[array]::Reverse($i.History.Entries);$b=Plan-Refresh $i
   $a.ReusedCount|Should -Be 0;$b.ReusedCount|Should -Be 0;$a.Candidates[0].Reason|Should -Be $b.Candidates[0].Reason
+  foreach($plan in @($a,$b)){$plan.SelectedCount|Should -Be 0;$plan.Candidates[0].FailureStreak|Should -Be 1}
  }
  It 'invalidates bootstrap, assignment and required-scope consent metadata' -TestCases @(@{Case='Bootstrap'},@{Case='Assignment'},@{Case='Consent'}) {
   param($Case)
@@ -318,6 +339,20 @@ Describe 'Goal 4 bounded strict acquisition with synthetic HTTP' {
  }
 }
 Describe 'Goal 4 independent phase freshness' {
+ It 'revokes reuse for unattached API denial newer than acceptance and older than issuance' -TestCases @(@{Empty=$false},@{Empty=$true}) {
+  param($Empty)
+  $i=New-RefreshInput;$i.Requirements.Tools[0].Operations=@('GraphMeV1');$p=Plan-Refresh $i $script:rfNow.AddMinutes(-10)
+  $good=New-RefreshApiSnapshot $p $script:rfNow.AddMinutes(-2) $script:rfNow.AddMinutes(-8) 200
+  $i.History=Capture-Refresh $p $good $i.History;$i.Snapshot=$good
+  (Plan-Refresh $i).ReusedCount|Should -Be 1
+  $denial=New-RefreshApiSnapshot $p $script:rfNow.AddMinutes(-3) $script:rfNow.AddMinutes(-4) 403
+  $denial.Collections=@($denial.Collections[1])
+  if($Empty){$denial.Collections[0].Status='Denied';$denial.Collections[0].Records=@()}
+  $i.Snapshot=$denial
+  (Plan-Refresh $i).ReusedCount|Should -Be 0
+  $i.History=Capture-Refresh $p $denial $i.History
+  (Plan-Refresh $i).ReusedCount|Should -Be 0
+ }
  It 'cannot hide a newer API denial behind a newer issuance from another snapshot' {
   $i=New-RefreshInput;$i.Requirements.Tools[0].Operations=@('GraphMeV1');$p=Plan-Refresh $i $script:rfNow.AddMinutes(-10)
   $a=New-RefreshApiSnapshot $p $script:rfNow.AddMinutes(-2) $script:rfNow.AddMinutes(-4) 200

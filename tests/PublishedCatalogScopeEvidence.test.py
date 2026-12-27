@@ -427,7 +427,8 @@ def check_private_audit(directory, command):
     # validate the second client and its grant-only pair after finding a match.
     grant = dict(consent, observations=[normalized])
     selected = dict(v2["pairs"][0], tenantConsentEvidence=grant)
-    other_pair = dict(selected, AppId=RESOURCE, tokenScopeObservations=[])
+    other_pair = dict(selected, AppId=RESOURCE, tokenScopeObservations=[],
+                      publishedPermissionClaims=[{"scopes": ["Other.Read"], "source": {}}])
     other_client = dict(v2["clients"][0], AppId=RESOURCE, after={"extra": [{"key": 1}]})
     report = dict(v2, pairs=[selected, other_pair], clients=[*v2["clients"], other_client],
                   coverage=dict(clients=2, pairs=2, observations=1, grantOnlyPairs=1))
@@ -441,10 +442,36 @@ def check_private_audit(directory, command):
     check_mcp_scope_batch(run, requested, batch)
 
     def rejected_lookup():
-        for args in (("get", *query), ("get-scope-many", "--pair", f"{APP}/{RESOURCE}"), ("check",)):
-            process = run(*args)
+        for args in (("get", *query), ("get-scope-many", "--pair", f"{APP}/{RESOURCE}"), ("check",), ("mcp",)):
+            process = run(*args, data=handshake if args[0] == "mcp" else "")
             assert process.returncode == 1 and not process.stdout, process
-            assert json.loads(process.stderr)["Code"] == "OperationFailed"
+            error = json.loads(process.stderr)
+            assert error["Code"] == "OperationFailed"
+            assert error["Message"] == "Check the published catalog, private scope audit and trusted version 3 manifest."
+            if args[0] in ("check", "mcp"):
+                assert error["Reason"] == "InvalidCatalogInput"
+
+    # A literal replacement character is valid UTF-8, including in opaque metadata.
+    replacement = raw.replace(b'"Fixture"', b'"\xef\xbf\xbd"')
+    pin_bytes(replacement)
+    valid = json.loads(run("get", *query).stdout)
+    assert valid["Audit"]["Metadata"]["Name"]["claims"][0]["value"] == "\ufffd"
+    reply = run("mcp", data=handshake + calls)
+    assert reply.returncode == 0 and not reply.stderr, reply
+    assert json.loads(reply.stdout.splitlines()[1])["result"]["structuredContent"] == valid
+
+    # The bad byte in the unselected client must not mask a stale pin.
+    bad_client = raw.replace(b'"key": 1', b'"key": "\xff"')
+    audit.write_bytes(bad_client)
+    error = json.loads(run("check").stderr)
+    assert error["Message"] == "The private scope audit digest does not match the trusted manifest."
+
+    # Pin malformed names and raw values separately, including the unselected pair.
+    for invalid in (raw.replace(b'"key": 1', b'"\xff": 1'), raw[:-1] + b', "\xff": 1}',
+                    bad_client, raw.replace(b"Other.Read", b"Other.\xe2\x82"),
+                    raw.replace(b'"Fixture"', b'"\\n\xff"'), raw[:-1] + b', "unused": "\xc0\xaf"}'):
+        pin_bytes(invalid)
+        rejected_lookup()
 
     for invalid in (dict(report, clients=[*v2["clients"], dict(other_client, after=[])]),
                     dict(report, pairs=[selected, dict(other_pair, tenantConsentEvidence=consent)]),
@@ -455,7 +482,6 @@ def check_private_audit(directory, command):
 
     for invalid in (raw[:-1] + br', "schema\u0056ersion": 2}',
                     raw.replace(b'"key": 1', br'"key": 1, "k\u0065y": 2'),
-                    raw.replace(b'"key": 1', b'"\xff": 1'), raw[:-1] + b', "\xff": 1}',
                     raw[:-1] + b', "unused": [{"a": 0, "a": 1}]}', raw + b" \t\r\n{}", raw[:-1]):
         pin_bytes(invalid)
         rejected_lookup()

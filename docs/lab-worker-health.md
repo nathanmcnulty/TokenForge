@@ -28,12 +28,15 @@ commit hashes, free text, operator notes and raw errors.
 
 | Section | Source and interpretation |
 | --- | --- |
-| `lastJob` | `logs/last-status.json` supplies `status`, `exitCode`, `finishedAt` and `lookedUp`. Partial or failed jobs, nonzero exits and blocked registration raise issues. |
+| `lastJob` | `logs/last-status.json` supplies `status`, `exitCode`, `finishedAt` and `lookedUp`. Only `Failed` and `Error` jobs may omit `lookedUp`. Partial or failed jobs, nonzero exits and blocked registration raise issues. |
 | `catalogPublication` | The same file's nested publication summary. Blocked candidates raise an issue even when other promotions succeeded. Unknown reason names are grouped under `Other`. |
 | `preflight` | A separately captured observation. `NotProvided` leaves preflight unknown. `Blocked` raises an issue even if no promotions were withheld. Valid bound partial runs are informational. |
 | `registrationPending` | Presence of `state/registration-pending.json`. The marker contents are never read. |
 | `journal` | Counts for local `publication/review-*` transactions. Each review contributes to one state. A saved clear preflight cannot clear pending local work. |
 | `disk` | Allocated bytes in `logs/`, `state/` and `publication/`, their sum and the smallest available space across their filesystems. |
+
+If job validation fails, `lastJob` is null and `InvalidLastStatus` replaces
+all job observations. Publication and preflight checks remain independent.
 
 For example, a successful `NoWork` job can report zero lookups and zero
 blocked candidates. A legacy partial receipt with zero completed rows can

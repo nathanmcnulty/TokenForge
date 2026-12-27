@@ -76,6 +76,48 @@ class LabWorkerHealth(unittest.TestCase):
             write(self.last, self.doc)
             self.assertIn('JobFailed', self.invoke(code=2)['issues'])
 
+    def test_invalid_registration_flag_suppresses_stale_run(self):
+        write(self.last, dict(self.doc, registrationBlocked='yes'))
+        report = self.invoke('--max-age-seconds', '3599', code=2)
+        self.assertIsNone(report['lastJob'])
+        self.assertEqual(report['issues'], ['InvalidLastStatus'])
+
+    def test_invalid_lookup_count_suppresses_job_observations(self):
+        self.doc.update(finishedAt='2026-12-27T10:17:14Z', exitCode=1, registrationBlocked=True)
+        for value in ('0', False, -1, None, 1):
+            with self.subTest(lookedUp=value):
+                write(self.last, dict(self.doc, lookedUp=value))
+                report = self.invoke(code=2)
+                self.assertIsNone(report['lastJob'])
+                self.assertEqual(report['issues'], ['InvalidLastStatus'])
+
+    def test_only_failed_or_error_jobs_can_omit_lookup_count(self):
+        del self.doc['lookedUp']
+        for status in ('Failed', 'Error', 'NoWork', 'Complete', 'Partial'):
+            with self.subTest(status=status):
+                write(self.last, dict(self.doc, status=status))
+                report = self.invoke(code=2)
+                if status in ('Failed', 'Error'):
+                    self.assertEqual(report['issues'], ['JobFailed'])
+                    self.assertNotIn('lookedUp', report['lastJob'])
+                else:
+                    self.assertEqual(report['issues'], ['InvalidLastStatus'])
+                    self.assertIsNone(report['lastJob'])
+
+    def test_missing_root(self):
+        missing = self.root / 'missing'
+        report = self.invoke('--root', missing, code=2)
+        self.assertEqual(report['issues'], ['InvalidRoot'])
+        self.assertFalse(missing.exists())
+
+    def test_invalid_last_status_and_preflight_are_reported_together(self):
+        write(self.last, dict(self.doc, status='Failed', lookedUp='bad'))
+        write(self.saved, dict(self.preflight, status='Blocked', runs=None))
+        report = self.invoke('--preflight-json', self.saved, code=2)
+        self.assertIsNone(report['lastJob'])
+        self.assertIsNone(report['preflight'])
+        self.assertCountEqual(report['issues'], ['InvalidLastStatus', 'InvalidPreflight'])
+
     def test_blocked_promotions_and_registration(self):
         self.doc.update(status='Complete', lookedUp=2, registrationBlocked=True, run=PRIVATE)
         self.doc['catalogPublication'] = {'status': 'Published', 'commit': COMMIT, 'blocked': 2,

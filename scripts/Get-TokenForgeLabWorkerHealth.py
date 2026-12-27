@@ -88,19 +88,22 @@ def last_job(doc, now, max_age, issues):
     code = count(doc['exitCode'])
     finished = utc(doc['finishedAt'])
     age = (now - finished).total_seconds()
+    registration_blocked = doc.get('registrationBlocked', False)
+    require(type(registration_blocked) is bool)
+    summary = {'status': status, 'exitCode': code, 'finishedAt': finished.isoformat(), 'ageSeconds': age}
+    if 'lookedUp' in doc or status in ('NoWork', 'Complete', 'Partial'):
+        summary['lookedUp'] = count(doc['lookedUp'])
+        require(status != 'NoWork' or summary['lookedUp'] == 0)
+
+    # Only report observations from a fully validated job.
     if age < 0:
         issues.append('FutureRun')
     elif age > max_age:
         issues.append('StaleRun')
     if code or status in ('Partial', 'Failed', 'Error'):
         issues.append('JobFailed')
-    require(type(doc.get('registrationBlocked', False)) is bool)
-    if doc.get('registrationBlocked'):
+    if registration_blocked:
         issues.append('RegistrationBlocked')
-    summary = {'status': status, 'exitCode': code, 'finishedAt': finished.isoformat(), 'ageSeconds': age}
-    if 'lookedUp' in doc or status in ('NoWork', 'Complete', 'Partial'):
-        summary['lookedUp'] = count(doc['lookedUp'])
-        require(status != 'NoWork' or summary['lookedUp'] == 0)
     return summary
 
 

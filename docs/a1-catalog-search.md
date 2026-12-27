@@ -278,13 +278,13 @@ input per invocation. Pass the same manifest and evidence options to
 `catalog check`, single-pair `catalog get`, or `catalog get-scope-many`.
 
 The private audit limit is 64 MiB, including any UTF-8 BOM and trailing
-whitespace. The loader hashes the complete file once and validates those
-same bytes. Only JSON whitespace may follow the single root object. Even a
-single-pair lookup rejects invalid evidence, malformed UTF-8 property names
-and duplicate properties anywhere in the audit. This includes malformed
-names in unused extensions that earlier loaders could leave undecoded.
-Duplicate checks compare decoded names, so a Unicode escape cannot hide
-a repeated name.
+whitespace. The loader verifies the digest before parsing those same bytes.
+Only JSON whitespace may follow the single root object. Even a single-pair
+lookup rejects invalid evidence, duplicate properties and malformed UTF-8
+in property names or string values anywhere in the audit, including unused
+extensions and unselected rows. A correctly encoded replacement character
+(U+FFFD) is valid UTF-8. Duplicate checks compare decoded names, so a
+Unicode escape cannot hide a repeated name.
 
 The loader parses one client or pair at a time. To reduce startup time, it
 records row boundaries during validation for up to 65,536 rows in each of

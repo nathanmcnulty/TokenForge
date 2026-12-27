@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace TokenForge.Core;
 
@@ -67,13 +68,19 @@ public sealed partial class PublishedCatalog
         private static void ValidateValue(ref Utf8JsonReader reader, HashSet<string>?[] names)
         {
             if (reader.TokenType is not (JsonTokenType.StartArray or JsonTokenType.StartObject))
+            {
+                if (reader.TokenType == JsonTokenType.String)
+                    ValidateString(reader.ValueSpan);
                 return;
+            }
 
             // Reuse a set for sibling objects, keeping only names in the current path.
             int startDepth = reader.CurrentDepth;
             while (reader.Read())
             {
-                if (reader.TokenType == JsonTokenType.PropertyName)
+                if (reader.TokenType == JsonTokenType.String)
+                    ValidateString(reader.ValueSpan);
+                else if (reader.TokenType == JsonTokenType.PropertyName)
                 {
                     var seen = names[reader.CurrentDepth] ??= new(StringComparer.Ordinal);
                     if (!seen.Add(reader.GetString()!))
@@ -91,6 +98,14 @@ public sealed partial class PublishedCatalog
                 if (reader.CurrentDepth == startDepth)
                     break;
             }
+        }
+
+        // Read() checks JSON syntax but can leave opaque strings undecoded. Match the
+        // failure from GetString() without materializing the string or unescaping it.
+        private static void ValidateString(ReadOnlySpan<byte> value)
+        {
+            if (!Utf8.IsValid(value))
+                throw new InvalidOperationException("Invalid UTF-8 in private scope audit string.");
         }
 
         public JsonDocument Read(string name) => JsonDocument.Parse(fields[name]);

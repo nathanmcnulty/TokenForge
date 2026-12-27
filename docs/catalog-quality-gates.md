@@ -33,10 +33,18 @@ Fail closed on any nonzero exit, missing report or unexpected contract. Require
 `snapshots[1].sha256` to the published-file digests in the independent review.
 Retain the report and any reviewed file by digest with the decision.
 
+For regression reporting, read the separate JSON boolean `noNewBlockers`.
+It is true exactly when `blocking` is empty. A valid exit 1 report can have
+`noNewBlockers: true` and `passed: false` together. In that case all remaining
+findings are inherited and unreviewed. An integration can show those findings
+without creating exceptions. The standalone check still fails. Never infer a
+clean comparison from an absent boolean, an invalid report or exit 2.
+
 `snapshots` gives baseline then candidate, with file digests, application
 counts, current coverage, freshness, issue counts before review and upstream
-counts. Missing counter keys mean zero. `blocking` counts findings that cannot
-be waived. `needsReview` counts unchanged issues awaiting review.
+counts. Missing counter keys mean zero. `blocking` counts new or changed
+issues and hard policy failures such as future observations and count
+mismatches. `needsReview` counts findings with `inherited: true`.
 Both are grouped by finding code. `findings` identifies each affected
 public AppId or source and field. `reviewed` identifies applied exceptions
 and their expiry. No raw claims, URLs, evidence IDs or review prose are
@@ -84,8 +92,18 @@ The age limit defaults to 30 UTC calendar days, inclusive and nonnegative.
 
 ## Review an inherited issue
 
-Run without exceptions first. Only an unchanged `Contradiction`, `MissingDate`
-or `MissingProvenance` on both sides receives an `issueSha256`. Inspect the
+Run without exceptions first. For `Contradiction`, `MissingDate` and
+`MissingProvenance`, the checker compares the facts relevant to that issue
+on the same subject and field. A conflict must retain its observation time
+and every competing value with its attribution and effective source pins.
+Swapping values between sources blocks even if the set of names stays the
+same. Advancing only the primary evidence date leaves an unchanged discovery
+Name conflict in `needsReview`.
+
+Approval additionally requires the entire subject to match across both pins.
+An unrelated edit to the subject leaves an inherited issue visible without
+an `issueSha256`, so no exception can waive it for that pair. Only findings
+with an `issueSha256` can receive an explicit exception. Inspect the
 underlying public facts at both pins. For each individually accepted issue
 copy its digest, record the reason and set an inclusive UTC expiry date.
 Use the normalized `asOf` from the output. This template has placeholders.
@@ -134,5 +152,8 @@ At the example instant without exceptions, expect exit 1. Applications grow
 from 5,501 to 5,504. Each added AppId lacks discovery claims and a bound
 audience date despite having receipt IDs. The six new findings block.
 Another 1,348 unchanged findings need review, comprising 1,318 current
-contradictions, 27 absent claim lists and three undated audiences. No
-exceptions are bundled or implied by this replay.
+contradictions, 27 absent claim lists and three undated audiences. Expect
+`noNewBlockers: false`. Repeat with both pins set to the candidate to see
+zero blockers, 1,354 inherited findings and `noNewBlockers: true`. Both
+comparisons return `passed: false` and exit 1. No exceptions are bundled
+or implied by this replay.

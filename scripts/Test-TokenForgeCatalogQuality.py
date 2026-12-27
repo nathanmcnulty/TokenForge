@@ -53,13 +53,50 @@ class Subject:
     binding: str = ''
     coverage: set = field(default_factory=set)
     dates: dict = field(default_factory=dict)
-    gaps: set = field(default_factory=set)
+    gaps: dict = field(default_factory=dict)
     events: dict = field(default_factory=dict)
 
-    def observe(self, channel, when):
+    def gap(self, code, name, facts):
+        # Classification compares only the evidence for this issue. Approval
+        # additionally requires the complete subject binding to match.
+        self.gaps[code, name] = digest(facts)
+
+    def observe(self, channel, when, facts):
         self.dates[channel] = when
         if when is None:
-            self.gaps.add(('MissingDate', channel))
+            self.gap('MissingDate', channel, facts)
+
+
+def claim_pin(claim, app, stamps):
+    source = LOCATIONS.get(claim.get('Location'))
+    if source:
+        pin = delta.claim_pin(stamps[source], app)
+        return pin['revision'], pin['sha256']
+
+
+def conflict_facts(app, name, when, discovery, evidence, stamps):
+    # The report collapses unconfigured sources into "Other". Recover the
+    # precise attribution for each variant, including same-time history.
+    origins = []
+    if name in quality.CLAIM_FIELDS:
+        previous = discovery.get('PreviousVersions', []) if when else []
+        for payload in [discovery, *previous]:
+            if quality.observation(payload.get('LastSeenAt')) != when:
+                continue
+            for claim in payload['Attributes'].get('SourceClaims') or []:
+                value = quality.fact(name, claim.get(name), app)
+                if value is not None:
+                    origins.append(digest([payload is discovery, value, claim.get('Location'),
+                                           claim.get('SourceName'), claim.get('Evidence'),
+                                           claim_pin(claim, app, stamps)]))
+    else:
+        # Only audience reviews have a history among the evidence fields.
+        current = dict(evidence['SignInAudienceReview'], ObservedOn=when)
+        origins.append(digest([True, evidence[name], current, evidence.get('SourceUrl')]))
+        for entry in evidence.get('SignInAudienceReviewHistory', []):
+            if quality.observation(entry['Review']['ObservedOn']) == when:
+                origins.append(digest([False, entry['Value'], dict(entry['Review'], ObservedOn=when)]))
+    return when, sorted(origins)
 
 
 def check_evidence(evidence, admission):
@@ -108,40 +145,47 @@ def application(app, record, evidence, verified, stamps, admissions):
     if verified:
         subject.coverage.add('Verified')
     subject.coverage.update(fields | facts)
-    subject.observe('discovery', seen)
+    missing_origins = []
     if not claims:
-        subject.gaps.add(('MissingProvenance', 'SourceClaims'))
+        unsupported = [discovery['Attributes'].get(name) for name in quality.CLAIM_FIELDS]
+        subject.gap('MissingProvenance', 'SourceClaims', [seen, unsupported, discovery.get('Sources')])
     else:
         subject.coverage.add('SourceClaims')
-        if not fields:
-            subject.gaps.add(('MissingProvenance', 'ClaimFacts'))
     for claim in claims:
         location = claim.get('Location')
         origin = (public_url(location), nonblank(claim.get('SourceName')), nonblank(claim.get('Evidence')))
         if not all(origin):
-            subject.gaps.add(('MissingProvenance', 'ClaimOrigin'))
+            missing_origins.append(digest([claim, claim_pin(claim, app, stamps)]))
         source = LOCATIONS.get(location)
         if source:
-            pin = delta.claim_pin(stamps[source], app)
-            pins[source] = (pin['revision'], pin['sha256'])
+            pins[source] = claim_pin(claim, app, stamps)
             subject.coverage.add(source)
             for name in quality.CLAIM_FIELDS:
                 if quality.fact(name, claim.get(name), app) is not None:
                     subject.coverage.add(source + '.' + name)
+    claim_facts = sorted(map(digest, claims)) if seen is None or not fields else []
+    subject.observe('discovery', seen, [claim_facts, pins])
+    if claims and not fields:
+        subject.gap('MissingProvenance', 'ClaimFacts', [seen, claim_facts, pins])
+    if missing_origins:
+        subject.gap('MissingProvenance', 'ClaimOrigin', [seen, sorted(missing_origins)])
     if evidence:
         subject.coverage.add('Evidence')
-        subject.observe('evidence', observed)
+        primary = {k: v for k, v in evidence.items() if not k.startswith(('SignInAudience', 'AudienceReviewed'))}
+        subject.observe('evidence', observed, primary)
         if not nonblank(evidence.get('EvidenceSource')):
-            subject.gaps.add(('MissingProvenance', 'EvidenceSource'))
+            subject.gap('MissingProvenance', 'EvidenceSource', primary)
         if public_url(evidence.get('SourceUrl')):
             subject.coverage.add('SourceUrl')
         subject.coverage.update(evidence.keys() & {'ReviewedEvidenceIds', 'AudienceReviewedEvidenceIds'})
     else:
-        subject.gaps.add(('MissingProvenance', 'Evidence'))
+        subject.gap('MissingProvenance', 'Evidence', verified)
     if 'SignInAudience' in facts:
-        subject.observe('audienceReview', reviewed)
+        audience = [evidence['SignInAudience'], evidence.get('AudienceReviewedEvidenceIds'),
+                    evidence.get('SourceUrl'), evidence.get('EvidenceSource')]
+        subject.observe('audienceReview', reviewed, audience)
         if not (reviewed or evidence.get('AudienceReviewedEvidenceIds') or 'SourceUrl' in subject.coverage):
-            subject.gaps.add(('MissingProvenance', 'SignInAudience'))
+            subject.gap('MissingProvenance', 'SignInAudience', audience)
 
     # Dated observations may also compete across versions or pins. Undated
     # payloads compete only internally, exactly as in the evidence report.
@@ -152,7 +196,8 @@ def application(app, record, evidence, verified, stamps, admissions):
             current = any(version in ('snapshot/current', 'snapshot/evidence', 'snapshot/audience')
                           for origins in variants.values() for version, _ in origins)
             if current and len(variants) > 1:
-                subject.gaps.add(('Contradiction', name))
+                conflict = conflict_facts(app, name, when or None, discovery, evidence, stamps)
+                subject.gap('Contradiction', name, conflict)
     subject.binding = digest([verified, record, evidence, pins])
     return subject
 
@@ -171,7 +216,8 @@ def snapshot(repo, commit, as_of, days):
         if LOCATIONS.get(stamp['url']) != name:
             raise ValueError('Invalid upstream location')
         subject = subjects[name] = Subject(digest(stamp))
-        subject.observe('checkedAt', quality.observation(stamp.get('checkedAt')))
+        capture = (stamp['revision'], stamp['sha256'])
+        subject.observe('checkedAt', quality.observation(stamp.get('checkedAt')), capture)
         expected = stamp.get('currentIdCount')
         if expected is not None and (type(expected) is not int or expected < 0):
             raise ValueError('Invalid upstream count')
@@ -179,9 +225,9 @@ def snapshot(repo, commit, as_of, days):
                        for c in claims or []) for app, claims in ledger.items())
         counts[name] = {'published': expected, 'retained': retained}
         if expected is None:
-            subject.gaps.add(('MissingProvenance', 'currentIdCount'))
+            subject.gap('MissingProvenance', 'currentIdCount', capture)
         elif expected != retained:
-            subject.gaps.add(('CountMismatch', 'currentIdCount'))
+            subject.gap('CountMismatch', 'currentIdCount', [expected, retained])
 
     admissions = documents[1].get('PublicAdditions', stamps['microsoftApps']['additions'])
     for app, row in verified.items():
@@ -230,8 +276,8 @@ def compare(before, after, old_stamps, new_stamps, policy, approvals):
         old, new = before.get(key), after.get(key)
         identity = {'source' if key in SOURCES else 'appId': key}
 
-        def block(code, name, **details):
-            findings.append(dict(identity, code=code, field=name, **details))
+        def block(code, name, inherited=False, **details):
+            findings.append(dict(identity, code=code, field=name, inherited=inherited, **details))
 
         if new is None:
             block('Removed', 'Application')
@@ -248,7 +294,9 @@ def compare(before, after, old_stamps, new_stamps, policy, approvals):
             for event, values in sorted(new.events.items()):
                 prior = old.events.get(event)
                 name, when = event
-                if prior and values - prior and ('Contradiction', name) not in new.gaps:
+                channel = 'audienceReview' if name == 'SignInAudience' else 'discovery'
+                current_conflict = ('Contradiction', name) in new.gaps and new.dates[channel] == when
+                if prior and values - prior and not current_conflict:
                     block('SameTimeChange', name, observedAt=when)
         for channel, when in sorted(new.dates.items()):
             previous = old.dates.get(channel) if old else None
@@ -259,16 +307,18 @@ def compare(before, after, old_stamps, new_stamps, policy, approvals):
                 block('Older', channel, before=previous, observedAt=when)
             elif status == 'Stale' and (not previous or previous > as_of):
                 block('NewStale', channel, observedAt=when)
-        for code, name in sorted(new.gaps):
-            if old and (code, name) in old.gaps and old.binding == new.binding and code != 'CountMismatch':
+        for (code, name), facts in sorted(new.gaps.items()):
+            if not old or code == 'CountMismatch' or old.gaps.get((code, name)) != facts:
+                block(code, name)
+            elif old.binding != new.binding:
+                block(code, name, inherited=True)
+            else:
                 issue = digest([policy, identity, code, name, new.binding])
                 if issue in approvals:
                     reviewed.append(dict(identity, code=code, field=name, issueSha256=issue,
                                          expiresOn=approvals.pop(issue)))
                 else:
-                    block(code, name, issueSha256=issue)
-            else:
-                block(code, name)
+                    block(code, name, inherited=True, issueSha256=issue)
     if approvals:
         raise ValueError('Unmatched reviews')
     return findings, reviewed
@@ -303,10 +353,11 @@ def main():
         before, baseline, old_stamps = snapshot(args.catalog_repo, args.baseline, as_of, args.max_age_days)
         after, candidate, new_stamps = snapshot(args.catalog_repo, args.candidate, as_of, args.max_age_days)
         findings, reviewed = compare(before, after, old_stamps, new_stamps, policy, approvals)
+        blocking = Counter(f['code'] for f in findings if not f['inherited'])
         report = {'format': FORMAT, **policy, 'exceptionsSha256': pin,
                   'snapshots': [baseline, candidate], 'passed': not findings,
-                  'blocking': Counter(f['code'] for f in findings if 'issueSha256' not in f),
-                  'needsReview': Counter(f['code'] for f in findings if 'issueSha256' in f),
+                  'noNewBlockers': not blocking, 'blocking': blocking,
+                  'needsReview': Counter(f['code'] for f in findings if f['inherited']),
                   'findings': findings, 'reviewed': reviewed}
         print(json.dumps(report, sort_keys=True, indent=2, allow_nan=False))
         return int(bool(findings))

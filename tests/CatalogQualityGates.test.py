@@ -73,6 +73,7 @@ class CatalogQuality(unittest.TestCase):
         self.assertEqual(report['format'], 'TokenForgeCatalogQuality')
         self.assertEqual(report['schemaVersion'], 1)
         self.assertIs(report['passed'], expected == 0)
+        self.assertIs(report['noNewBlockers'], not report['blocking'])
         self.assertEqual(bool(report['findings']), expected == 1)
         total = sum(report['blocking'].values()) + sum(report['needsReview'].values())
         self.assertEqual(len(report['findings']), total)
@@ -205,12 +206,80 @@ class CatalogQuality(unittest.TestCase):
         # Same AppId, date, origins, variant count and stored content hash.
         self.claims[1]['Name'] = 'canary replacement'
         changed = self.commit()
-        self.assertNotIn('issueSha256', self.gate(changed)['findings'][0])
+        report = self.gate(changed)
+        self.assertEqual(report['blocking'], {'Contradiction': 1})
+        self.assertNotIn('issueSha256', report['findings'][0])
         self.gate(changed, 2, reviews=dict(reviews, candidate=changed))
         self.claims[1]['Name'] = self.claims[0]['Name']
         resolved = self.commit()
         self.gate(resolved, 0)
         self.gate(resolved, 2, reviews=dict(reviews, candidate=resolved))
+
+    def test_unrelated_evidence_preserves_classification_but_invalidates_approval(self):
+        _, reviews = self.historical()
+        self.evidence[APP]['ObservedAtUtc'] = '2026-01-06'
+        changed = self.commit()
+        report = self.gate(changed)
+        self.assertTrue(report['noNewBlockers'])
+        self.assertFalse(report['passed'])
+        self.assertEqual(report['needsReview'], {'Contradiction': 1})
+        self.assertEqual(report['findings'], [
+            {'appId': APP, 'code': 'Contradiction', 'field': 'Name', 'inherited': True}])
+        self.gate(changed, 2, reviews=reviews)
+        self.gate(changed, 2, reviews=dict(reviews, candidate=changed))
+        self.claims[0]['PublicClient'] = True
+        mixed = self.gate(self.commit())
+        self.assertEqual(mixed['blocking'], {'SameTimeChange': 1})
+        self.assertEqual(mixed['needsReview'], {'Contradiction': 1})
+
+    def test_same_variants_require_same_event_and_attribution(self):
+        self.historical()
+        self.claims.reverse()
+        self.assertTrue(self.gate(self.commit())['noNewBlockers'])
+        a, b = self.claims
+        a['Name'], b['Name'] = b['Name'], a['Name']
+        self.assertEqual(self.gate(self.commit())['blocking'], {'Contradiction': 1})
+        a['Name'], b['Name'] = b['Name'], a['Name']
+        a['SourceName'] = 'canary reassigned'
+        self.assertEqual(self.gate(self.commit())['blocking'], {'Contradiction': 1})
+        a['SourceName'] = a['Location']
+        self.record['LastSeenAt'] = '2026-01-05'
+        self.assertEqual(self.gate(self.commit())['blocking'], {'Contradiction': 1})
+
+    def test_audience_conflict_compares_only_the_competing_reviews(self):
+        row = self.evidence[APP]
+        review = row['SignInAudienceReviewHistory'][0]['Review']
+        review['ObservedOn'] = '2026-01-05'
+        self.base = self.commit()
+        row['ObservedAtUtc'] = '2026-01-06'
+        self.assertEqual(self.gate(self.commit())['needsReview'], {'Contradiction': 1})
+        review['SourceSha256'] = 'f' * 64
+        self.assertEqual(self.gate(self.commit())['blocking'], {'Contradiction': 1})
+
+    def test_inherited_conflict_does_not_mask_a_rewritten_earlier_event(self):
+        self.historical()
+        earlier = self.record['PreviousVersions'][0]['Attributes']['SourceClaims']
+        earlier[0]['Name'] = 'canary historical revision'
+        report = self.gate(self.commit())
+        self.assertEqual(report['blocking'], {'SameTimeChange': 1})
+        self.assertEqual(report['needsReview'], {'Contradiction': 1})
+
+    def test_missing_provenance_tracks_only_related_claims(self):
+        del self.claims[0]['Evidence']
+        self.base = self.commit()
+        self.evidence[APP]['ObservedAtUtc'] = '2026-01-06'
+        self.assertEqual(self.gate(self.commit())['needsReview'], {'MissingProvenance': 1})
+        self.claims[0]['SourceName'] = 'canary reassigned'
+        self.assertEqual(self.gate(self.commit())['blocking'], {'MissingProvenance': 1})
+
+    def test_missing_audience_date_tracks_attribution_separately(self):
+        row = self.evidence[APP]
+        row['AudienceReviewedEvidenceIds'] = ['a' * 64]
+        self.base = self.commit()
+        row['ObservedAtUtc'] = '2026-01-06'
+        self.assertEqual(self.gate(self.commit())['needsReview'], {'MissingDate': 1})
+        row['AudienceReviewedEvidenceIds'] = ['b' * 64]
+        self.assertEqual(self.gate(self.commit())['blocking'], {'MissingDate': 1})
 
     def test_invalid_reviews(self):
         pin, reviews = self.historical()
@@ -226,7 +295,7 @@ class CatalogQuality(unittest.TestCase):
         self.gate(pin, 2, reviews=reviews, as_of='2026-01-05')
         self.stamps[0]['revision'] = 'b' * 40
         changed = self.commit()
-        self.assertNotIn('issueSha256', self.gate(changed)['findings'][0])
+        self.assertEqual(self.gate(changed)['blocking'], {'Contradiction': 1})
         self.gate(changed, 2, reviews=dict(reviews, candidate=changed))
 
     def test_invalid_pins_policy_and_snapshots(self):

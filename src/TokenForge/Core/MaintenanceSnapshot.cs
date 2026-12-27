@@ -166,6 +166,9 @@ public static class MaintenanceSnapshot
                 if (!last.TryGetProperty(field, out _)) throw Invalid();
             string? failureReason = last.TryGetProperty("SignInFailureReason", out _) ? ApplicationCatalogPolicy.NullableText(last, "SignInFailureReason") : null;
             OrderedDates(last, "StartedAt", "FinishedAt");
+            var finished = ApplicationCatalogPolicy.Date(last, "FinishedAt");
+            foreach (var snapshot in history.EnumerateArray())
+                if (StringComparer.Ordinal.Compare(ApplicationCatalogPolicy.Date(snapshot, "LastSeenAt"), finished) > 0) throw Invalid();
             OrderedDates(last, "SignInSince", "SignInUntil");
             foreach (var field in new[] { "Discovery", "Inventory" })
                 if (ApplicationCatalogPolicy.Text(last, field) is not ("NotRun" or "Complete" or "Failed")) throw Invalid();

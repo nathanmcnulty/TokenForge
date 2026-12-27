@@ -43,6 +43,27 @@ Describe 'Assessment freshness and private export boundaries' {
   (Get-TokenForgeAssessmentPlan @planOptions).Checks[0].ScopeStatus|Should -Be NeedsObservation
   (Get-TokenForgeMaintenanceReport -Inventory $inventory -Database $database -PrincipalFingerprint ('b'*64)).ProbeQueue[0].Reason|Should -Be Unavailable
  }
+ It 'retains tied contradictory checkpoints and marks them uncertain in either merge order' {
+  $failed=$observation.PSObject.Copy();$failed.Outcome='Failed'
+  $later=New-TokenForgeScopeDatabase;$later.Observations=@($failed)
+  $inventory.Applications[0] | Add-Member -NotePropertyMembers @{RedirectUris=@('https://example.test/callback');Name='Synthetic'}
+  $inventory.Applications+=@([pscustomobject]@{AppId=$graph;Registration='Present';Ownership='VerifiedMicrosoftOwner';AccountEnabled=$true;PublishedGrants=@();DelegatedScopeDefinitions=@()})
+  foreach($merged in @((Merge-TokenForgeScopeDatabase @($database,$later)),(Merge-TokenForgeScopeDatabase @($later,$database)))){
+   $merged.Observations.Count|Should -Be 2
+   (Get-TokenForgeMaintenanceReport -Inventory $inventory -Database $merged -PrincipalFingerprint ('b'*64)).ProbeQueue[0].Reason|Should -Be ConflictingObservations
+   {New-TokenForgeTenantRequest -Inventory $inventory -ClientId $client -ResourceId $graph -Scope User.Read -RedirectUri https://example.test/callback -Database $merged}|Should -Throw '*No fresh*'
+  }
+ }
+ It 'merges and normalizes every accepted registration outcome' {
+  $outcomes=@('Created','AlreadyPresent','Failed','OwnerRejected','CleanupRequired','CleanupResolved','NotCreated')
+  $database.RegistrationAttempts=@(foreach($outcome in $outcomes){
+   [pscustomobject]@{AppId=$client;TenantFingerprint=('a'*64);AttemptedAt=$observation.ObservedAt;Outcome=$outcome}
+  })
+  $merged=Merge-TokenForgeScopeDatabase @($database)
+  $merged.RegistrationAttempts.Count|Should -Be $outcomes.Count
+  foreach($outcome in $outcomes){$merged.RegistrationAttempts.Outcome|Should -Contain $outcome}
+  (ConvertTo-TokenForgeChangeSnapshot $merged -Kind ScopeDatabase).SchemaVersion|Should -Be 1
+ }
  It 'rejects mismatched API hosts instead of treating the manifest as executable instructions' {
   $document=Get-Content $manifest -Raw|ConvertFrom-Json
   $document.Checks[0].ApiUri='https://other.example.test/v1.0/me'

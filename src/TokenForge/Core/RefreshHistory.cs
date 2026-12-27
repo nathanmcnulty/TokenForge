@@ -57,6 +57,10 @@ public static partial class AdminWorkflows
         var primary = issued == null ? entries.OrderBy(e => Text(e["SnapshotSha256"]), StringComparer.Ordinal).First() : entries.OrderBy(e => Text(e["SnapshotSha256"]), StringComparer.Ordinal).First(e => RefreshEntryObservations(e, evidence, now).Any(o => Equal(o.Collection, issued.Collection) && Equal(o.Record, issued.Record)));
         var result = EvaluateRefreshState(primary, observations, coverage, now, hours); if (result == null) return null; result["Origins"] = new JsonArray(entries.OrderBy(e => Text(e["SnapshotSha256"]), StringComparer.Ordinal).Select(e => (JsonNode?)new JsonObject { ["SnapshotSha256"] = e["SnapshotSha256"]!.DeepClone(), ["ExactIdentity"] = e["ExactIdentity"]!.DeepClone(), ["ObservationReferences"] = e["ObservationReferences"]!.DeepClone(), ["CoverageReferences"] = e["CoverageReferences"]!.DeepClone() }).ToArray()); return result;
     }
+    private static DateTimeOffset LatestRefreshDate(IEnumerable<RefreshObservation> observations, string type) =>
+        observations.Where(o => Text(o.Collection["EvidenceType"]) == type)
+            .Select(o => Date(o.Record["ObservedAt"])).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
+
     private static JsonObject? EvaluateRefreshState(JsonObject entry, RefreshObservation[] observations, JsonObject[] coverage, DateTimeOffset now, int hours)
     {
         if (observations.Length + coverage.Length == 0) return null; var issued = LatestRefreshObservation(observations.Where(o => Text(o.Collection["EvidenceType"]) == "IssuedScopes")); var api = LatestRefreshObservation(observations.Where(o => Text(o.Collection["EvidenceType"]) == "ApiAcceptance"));
@@ -68,9 +72,9 @@ public static partial class AdminWorkflows
             fresh = Fresh(issued.Record["ObservedAt"], now, hours); if (Arr(tool["Operations"]).Count > 0) { if (api == null || Text(api.Collection["Status"]) != "Complete" || Text(api.Record["Outcome"]) != "Responded" || Obj(api.Record["Value"])["Accepted"]?.ToJsonString() != "true") { if (successful) outcome = "Unknown"; } fresh &= api != null && Fresh(api.Record["ObservedAt"], now, hours); }
         }
         var dates = observations.Select(o => Date(o.Record["ObservedAt"])).Concat(coverage.Select(c => Date(c["CollectedAt"]))).ToArray(); var observedAt = issued == null ? (dates.Length == 0 ? DateTimeOffset.MaxValue : dates.Max()) : Date(issued.Record["ObservedAt"]);
-        var issuedDate = observations.Where(o => Text(o.Collection["EvidenceType"]) == "IssuedScopes").Select(o => Date(o.Record["ObservedAt"])).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
-        var apiDate = observations.Where(o => Text(o.Collection["EvidenceType"]) == "ApiAcceptance").Select(o => Date(o.Record["ObservedAt"])).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
-        var blockingCoverage = coverage.Where(c => Text(c["EvidenceType"]) == "IssuedScopes" ? Date(c["CollectedAt"]) >= issuedDate : Arr(tool["Operations"]).Count > 0 && Date(c["CollectedAt"]) >= apiDate).ToArray();
+        var issuedDate = LatestRefreshDate(observations, "IssuedScopes");
+        var apiDate = LatestRefreshDate(observations, "ApiAcceptance");
+        var blockingCoverage = coverage.Where(c => Text(c["EvidenceType"]) == "IssuedScopes" ? SupersedesObservation(Date(c["CollectedAt"]), issuedDate, now) : Arr(tool["Operations"]).Count > 0 && SupersedesObservation(Date(c["CollectedAt"]), apiDate, now)).ToArray();
         if (blockingCoverage.Length > 0) { if (outcome == "Succeeded") outcome = "Unknown"; fresh = false; if (outcome != "StableFailure") observedAt = blockingCoverage.Max(c => Date(c["CollectedAt"])); }
         return new JsonObject { ["Outcome"] = outcome, ["ObservedAt"] = observedAt.ToString("o"), ["IssuedDigest"] = issued == null ? null : Hash(new JsonObject { ["Outcome"] = issued.Record["Outcome"]!.DeepClone(), ["Value"] = issued.Record["Value"]!.DeepClone(), ["Status"] = issued.Collection["Status"]!.DeepClone() }), ["ApiDigest"] = api == null ? null : Hash(new JsonObject { ["Outcome"] = api.Record["Outcome"]!.DeepClone(), ["Value"] = api.Record["Value"]!.DeepClone(), ["Status"] = api.Collection["Status"]!.DeepClone() }), ["Fresh"] = fresh, ["SnapshotSha256"] = entry["SnapshotSha256"]!.DeepClone(), ["ObservationReferences"] = entry["ObservationReferences"]!.DeepClone(), ["CoverageReferences"] = entry["CoverageReferences"]!.DeepClone() };
     }

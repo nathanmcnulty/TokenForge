@@ -39,6 +39,16 @@ public static partial class AdminWorkflows
 
     private static JsonObject? LatestEvidence(JsonObject[] entries,out bool ambiguous){ambiguous=false;if(entries.Length==0)return null;var sorted=entries.OrderBy(e=>Obj(e["After"])["LatestObservedAt"]==null?DateTimeOffset.MinValue:Date(Obj(e["After"])["LatestObservedAt"])).ThenBy(e=>Text(e["Key"]),StringComparer.Ordinal).ToArray();var latest=sorted.Last();DateTimeOffset instant=Obj(latest["After"])["LatestObservedAt"]==null?DateTimeOffset.MinValue:Date(Obj(latest["After"])["LatestObservedAt"]);var tied=sorted.Where(e=>(Obj(e["After"])["LatestObservedAt"]==null?DateTimeOffset.MinValue:Date(Obj(e["After"])["LatestObservedAt"]))==instant).ToArray();ambiguous=tied.Select(e=>{var state=Obj(e["After"]);return Canon(new JsonObject{["Context"]=state["Context"]?.DeepClone(),["Outcome"]=state["LatestOutcome"]?.DeepClone(),["Value"]=state["LatestValue"]?.DeepClone(),["Status"]=state["CollectionStatus"]?.DeepClone(),["Event"]=e["EventType"]?.DeepClone()});}).Distinct(StringComparer.Ordinal).Count()>1;return ambiguous?null:latest;}
 
+    private static bool SupersedesObservation(DateTimeOffset coverage, DateTimeOffset observation, DateTimeOffset now) =>
+        coverage <= now && coverage >= observation;
+
+    private static bool HasNewerCoverageFailure(JsonObject snapshot, string type, JsonObject state, DateTimeOffset now,
+        Func<JsonObject, bool> matchesContext) =>
+        Arr(snapshot["Collections"]).Select(Obj).Any(c =>
+            Text(c["Privacy"]) == "Private" && Text(c["EvidenceType"]) == type && Text(c["Status"]) != "Complete" &&
+            matchesContext(Obj(c["Context"])) &&
+            SupersedesObservation(Date(Obj(c["Source"])["CollectedAt"]), Date(state["LatestObservedAt"]), now));
+
     public static string Explain(string profileJson,string requirementsJson,string inventoryJson,string snapshotJson,string toolId,string? prerequisiteJson=null,DateTimeOffset? asOf=null)=>Guard(()=>{
         var profile=Profile(Parse(profileJson,32768));var requirements=Requirements(Parse(requirementsJson,1024*1024));var tool=Tool(requirements,toolId);var inventory=Parse(inventoryJson);ChangeReports.Normalize("Inventory",inventoryJson);var snapshot=Parse(ChangeReports.ValidateSnapshot(snapshotJson));var prerequisites=prerequisiteJson==null?EmptyPrerequisites():Prerequisites(prerequisiteJson);var now=asOf ?? DateTimeOffset.UtcNow;if(now>DateTimeOffset.UtcNow.AddMinutes(5))throw Invalid();
         // Goal2 owns chronology/conflict/completeness validation and historical success retention.
@@ -57,9 +67,15 @@ public static partial class AdminWorkflows
             var scopeEntries=Arr(comparison["Entries"]).Select(Obj).Where(e=>Text(e["EvidenceType"])=="IssuedScopes" && e["After"] is JsonObject after && Account(Obj(after["Context"]),profile) && e["Identity"] is JsonObject identity && identity["ClientId"]?.ToString()==id && identity["ResourceId"]?.ToString()==resource).ToArray();
             var exact=scopeEntries.Where(e=>allowed.Any(uri=>ExactContext(Obj(Obj(e["After"])["Context"]),ContextFor(profile,tool,id,uri)))).OrderBy(e=>Obj(e["After"])["LatestObservedAt"]==null?DateTimeOffset.MinValue:Date(Obj(e["After"])["LatestObservedAt"])).ToArray();var observed=LatestEvidence(exact,out bool scopeAmbiguous);if(scopeAmbiguous)reasons.Add("ConflictingMatchingScopeEvidence");var state=observed?["After"] as JsonObject;string[] issued=state?["LatestValue"] is JsonObject value && value["Scopes"] is JsonArray?Values(value["Scopes"]):Array.Empty<string>();string[] additional=issued.Except(Values(tool["Scopes"]),StringComparer.Ordinal).Except(new[]{"openid","profile","email","offline_access"},StringComparer.Ordinal).OrderBy(s=>s,StringComparer.Ordinal).ToArray();bool excess=additional.Length>Int(profile["MaxAdditionalScopes"]);bool covered=Values(tool["Scopes"]).All(scope=>issued.Contains(scope,StringComparer.Ordinal));
             bool working=observed!=null && Text(observed["EventType"])=="Unchanged" && state?["LatestOutcome"]?.ToString()=="Succeeded" && covered && !excess;
+            if (working && state != null && HasNewerCoverageFailure(snapshot, "IssuedScopes", state, now,
+                actual => ExactContext(actual, Obj(state["Context"])))) working = false;
             var api=new JsonArray();foreach(var op in Arr(tool["Operations"])){
                 var apiEntries=Arr(comparison["Entries"]).Select(Obj).Where(e=>Text(e["EvidenceType"])=="ApiAcceptance" && e["After"] is JsonObject after && after["LatestValue"] is JsonObject && state!=null && OperationContext(Obj(after["Context"]),Obj(state["Context"]),profile,tool,Text(op))).ToArray();var accepted=LatestEvidence(apiEntries,out bool apiAmbiguous);if(apiAmbiguous)reasons.Add("ConflictingMatchingApiEvidence");
-                api.Add(new JsonObject{["Operation"]=op!.DeepClone(),["Status"]=accepted==null?"Unknown":Text(accepted["EventType"])!="Unchanged"?"Unknown":Obj(Obj(accepted["After"])["LatestValue"])["Accepted"]?.ToJsonString()=="true"?"Accepted":"Denied",["Evidence"]=accepted?.DeepClone()});
+                bool coverageFailed = accepted != null && state != null &&
+                    HasNewerCoverageFailure(snapshot, "ApiAcceptance", Obj(accepted["After"]), now,
+                        actual => OperationContext(actual, Obj(state["Context"]), profile, tool, Text(op)));
+                if (coverageFailed) working = false;
+                api.Add(new JsonObject{["Operation"]=op!.DeepClone(),["Status"]=accepted==null || coverageFailed?"Unknown":Text(accepted["EventType"])!="Unchanged"?"Unknown":Obj(Obj(accepted["After"])["LatestValue"])["Accepted"]?.ToJsonString()=="true"?"Accepted":"Denied",["Evidence"]=accepted?.DeepClone()});
             }
             bool explicitDenial=state!=null && Fresh(state["LatestObservedAt"],now,hours) && state["LatestOutcome"]?.ToString() is "RequestBlocked" or "ContextMismatch";
             if(explicitDenial)reasons.Add("LatestMatchedRequestBlocked");

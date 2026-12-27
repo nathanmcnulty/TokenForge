@@ -129,6 +129,26 @@ Describe 'Goal 3 exact request explanation and tool health' {
   $proof.Context[$Field]=$Value
   (Explain-Admin $i $s).Status|Should -Not -Be VerifiedWorking
  }
+ It 'supersedes earlier readiness on newer empty private coverage' -TestCases @(@{Type='IssuedScopes'},@{Type='ApiAcceptance'}) {
+  param($Type)
+  $i=New-AdminInventory;$i.DirectoryObjects=@()
+  $req=Copy-AdminFixture $requirements
+  if($Type -eq 'IssuedScopes'){$req.Tools[0].Operations=@()}
+  $s=New-AdminSnapshot $i $req
+  if($Type -eq 'ApiAcceptance'){
+   $proof=Copy-AdminFixture $s.Collections[0];$proof.EvidenceType=$Type;$proof.Source.Id='synthetic-api'
+   $proof.Context.OperationFingerprint=[TokenForge.Core.ApplicationCatalogPolicy]::Hash('GraphMeV1');$proof.Context.Method='GET';$proof.Context.ApiVersion='v1.0'
+   $approval=@{Version=1;ProfileSha256=[TokenForge.Core.ChangeReports]::FingerprintJson(($profile|ConvertTo-Json -Depth 30 -Compress));ToolSha256=[TokenForge.Core.ChangeReports]::FingerprintJson(($req.Tools[0]|ConvertTo-Json -Depth 30 -Compress));Operation='GraphMeV1';Authorization='ExplicitSelectedReadOnlyProof/v1'}
+   $proof.Context.ApprovalFingerprint=[TokenForge.Core.ChangeReports]::FingerprintJson(($approval|ConvertTo-Json -Depth 30 -Compress))
+   $proof.Records[0].Outcome='Responded';$proof.Records[0].Value=@{Status=200;Accepted=$true};$s.Collections+=@($proof)
+  }
+  (Explain-Admin $i $s $req).Status|Should -Be VerifiedWorking
+  $failure=Copy-AdminFixture $s.Collections[-1];$failure.Source.Id='empty-coverage';$failure.Status='Denied';$failure.Records=@()
+  $failure.Source.CollectedAt=([DateTimeOffset]$stamp).AddSeconds(1).ToString('o');$s.Collections+=@($failure)
+  $health=Explain-Admin $i $s $req
+  $health.Status|Should -Be AtRisk
+  $health.Clients[0].ScopeEvidence.LastKnownSuccess|Should -Not -BeNullOrEmpty
+ }
  It 'does not choose positive evidence from conflicting cross-source timestamps' {
   $i=New-AdminInventory;$req=Copy-AdminFixture $requirements;$req.Tools[0].Operations=@();$s=New-AdminSnapshot $i $req;$conflict=Copy-AdminFixture $s.Collections[0];$conflict.Source.Id='another-private-source';$conflict.Records[0].Outcome='RequestBlocked';$s.Collections+=@($conflict)
   $e=Explain-Admin $i $s $req

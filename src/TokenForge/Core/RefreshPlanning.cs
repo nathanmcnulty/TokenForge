@@ -70,7 +70,7 @@ public static partial class AdminWorkflows
 
     public static string PlanRefresh(string inputJson, DateTimeOffset? asOf = null) => Guard(() =>
     {
-        var watch = Stopwatch.StartNew(); var input = Parse(inputJson); Keys(input, "Format SchemaVersion Profile Requirements Inventory Snapshot Pins Policy History"); Version(input, "TokenForgeRefreshInput"); var profile = Profile(Obj(input["Profile"])); var requirements = Requirements(Obj(input["Requirements"])); var inventory = Obj(input["Inventory"]); ChangeReports.Normalize("Inventory", inventory.ToJsonString()); var snapshot = Parse(ChangeReports.ValidateSnapshot(Obj(input["Snapshot"]).ToJsonString())); var pins = RefreshPins(Obj(input["Pins"])); var policy = RefreshPolicy(Obj(input["Policy"]), requirements); var now = asOf ?? DateTimeOffset.UtcNow; if (now > DateTimeOffset.UtcNow.AddMinutes(5)) throw Invalid();
+        var watch = Stopwatch.StartNew(); var input = Parse(inputJson); Keys(input, "Format SchemaVersion Profile Requirements Inventory Snapshot Pins Policy History"); Version(input, "TokenForgeRefreshInput"); var profile = Profile(Obj(input["Profile"])); var requirements = Requirements(Obj(input["Requirements"])); var inventory = Obj(input["Inventory"]); ChangeReports.ProjectInventoryMetadata(inventory); ChangeReports.Normalize("Inventory", inventory.ToJsonString()); var snapshot = Parse(ChangeReports.ValidateSnapshot(Obj(input["Snapshot"]).ToJsonString())); var pins = RefreshPins(Obj(input["Pins"])); var policy = RefreshPolicy(Obj(input["Policy"]), requirements); var now = asOf ?? DateTimeOffset.UtcNow; if (now > DateTimeOffset.UtcNow.AddMinutes(5)) throw Invalid();
         var evidence = RefreshEvidenceIndex(snapshot); var history = ValidateRefreshHistory(Obj(input["History"]), evidence); long validatedMs = watch.ElapsedMilliseconds;
         var apps = Arr(inventory["Applications"]).Select(Obj).ToDictionary(a => Text(a["AppId"]), StringComparer.Ordinal); bool inventoryFresh = Account(inventory, profile) && Fresh(inventory["CapturedAt"], now, Math.Min(Int(profile["MaxAgeHours"]), Int(policy["PrivateMaxAgeHours"])));
         var rows = new List<JsonObject>(); var exclusions = new JsonArray(); var allHistory = Arr(history["Entries"]).Select(Obj).ToArray();
@@ -84,16 +84,37 @@ public static partial class AdminWorkflows
             if (callbacks.Length == 0) { exclusions.Add(new JsonObject { ["ToolId"] = tool["Id"]!.DeepClone(), ["ClientId"] = clientId, ["Reason"] = "NoPublishedSupportedCallback" }); continue; }
             foreach (string callback in callbacks)
             {
-                if (rows.Count >= 4096) throw Invalid(); var descriptor = RefreshDescriptor(profile, tool, client, resource, callback, Text(pins["CollectorSemanticsSha256"]), inventory); ValidateRefreshDescriptor(descriptor); string key = Hash(descriptor), family = RefreshFamily(descriptor), request = RefreshRequest(descriptor); var context = RefreshContext(descriptor); bool critical = Values(policy["CriticalToolIds"]).Contains(Text(tool["Id"]), StringComparer.Ordinal); int hours = critical ? Int(policy["PrivateMaxAgeHours"]) : Int(policy["ResearchMaxAgeHours"]);
-                var matching = allHistory.Where(e => Text(e["RequestId"]) == request && Text(e["CompatibilityKey"]) == key).ToArray(); var attempts = matching.Select(e => RefreshHistoryState(e, evidence, now, hours)).OfType<JsonObject>().Where(s => Date(s["ObservedAt"]) <= now).OrderBy(s => Date(s["ObservedAt"])).ToArray(); var latest = matching.Length == 0 ? null : CombinedRefreshState(matching, evidence, now, hours); if (latest != null && Date(latest["ObservedAt"]) > now) latest = null; var success = attempts.LastOrDefault(s => Text(s["Outcome"]) == "Succeeded");
+                if (rows.Count >= 4096) throw Invalid(); var descriptor = RefreshDescriptor(profile, tool, client, resource, callback, Text(pins["CollectorSemanticsSha256"]), inventory); ValidateRefreshDescriptor(descriptor); string key = Hash(descriptor), family = RefreshFamily(descriptor), request = RefreshRequest(descriptor); var context = RefreshContext(descriptor); bool critical = Values(policy["CriticalToolIds"]).Contains(Text(tool["Id"]), StringComparer.Ordinal); int hours = Math.Min(Int(profile["MaxAgeHours"]), Int(policy[critical ? "PrivateMaxAgeHours" : "ResearchMaxAgeHours"]));
+                var matching = allHistory.Where(e => Text(e["RequestId"]) == request && Text(e["CompatibilityKey"]) == key).ToArray();
+                var attempts = matching.Select(e => RefreshHistoryState(e, evidence, now, hours)).OfType<JsonObject>()
+                    .GroupBy(s => Date(s["ObservedAt"])).OrderBy(g => g.Key)
+                    .Select(g => g.All(s => Text(s["Outcome"]) == "Succeeded") &&
+                        g.Select(s => (s["IssuedDigest"]?.ToString(), s["ApiDigest"]?.ToString())).Distinct().Count() == 1
+                        ? g.OrderBy(s => Text(s["SnapshotSha256"]), StringComparer.Ordinal).First() : null)
+                    .ToArray();
+                var latest = matching.Length == 0 ? null : CombinedRefreshState(matching, evidence, now, hours);
+                var success = attempts.LastOrDefault(s => s != null);
                 // Unattached current observations can revoke reuse but cannot acquire a new compatibility identity.
                 string currentDigest = Hash(snapshot); bool attached = matching.Any(e => Text(e["SnapshotSha256"]) == currentDigest);
-                if (!attached) foreach (var collection in Arr(snapshot["Collections"]).Select(Obj).Where(c => Text(c["Privacy"]) == "Private" && (Text(c["EvidenceType"]) == "IssuedScopes" ? ExactContext(Obj(c["Context"]), context) : Text(c["EvidenceType"]) == "ApiAcceptance" && OperationContext(Obj(c["Context"]), context, profile, tool, ToolOperation(tool)))))
+                if (!attached)
                 {
-                    var dates = Arr(collection["Records"]).Select(Obj).Select(r => Date(r["ObservedAt"])).Append(Date(Obj(collection["Source"])["CollectedAt"])).Where(d => d <= now).ToArray(); if (dates.Length == 0) continue; var date = dates.Max(); if (latest == null || date >= Date(latest["ObservedAt"])) latest = new JsonObject { ["Outcome"] = "Unknown", ["ObservedAt"] = date.ToString("o"), ["Fresh"] = false, ["SnapshotSha256"] = currentDigest, ["ObservationReferences"] = new JsonArray() };
+                    var revocations = new List<DateTimeOffset>();
+                    var retained = matching.SelectMany(e => RefreshEntryObservations(e, evidence, now)).ToArray();
+                    foreach (var collection in Arr(snapshot["Collections"]).Select(Obj).Where(c => Text(c["Privacy"]) == "Private"))
+                    {
+                        string type = Text(collection["EvidenceType"]);
+                        var actual = Obj(collection["Context"]);
+                        if (!(type == "IssuedScopes" ? ExactContext(actual, context) : type == "ApiAcceptance" && OperationContext(actual, context, profile, tool, ToolOperation(tool)))) continue;
+                        var baseline = LatestRefreshDate(retained, type);
+                        var dates = Arr(collection["Records"]).Select(Obj).Select(r => Date(r["ObservedAt"]));
+                        if (Text(collection["Status"]) != "Complete") dates = dates.Append(Date(Obj(collection["Source"])["CollectedAt"]));
+                        revocations.AddRange(dates.Where(d => d <= now && d >= baseline));
+                    }
+                    if (revocations.Count > 0)
+                        latest = new JsonObject { ["Outcome"] = "Unknown", ["ObservedAt"] = revocations.Max().ToString("o"), ["Fresh"] = false };
                 }
                 bool changed = allHistory.Any(e => Text(e["FamilyId"]) == family) && matching.Length == 0;
-                int failures = 0; foreach (var state in attempts.Reverse()) { if (Text(state["Outcome"]) == "Succeeded") break; failures++; }
+                int failures = attempts.Reverse().TakeWhile(s => s == null).Count();
                 string reason = changed && critical ? "ToolCriticalRelevantChange" : latest == null ? (critical ? "MissingEvidence" : "Exploration") : Text(latest["Outcome"]) != "Succeeded" ? "UnresolvedFailure" : Bool(latest["Fresh"]) ? "FreshEvidence" : "OverdueRefresh";
                 int priority = reason switch { "ToolCriticalRelevantChange" => 0, "MissingEvidence" => 1, "UnresolvedFailure" => 2, "OverdueRefresh" => 3, "Exploration" => 4, _ => 5 }; DateTimeOffset? cooldown = latest != null && Text(latest["Outcome"]) == "StableFailure" ? Date(latest["ObservedAt"]).AddHours(Math.Min(168, 24 * Math.Pow(2, Math.Min(3, Math.Max(0, failures - 1))))) : null;
                 string? defer = !inventoryFresh ? "PlanningInventoryNotCurrent" : !Eligible(client) || !Eligible(resource) ? "RouteNotVerifiedEnabled" : BootstrapRoute(profile, inventory, now) == null ? "NoSilentBootstrapRoute" : tool["Prerequisites"] is JsonArray prerequisites && prerequisites.Count > 0 ? "PrerequisiteObservationRequired" : reason == "FreshEvidence" ? "CompatibleFreshEvidence" : cooldown > now ? "StableFailureCooldown" : reason == "UnresolvedFailure" && latest != null && Text(latest["Outcome"]) != "StableFailure" && failures >= Int(policy["MaxUnresolvedAttempts"]) ? "UnresolvedAttemptLimit" : null;

@@ -52,8 +52,10 @@ function Get-TokenForgeMaintenanceReport {
         [ValidateRange(1,8760)][int]$MaxAgeHours = 24
     )
     $latest = @{}
-    foreach ($observation in @($Database.Observations | Sort-Object { [TokenForge.Core.V0240.TimestampPolicy]::Parse($_.ObservedAt).UtcDateTime })) {
-        if ($observation.TenantFingerprint -eq $Inventory.TenantFingerprint -and $observation.PrincipalFingerprint -eq $PrincipalFingerprint) { $latest["$($observation.ClientId)/$($observation.ResourceId)"] = $observation }
+    $json = ConvertTo-TokenForgePlanningDatabase $Database
+    $observations = [TokenForge.Core.ScopePlanning]::MaintenanceObservations($json, $Inventory.TenantFingerprint, $PrincipalFingerprint)
+    foreach ($observation in @(ConvertFrom-TokenForgePlanningResult $observations)) {
+        $latest["$($observation.ClientId)/$($observation.ResourceId)"] = $observation
     }
     $now = [DateTimeOffset]::UtcNow
     $queue = foreach ($pair in Get-TokenForgeProbePlan -Inventory $Inventory -PrincipalFingerprint $PrincipalFingerprint) {
@@ -61,6 +63,7 @@ function Get-TokenForgeMaintenanceReport {
         $reason = if (-not $observation) { 'NotObserved' }
         elseif ([TokenForge.Core.V0240.TimestampPolicy]::Parse($observation.ObservedAt) -lt $now.AddHours(-$MaxAgeHours)) { 'Stale' }
         elseif ([TokenForge.Core.V0240.TimestampPolicy]::Parse($observation.ObservedAt) -gt $now.AddMinutes(5)) { 'InvalidFutureTimestamp' }
+        elseif ($observation.Outcome -eq 'ConflictingObservations') { 'ConflictingObservations' }
         elseif ($observation.Outcome -ne 'Succeeded') { 'Unavailable' }
         elseif (-not $observation.PSObject.Properties['NamespaceVerification'] -or $observation.NamespaceVerification -ne 'Matched' -or -not $observation.PSObject.Properties['RequestVerification'] -or $observation.RequestVerification -ne 'Matched') { 'Unverified' }
         else { $null }

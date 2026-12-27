@@ -15,9 +15,15 @@ public static partial class ChangeReports
         internal JsonObject GetOrAdd(JsonObject c){c["Context"]=Context(Obj(c["Context"]));string key=CollectionKey(c);if(index.TryGetValue(key,out var existing))return existing;index.Add(key,c);Items.Add(c);return c;}
         internal void Add(JsonObject c){c["Context"]=Context(Obj(c["Context"]));string key=CollectionKey(c);if(!index.TryAdd(key,c))throw Invalid();Items.Add(c);}
     }
+    private const string RegistrationOutcomes = "Created AlreadyPresent Failed OwnerRejected CleanupRequired CleanupResolved NotCreated";
+    public static bool IsRegistrationOutcome(string outcome) =>
+        RegistrationOutcomes.Split(' ').Contains(outcome, StringComparer.Ordinal);
+
     private const string ScopeFields="ClientId ResourceId Outcome TenantFingerprint PrincipalFingerprint ObservedAt Protocol Spa RedirectFingerprint RequestedScopes ResponseScopes ScpScopes ClaimsReadable HasScpClaim NamespaceVerification RequestVerification SignatureValidated ErrorCodes AttemptCount ElapsedSeconds CatalogHash PlanFingerprint ComparisonContext";
     public static string Normalize(string kind,string json)=>Guard(()=>{
-        var root=Parse(json);var digest=Hash(Canon(root));var collections=new CollectionBuilder();
+        var root=Parse(json);
+        if(kind=="Inventory") ProjectInventoryMetadata(root);
+        var digest=Hash(Canon(root));var collections=new CollectionBuilder();
         switch(kind){
             case "Snapshot":return Snapshot(root).ToJsonString();
             case "PublicPermissions":PublicPermissions(root,collections,digest);break;
@@ -48,7 +54,7 @@ public static partial class ChangeReports
     private static void ScopeDatabase(JsonObject root,CollectionBuilder output,string digest){Keys(root,"SchemaVersion UpdatedAt Observations RegistrationAttempts","SchemaVersion Observations");Version(root);if(root["UpdatedAt"]!=null)Date(root["UpdatedAt"]);
         // Validate the whole saved history, including records unrelated to any requested comparison.
         foreach(var n in Arr(root["Observations"])){var r=Obj(n);ValidateScopeRow(r);AddScope(output,digest,r,"scope-database",root["UpdatedAt"] ?? r["ObservedAt"]);}
-        if(root["RegistrationAttempts"]!=null)foreach(var n in Arr(root["RegistrationAttempts"])){var r=Obj(n);Keys(r,"AppId TenantFingerprint AttemptedAt Outcome HttpStatus","AppId TenantFingerprint AttemptedAt Outcome");GuidValue(r["AppId"]);if(r["TenantFingerprint"]!=null)Digest(r["TenantFingerprint"]);Date(r["AttemptedAt"]);Enum(r["Outcome"],"Created AlreadyPresent Failed OwnerRejected CleanupRequired CleanupResolved NotCreated");if(r["HttpStatus"]!=null && (Int(r["HttpStatus"])<100 || Int(r["HttpStatus"])>599))throw Invalid();}
+        if(root["RegistrationAttempts"]!=null)foreach(var n in Arr(root["RegistrationAttempts"])){var r=Obj(n);Keys(r,"AppId TenantFingerprint AttemptedAt Outcome HttpStatus","AppId TenantFingerprint AttemptedAt Outcome");GuidValue(r["AppId"]);if(r["TenantFingerprint"]!=null)Digest(r["TenantFingerprint"]);Date(r["AttemptedAt"]);if(!IsRegistrationOutcome(Text(r,"Outcome")))throw Invalid();if(r["HttpStatus"]!=null && (Int(r["HttpStatus"])<100 || Int(r["HttpStatus"])>599))throw Invalid();}
     }
     private static void ValidateScopeRow(JsonObject r){Keys(r,ScopeFields,"ClientId ResourceId Outcome ObservedAt");GuidValue(r["ClientId"]);GuidValue(r["ResourceId"]);Date(r["ObservedAt"]);
         foreach(var field in r){if(field.Value==null)continue;if(field.Key.EndsWith("Fingerprint",StringComparison.Ordinal) || field.Key=="CatalogHash")Digest(field.Value);else if(field.Key=="ComparisonContext"){ValidateBoundContext(field.Value.ToJsonString(),r.ToJsonString());}else if(field.Key is "RequestedScopes" or "ResponseScopes" or "ScpScopes")Strings(field.Value);else if(field.Key=="ErrorCodes"){foreach(var code in Arr(field.Value))Match(Str(code),"^[0-9]{4,9}$",9);}else if(field.Key is "Spa" or "ClaimsReadable" or "HasScpClaim" or "SignatureValidated"){if(field.Key=="SignatureValidated" && Bool(field.Value))throw Invalid();Bool(field.Value);}else if(field.Key is "AttemptCount" or "ElapsedSeconds")Leaf(field.Key,field.Value);}
@@ -112,6 +118,8 @@ public static partial class ChangeReports
     }
     private static string Visibility(string status)=>status switch{"Complete"=>"Complete","Forbidden"=>"Denied","Failed"=>"Failed","Skipped" or "NotRun"=>"NotCollected",_=>"Unknown"};
     private static JsonObject CoverageContext(JsonObject root,string query){var c=Object(("ContextVersion",1),("TenantFingerprint",root["TenantFingerprint"]),("ObserverFingerprint",root["PrincipalFingerprint"]));if(root["EvidenceCoverage"] is JsonObject coverage){Keys(coverage,"SchemaVersion InventoryQueryFingerprint GrantQueryFingerprint","SchemaVersion InventoryQueryFingerprint GrantQueryFingerprint");Version(coverage);Digest(coverage["InventoryQueryFingerprint"]);Digest(coverage["GrantQueryFingerprint"]);c["QueryFingerprint"]=Copy(coverage[query]);}return c;}
+    // The optional directory-object mapping is a separate private data contract.
+    internal static void ProjectInventoryMetadata(JsonObject inventory) => inventory.Remove("DirectoryObjects");
     private static void Inventory(JsonObject root,CollectionBuilder output,string digest){Keys(root,"SchemaVersion CapturedAt TenantFingerprint PrincipalFingerprint TotalTenantServicePrincipalCount VerifiedMicrosoftServicePrincipalCount GrantEnumeration Applications TenantGrants DiscoveryCatalogHash EvidenceCoverage","SchemaVersion CapturedAt TenantFingerprint PrincipalFingerprint GrantEnumeration Applications TenantGrants");Version(root);Date(root["CapturedAt"]);Digest(root["TenantFingerprint"]);if(root["PrincipalFingerprint"]!=null)Digest(root["PrincipalFingerprint"]);if(root["DiscoveryCatalogHash"]!=null)Digest(root["DiscoveryCatalogHash"]);Enum(root["GrantEnumeration"],"Skipped Complete Forbidden Failed");foreach(var k in new[]{"TotalTenantServicePrincipalCount","VerifiedMicrosoftServicePrincipalCount"})if(root[k]!=null && Int(root[k])<0)throw Invalid();
         var source=Source("tenant-inventory",digest,root["CapturedAt"]);var ctx=CoverageContext(root,"InventoryQueryFingerprint");var ids=new HashSet<string>();
         foreach(var n in Arr(root["Applications"])){var app=Obj(n);Attributes(app,"Inventory");GuidValue(app["AppId"]);if(!ids.Add(Text(app,"AppId")))throw Invalid();

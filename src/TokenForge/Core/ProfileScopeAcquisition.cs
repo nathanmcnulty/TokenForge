@@ -20,6 +20,20 @@ public static class ProfileScopeAcquisition
         string resource,string[] scopes,SecureString? cookie,string cookieName="ESTSAUTH",int maxCandidates=8,int maxRedirects=2,
         Func<ScopePlanning.RequestRow,ProfileCredentialToken>? execute=null,Func<SecureString,string>? readIdentity=null,
         Action<string>? checkpoint=null,CancellationToken cancellation=default,bool browser=false,bool confirmIdentity=false)
+        => AcquireWithDeadline(name,profileJson,inventoryJson,databaseJson,resource,scopes,cookie,cookieName,maxCandidates,maxRedirects,
+            execute,readIdentity,checkpoint,cancellation,browser,confirmIdentity,null);
+
+    public static ProfileCredentialToken AcquireWithDeadline(string name,string profileJson,string inventoryJson,string databaseJson,
+        string resource,string[] scopes,SecureString? cookie,string cookieName,int maxCandidates,int maxRedirects,
+        Func<ScopePlanning.RequestRow,ProfileCredentialToken>? execute,Func<SecureString,string>? readIdentity,
+        Action<string>? checkpoint,CancellationToken cancellation,bool browser,bool confirmIdentity,DateTimeOffset? retainUntil)
+        => AcquireCore(name,profileJson,inventoryJson,databaseJson,resource,scopes,cookie,cookieName,maxCandidates,maxRedirects,
+            execute,readIdentity,checkpoint,cancellation,browser,confirmIdentity,retainUntil,()=>DateTimeOffset.UtcNow);
+
+    internal static ProfileCredentialToken AcquireCore(string name,string profileJson,string inventoryJson,string databaseJson,
+        string resource,string[] scopes,SecureString? cookie,string cookieName,int maxCandidates,int maxRedirects,
+        Func<ScopePlanning.RequestRow,ProfileCredentialToken>? execute,Func<SecureString,string>? readIdentity,
+        Action<string>? checkpoint,CancellationToken cancellation,bool browser,bool confirmIdentity,DateTimeOffset? retainUntil,Func<DateTimeOffset> clock)
     {
         try
         {
@@ -52,11 +66,11 @@ public static class ProfileScopeAcquisition
             {
                 var bootstrap=ScopePlanning.BootstrapRequest(inventoryJson,authority,p.GetProperty("BootstrapClientId").GetString()!,hours,browser:browser);
                 using var issued=Execute(bootstrap);
-                Validate(issued,bootstrap,tenant,principal,p.GetProperty("MaxBootstrapAdditionalScopes").GetInt32());
+                Validate(issued,bootstrap,tenant,principal,p.GetProperty("MaxBootstrapAdditionalScopes").GetInt32(),clock());
                 string identity=readIdentity==null?ProfileTokenApi.ReadIdentity(issued.AccessToken,cancellation):readIdentity(issued.AccessToken);
                 if(identity==null || identity.Length>64 || !Guid.TryParse(identity,out var id) || !issued.TokenClaims.MatchesPrincipalIdentity(id))throw new InvalidOperationException();
                 cancellation.ThrowIfCancellationRequested();
-                Validate(issued,bootstrap,tenant,principal,p.GetProperty("MaxBootstrapAdditionalScopes").GetInt32());
+                Validate(issued,bootstrap,tenant,principal,p.GetProperty("MaxBootstrapAdditionalScopes").GetInt32(),clock());
             } // Bootstrap credentials are disposed before any candidate attempt.
             foreach(var request in requests)
             {
@@ -64,38 +78,54 @@ public static class ProfileScopeAcquisition
                 try
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    Fresh(captured,hours);
-                    if(warm)Fresh(TimestampPolicy.Parse(request.ObservedAt),hours);
+                    var observed=warm?TimestampPolicy.Parse(request.ObservedAt):captured;
+                    void CheckFreshness(DateTimeOffset now)
+                    {
+                        Fresh(captured,hours,now);Fresh(observed,hours,now);
+                        if(retainUntil<=now)throw new InvalidOperationException();
+                    }
+                    CheckFreshness(clock());
                     using var issued=Execute(request);
                     cancellation.ThrowIfCancellationRequested();
-                    Validate(issued,request,tenant,principal,limit);
+                    var issuedAt=clock();
+                    Validate(issued,request,tenant,principal,limit,issuedAt);
+                    CheckFreshness(issuedAt);
                     result=new ProfileCredentialToken(request.ToTransport(),issued.AccessToken,issued.RefreshToken,issued.ExpiresAt,issued.ResponseAdditionalScopeCount,
-                        warm?"SilentExplicitScopeAcquisition":"BoundedTargetedSilentExplicitScopeAcquisition");
+                        warm?"SilentExplicitScopeAcquisition":"BoundedTargetedSilentExplicitScopeAcquisition")
+                    {EvidenceFreshUntil=(captured<observed?captured:observed).AddHours(hours)};
                     if(!warm)
                     {
                         var claims=result.TokenClaims;
                         var observation=JsonSerializer.Serialize(new{ClientId=request.ClientId,ResourceId=request.ResourceId,Outcome="Succeeded",TenantFingerprint=tenant,
-                            PrincipalFingerprint=principal,ObservedAt=DateTimeOffset.UtcNow.ToString("o"),Protocol="OAuth2V2Pkce",Spa=false,
+                            PrincipalFingerprint=principal,ObservedAt=issuedAt.ToString("o"),Protocol="OAuth2V2Pkce",Spa=false,
                             RedirectFingerprint=Fingerprint(request.RedirectUri),RequestedScopes=request.Scopes,ScpScopes=claims.Scopes,ClaimsReadable=true,
                             HasScpClaim=true,NamespaceVerification="Matched",RequestVerification="Matched",SignatureValidated=false});
-                        try{checkpoint!(observation);}catch{throw new CheckpointFailure();}
+                        cancellation.ThrowIfCancellationRequested();
+                        var checkpointTime=clock();
+                        CheckFreshness(checkpointTime);
+                        Validate(result,request,tenant,principal,limit,checkpointTime);
+                        try{checkpoint!(observation);}
+                        catch(OperationCanceledException) when(cancellation.IsCancellationRequested){throw;}
+                        catch{throw new CheckpointFailure();}
                     }
-                    cancellation.ThrowIfCancellationRequested();Validate(result,request,tenant,principal,limit);
-                    Fresh(captured,hours);if(warm)Fresh(TimestampPolicy.Parse(request.ObservedAt),hours);
+                    cancellation.ThrowIfCancellationRequested();
+                    var returnTime=clock();
+                    Validate(result,request,tenant,principal,limit,returnTime);
+                    CheckFreshness(returnTime);
                     returned=true;return result;
                 }
                 catch(CheckpointFailure){throw;}
-                catch(OperationCanceledException){throw;}
+                catch(OperationCanceledException) when(cancellation.IsCancellationRequested){throw;}
                 catch{cancellation.ThrowIfCancellationRequested();} // Bounded candidates only; no consent/default fallback.
                 finally{if(!returned)result?.Dispose();}
             }
             throw new InvalidOperationException();
         }
-        catch(OperationCanceledException){throw;}
+        catch(OperationCanceledException) when(cancellation.IsCancellationRequested){throw;}
         catch{throw new InvalidOperationException("Fresh profile scope acquisition failed. Details suppressed.");}
     }
     private sealed class CheckpointFailure:Exception{}
-    private static void Validate(ProfileCredentialToken token,ScopePlanning.RequestRow row,string tenant,string principal,int limit)
+    private static void Validate(ProfileCredentialToken token,ScopePlanning.RequestRow row,string tenant,string principal,int limit,DateTimeOffset now)
     {
         var expected=row.ToTransport();var actual=token.Request;
         OAuthTransport.ValidateRequest(actual);
@@ -104,8 +134,8 @@ public static class ProfileScopeAcquisition
             !actual.Scopes.SequenceEqual(expected.Scopes) || !actual.OAuthScopes.SequenceEqual(expected.OAuthScopes))throw new InvalidOperationException();
         var claims=token.TokenClaims;
         TokenPolicy.Validate(claims.TenantFingerprint!,claims.PrincipalFingerprint!,claims.ClientId!,claims.Audience!,tenant,principal,row.ClientId,row.ResourceId,
-            claims.Scopes,row.Scopes,claims.HasDelegatedScopeClaim,claims.ExpiresAt,token.ExpiresAt,limit,token.ResponseAdditionalScopeCount,false,DateTimeOffset.UtcNow);
+            claims.Scopes,row.Scopes,claims.HasDelegatedScopeClaim,claims.ExpiresAt,token.ExpiresAt,limit,token.ResponseAdditionalScopeCount,false,now);
     }
-    private static void Fresh(DateTimeOffset date,int hours){var now=DateTimeOffset.UtcNow;if(date<now.AddHours(-hours) || date>now.AddMinutes(5))throw new InvalidOperationException();}
+    private static void Fresh(DateTimeOffset date,int hours,DateTimeOffset now){if(date<now.AddHours(-hours) || date>now.AddMinutes(5))throw new InvalidOperationException();}
     private static string Fingerprint(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 }

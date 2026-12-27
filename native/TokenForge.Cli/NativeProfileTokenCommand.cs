@@ -80,9 +80,9 @@ internal static class NativeProfileTokenCommand
      return ProfileScopeAcquisition.Acquire(name,configJson,inventory,database,resource,input.Scopes,session.Cookie,session.CookieName,maxCandidates,maxRedirects,
          checkpoint:observation=>Checkpoint(state,useSqlite?sqlite:json,useSqlite,existed,observation,cancellation.Token),cancellation:cancellation.Token,confirmIdentity:true);
     }
-    return ProfileScopeAcquisition.Acquire(name,configJson,inventory,database,resource,input.Scopes,useBrowser?null:input.Cookie,input.CookieName,maxCandidates,maxRedirects,
+    return ProfileScopeAcquisition.AcquireWithDeadline(name,configJson,inventory,database,resource,input.Scopes,useBrowser?null:input.Cookie,input.CookieName,maxCandidates,maxRedirects,
         execute:useBrowser?row=>{using var issued=NativeTokenCommand.AcquireBrowser(row.ToTransport(),options.GetValueOrDefault("--login-hint"),timeout,true,cancellation.Token);return new ProfileCredentialToken(row.ToTransport(),issued.AccessToken,issued.RefreshToken,issued.ExpiresAt,issued.AdditionalScopes.Length);}:null,
-        checkpoint:observation=>Checkpoint(state,useSqlite?sqlite:json,useSqlite,existed,observation,cancellation.Token),cancellation:cancellation.Token,browser:useBrowser);
+        readIdentity:null,checkpoint:observation=>Checkpoint(state,useSqlite?sqlite:json,useSqlite,existed,observation,cancellation.Token),cancellation:cancellation.Token,browser:useBrowser,confirmIdentity:false,retainUntil:input.RetainUntil);
    }
    using var result=memoryPasskey?ProfileTokenLifecycle.AcquireMemory(name,root,resource,scopes,Fresh,cancellation.Token,configJson):
        ProfileTokenLifecycle.Acquire(name,root,resource,scopes,password,Fresh,cancellation:cancellation.Token,expectedProfileJson:configJson);
@@ -90,6 +90,8 @@ internal static class NativeProfileTokenCommand
    Console.WriteLine(JsonSerializer.Serialize(new{SchemaVersion=1,Profile=name,ClientId=result.Request.ClientId,ResourceId=result.Request.ResourceId,
        RequestedScopes=result.Request.Scopes,IssuedScopes=result.TokenClaims.Scopes,result.ExpiresAt,result.Evidence,ApiCheck=apiCheck,CredentialOutput=false}));return true;
   }
+  catch(OperationCanceledException) when(cancellation.IsCancellationRequested)
+  {throw new NativeTokenException("OperationCanceled","Profile operation canceled.");}
   finally{Console.CancelKeyPress-=cancel;}
  }
  private static void Checkpoint(string state,string path,bool sqlite,bool existed,string observation,CancellationToken cancellation)

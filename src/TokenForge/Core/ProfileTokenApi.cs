@@ -24,7 +24,7 @@ public static class ProfileTokenApi
             using var stream=response.Content.ReadAsStream(deadline.Token);
             return ReadIdentityBody(stream,deadline.Token);
         }
-        catch(OperationCanceledException){throw;}
+        catch(OperationCanceledException) when(cancellation.IsCancellationRequested){throw;}
         catch{throw new InvalidOperationException("Graph identity confirmation failed. Details suppressed.");}
     }
     // Own and clear the bounded response buffer independently of the caller-owned stream.
@@ -46,13 +46,21 @@ public static class ProfileTokenApi
     {
         string host=resource switch{"00000003-0000-0000-c000-000000000000"=>"graph.microsoft.com","797f4846-ba00-4fd7-ba43-dac1f8f63013"=>"management.azure.com",_=>throw new InvalidOperationException()};
         if(!uri.IsAbsoluteUri || uri.Scheme!="https" || uri.Host!=host || uri.Port!=443 || uri.UserInfo.Length!=0 || uri.Fragment.Length!=0)throw new InvalidOperationException("API URI is outside the resource boundary.");
+        using var client=Client();
+        return SendCheck(client,token,uri,cancellation);
+    }
+    private static ProfileApiCheck SendCheck(HttpClient client,SecureString token,Uri uri,CancellationToken cancellation)
+    {
         try{
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);deadline.CancelAfter(TimeSpan.FromSeconds(30));
-            using var client=Client();using var request=Request(token,uri);using var response=client.Send(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
+            using var request=Request(token,uri);using var response=client.Send(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
             return new ProfileApiCheck((int)response.StatusCode,response.IsSuccessStatusCode);
-        }catch(OperationCanceledException){throw;}catch{return new ProfileApiCheck(null,false,"TransportFailureDetailsSuppressed");}
+        }
+        catch(OperationCanceledException) when(cancellation.IsCancellationRequested){throw;}
+        catch(OperationCanceledException){return new ProfileApiCheck(null,false,"TransportTimeoutDetailsSuppressed");}
+        catch{return new ProfileApiCheck(null,false,"TransportFailureDetailsSuppressed");}
     }
-    private static HttpClient Client()=>new(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,MaxResponseHeadersLength=32}){Timeout=TimeSpan.FromSeconds(30)};
+    private static HttpClient Client()=>new(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,MaxResponseHeadersLength=32}){Timeout=Timeout.InfiniteTimeSpan};
     private static HttpRequestMessage Request(SecureString token,Uri uri)
     {
         var request=new HttpRequestMessage(HttpMethod.Get,uri);

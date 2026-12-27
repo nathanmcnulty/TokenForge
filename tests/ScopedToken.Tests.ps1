@@ -1,8 +1,10 @@
 BeforeAll {
  Import-Module "$PSScriptRoot/../src/TokenForge/TokenForge.psd1" -Force
  function New-WorkflowToken {
-  param($Client,$TenantId,$ObjectId,$Scopes=@('User.Read'))
-  $json=@{tid=$TenantId;oid=$ObjectId;appid=$Client;aud='00000003-0000-0000-c000-000000000000';scp=($Scopes -join ' ')}|ConvertTo-Json -Compress
+  param($Client,$TenantId,$ObjectId,$Scopes=@('User.Read'),[Nullable[int]]$JwtMinutes=60)
+  $payload=@{tid=$TenantId;oid=$ObjectId;appid=$Client;aud='00000003-0000-0000-c000-000000000000';scp=($Scopes -join ' ')}
+  if($null -ne $JwtMinutes){$payload.exp=[DateTimeOffset]::UtcNow.AddMinutes($JwtMinutes).ToUnixTimeSeconds()}
+  $json=$payload|ConvertTo-Json -Compress
   $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)).TrimEnd('=').Replace('+','-').Replace('/','_')
   $secret=ConvertTo-SecureString "e30.$encoded.synthetic" -AsPlainText -Force
   [pscustomobject]@{AccessToken=$secret;RefreshToken=(ConvertTo-SecureString synthetic-refresh -AsPlainText -Force);TokenClaims=(Get-TokenForgeTokenClaims -AccessToken $secret);AdditionalScopes=@();ClientId=$Client;ResourceId='00000003-0000-0000-c000-000000000000';ExpiresAt=[DateTimeOffset]::UtcNow.AddHours(1);Protocol='OAuth2V2Pkce'}
@@ -26,7 +28,7 @@ Describe 'Single-command scoped tokens' {
   $options=@{Inventory=$inventory;Database=$db;ResourceId=$graph;Scope=@('User.Read');EstsAuth=$cookie}
   $requests=[Collections.Generic.List[object]]::new()
   Mock Get-TokenForgeToken -ModuleName TokenForge {param($Request) $requests.Add($Request);if($Request.ClientId -eq $bootstrapId){return $bootstrap};return $issued}
-  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {return @{id=$oid}}
+  Mock Read-TokenForgeProfileIdentity -ModuleName TokenForge {return $oid}
  }
  It 'uses actual observer rather than inventory observer, preserving recorded callback and SPA' {
   $result=Get-TokenForgeScopedToken @options
@@ -41,6 +43,39 @@ Describe 'Single-command scoped tokens' {
   {[Net.NetworkCredential]::new('', $bootstrap.AccessToken).Password}|Should -Throw
   $cookie.Length|Should -BeGreaterThan 0
  }
+ It 'requires JWT expiration before checking bootstrap identity' {
+  $bootstrap=New-WorkflowToken $bootstrapId $tid $oid -JwtMinutes $null
+  {Get-TokenForgeScopedToken @options}|Should -Throw '*insufficient remaining lifetime*'
+  Should -Invoke Read-TokenForgeProfileIdentity -ModuleName TokenForge -Times 0 -Exactly
+ }
+ It 'requires more than two minutes of response lifetime for the final token' {
+  $issued.ExpiresAt=[DateTimeOffset]::UtcNow.AddMinutes(2)
+  {Get-TokenForgeScopedToken @options -MaxRedirects 1}|Should -Throw '*No candidate*'
+  {[Net.NetworkCredential]::new('', $issued.AccessToken).Password}|Should -Throw
+ }
+ It 'reports the earlier expiry for a valid final token' {
+  $issued=New-WorkflowToken $client $tid $oid -JwtMinutes 15
+  $result=Get-TokenForgeScopedToken @options
+  try{$result.ExpiresAt|Should -Be $issued.TokenClaims.ExpiresAt}
+  finally{$result.AccessToken.Dispose();$result.RefreshToken.Dispose()}
+ }
+ It 'discards successful issuance after observation evidence expires and before persistence' {
+  $observation.ObservedAt=[DateTimeOffset]::UtcNow.AddHours(-23.9).ToString('o')
+  $clock=@{Now=[DateTimeOffset]::UtcNow}
+  Mock Get-TokenForgeProfileInstant -ModuleName TokenForge {$clock.Now}
+  Mock Get-TokenForgeToken -ModuleName TokenForge {
+   param($Request)
+   if($Request.ClientId -eq $bootstrapId){return $bootstrap}
+   $clock.Now=$clock.Now.AddMinutes(10)
+   return $issued
+  }
+  Mock Save-TokenForgeScopedCredential -ModuleName TokenForge {throw 'Unexpected persistence'}
+  $path=Join-Path $vaultRoot 'expired-evidence/session.tfvault'
+  $password=ConvertTo-SecureString synthetic-unlock-passphrase -AsPlainText -Force
+  $null=New-TokenForgeVault $path $password
+  {Get-TokenForgeScopedToken @options -VaultPath $path -VaultPassword $password -SessionName lab -MaxRedirects 1}|Should -Throw '*No candidate*'
+  Should -Invoke Save-TokenForgeScopedCredential -ModuleName TokenForge -Times 0 -Exactly
+ }
  It 'does not use another account coverage when signed-in account has none' {
   $observation.PrincipalFingerprint='c'*64
   {Get-TokenForgeScopedToken @options}|Should -Throw '*No fresh coverage*'
@@ -52,7 +87,7 @@ Describe 'Single-command scoped tokens' {
   {[Net.NetworkCredential]::new('', $bootstrap.AccessToken).Password}|Should -Throw
  }
  It 'rejects a bootstrap token whose oid does not match Graph me' {
-  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {return @{id='cccccccc-cccc-cccc-cccc-cccccccccccc'}}
+  Mock Read-TokenForgeProfileIdentity -ModuleName TokenForge {return 'cccccccc-cccc-cccc-cccc-cccccccccccc'}
   {Get-TokenForgeScopedToken @options}|Should -Throw '*Graph identity*'
  }
  It 'rejects wrong final account and disposes its secrets' {
@@ -87,14 +122,14 @@ Describe 'Single-command scoped tokens' {
  It 'enforces a separate bootstrap scope limit and disposes rejected secrets' {
   $bootstrap.TokenClaims.Scopes=@('User.Read','Mail.Read')
   {Get-TokenForgeScopedToken @options -MaxBootstrapAdditionalScopes 0}|Should -Throw '*bootstrap exceeds*'
-  Should -Invoke Invoke-TokenForgeGraph -ModuleName TokenForge -Times 0
+  Should -Invoke Read-TokenForgeProfileIdentity -ModuleName TokenForge -Times 0
   {[Net.NetworkCredential]::new('', $bootstrap.AccessToken).Password}|Should -Throw
   {[Net.NetworkCredential]::new('', $bootstrap.RefreshToken).Password}|Should -Throw
  }
  It 'requires delegated User.Read in the bootstrap token before identity confirmation' {
   $bootstrap.TokenClaims.Scopes=@('Mail.Read')
   {Get-TokenForgeScopedToken @options}|Should -Throw '*delegated User.Read*'
-  Should -Invoke Invoke-TokenForgeGraph -ModuleName TokenForge -Times 0
+  Should -Invoke Read-TokenForgeProfileIdentity -ModuleName TokenForge -Times 0
  }
  It 'returns valid token with API 403 separately without fallback' {
   Mock Test-TokenForgeTokenAccess -ModuleName TokenForge {[pscustomobject]@{Status=403;Accepted=$false}}
@@ -156,7 +191,7 @@ Describe 'Single-command scoped tokens' {
     $second.VaultTokenId|Should -Be $first.VaultTokenId
     (Get-TokenForgeVault $path $password).Sessions[0].CookieName|Should -Be ESTSAUTHPERSISTENT
     Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 4 -ParameterFilter {$CookieName -eq 'ESTSAUTHPERSISTENT'}
-    Should -Invoke Invoke-TokenForgeGraph -ModuleName TokenForge -Times 2
+    Should -Invoke Read-TokenForgeProfileIdentity -ModuleName TokenForge -Times 2
    }finally{$second.AccessToken.Dispose();$second.RefreshToken.Dispose()}
   }finally{$first.AccessToken.Dispose();$first.RefreshToken.Dispose();$password.Dispose()}
  }

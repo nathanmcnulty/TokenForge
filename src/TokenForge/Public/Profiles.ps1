@@ -35,7 +35,7 @@ function New-TokenForgeProfile {
         }
         $json=ConvertTo-Json -InputObject $p -Depth 100
         [TokenForge.Core.V0200.ProfilePolicy]::Validate($json,$Name)
-        Save-TokenForgeDocument -Document $p -Path $path
+        Save-TokenForgeDocument -Document $p -Path $path -ErrorAction Stop
         [pscustomobject]$p
     }finally{$lock.Dispose()}
 }
@@ -52,16 +52,26 @@ function Get-TokenForgeProfileStatus {
     param([Parameter(Mandatory)][ValidatePattern('^[a-z][a-z0-9_-]{0,63}$')][string]$Name,[string]$Root,[securestring]$VaultPassword)
     $record=Read-TokenForgeProfile $Name $Root;$p=$record.Configuration;$context=$script:ProfileContexts[$record.ContextKey]
     if($p.Storage -eq 'OperatingSystem' -and $VaultPassword){throw 'OS-backed profiles do not accept a vault passphrase.'}
-    $session=$null
-    if($p.Storage -eq 'Passphrase' -and (Test-Path $record.VaultPath)){
-        $password=if($VaultPassword){$VaultPassword}elseif($context){$context.Password}else{$null}
-        if($password){$session=@((Get-TokenForgeVault $record.VaultPath $password).Sessions|Where-Object Name -eq $Name)|Select-Object -First 1}
-    }elseif($context -and $context.Revision -eq $p.Revision){$session=$context.Session}
+    if($context -and $context.Revision -ne $p.Revision){$context=$null}
+    $session=$null;$locked=$false
+    if($p.Storage -eq 'Memory'){
+        if($context){$session=$context.Session}
+    }elseif(Test-Path -LiteralPath $record.VaultPath -PathType Leaf){
+        if($p.Storage -eq 'Passphrase'){
+            $password=if($VaultPassword){$VaultPassword}elseif($context){$context.Password}else{$null}
+            if($password){
+                $session=(Get-TokenForgeVault $record.VaultPath $password).Sessions|Where-Object {
+                    $_.Name -eq $Name -and $_.TenantFingerprint -eq $p.ExpectedTenantFingerprint -and $_.PrincipalFingerprint -eq $p.ExpectedPrincipalFingerprint
+                }|Select-Object -First 1
+            }else{$locked=$true}
+        }elseif($context -and $context.Session){$session=$context.Session}
+        else{$locked=$true}
+    }
     [pscustomobject]@{Profile=$Name;Tenant=$p.Tenant;Storage=$p.Storage;IdentityBound=[bool]$p.ExpectedPrincipalFingerprint;
-        SessionState=if($session){if(([DateTimeOffset]$session.RetainUntil) -le [DateTimeOffset]::UtcNow){'RetentionExpired'}else{'Available'}}elseif($p.Storage -ne 'Memory' -and (Test-Path $record.VaultPath)){'Locked'}else{'LoginRequired'};
+        SessionState=if($session){if(([DateTimeOffset]$session.RetainUntil) -le [DateTimeOffset]::UtcNow){'RetentionExpired'}else{'Available'}}elseif($locked){'Locked'}else{'LoginRequired'};
         RetainUntil=if($session){$session.RetainUntil}else{$null};CachedTokenCount=if($p.Storage -eq 'Memory' -and $context){$context.Tokens.Count}elseif($session){$session.Tokens.Count}else{0};
         MaxAdditionalScopes=$p.MaxAdditionalScopes;MaxBootstrapAdditionalScopes=$p.MaxBootstrapAdditionalScopes;
-        StatePath=$p.StatePath;CredentialSource=if(-not $session){if($p.Storage -ne 'Memory' -and (Test-Path $record.VaultPath)){'UnknownUntilUnlocked'}else{'NoneUntilLogin'}}elseif($p.Storage -eq 'OperatingSystem'){'OsProtectedVault'}elseif($p.Storage -eq 'Passphrase'){if($session.HasCookie){'EncryptedEstsCookie'}else{'BrowserSsoRequiredForNewClients'}}elseif($context -and $context.Cookie){'ProcessEstsCookie'}else{'BrowserSsoRequiredForNewClients'};Evidence='LocalSessionMetadataNotServerValidity'}
+        StatePath=$p.StatePath;CredentialSource=if(-not $session){if($locked){'UnknownUntilUnlocked'}else{'NoneUntilLogin'}}elseif($p.Storage -eq 'OperatingSystem'){'OsProtectedVault'}elseif($p.Storage -eq 'Passphrase'){if($session.HasCookie){'EncryptedEstsCookie'}else{'BrowserSsoRequiredForNewClients'}}elseif($context -and $context.Cookie){'ProcessEstsCookie'}else{'BrowserSsoRequiredForNewClients'};Evidence='LocalSessionMetadataNotServerValidity'}
 }
 function Test-TokenForgeProfile {
     [CmdletBinding()]

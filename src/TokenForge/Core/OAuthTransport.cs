@@ -177,6 +177,7 @@ namespace TokenForge.Core.V0180
                 }
                 finally { CryptographicOperations.ZeroMemory(bytes); if (buffer.TryGetBuffer(out var memory)) CryptographicOperations.ZeroMemory(memory.AsSpan()); }
             }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { cancellation.ThrowIfCancellationRequested(); throw; }
             catch (InvalidOperationException e) when (e.Message == "Identity response exceeded the supported size." || e.Message == "Identity redirect exceeded the supported size.") { throw; }
             catch { throw new InvalidOperationException("Identity transport failed or timed out. Request and response details suppressed."); }
         }
@@ -199,7 +200,9 @@ namespace TokenForge.Core.V0180
                 // The seam receives only validated identity requests. It cannot alter callback/state rules.
                 OAuthHttpResponse response;
                 try { response = adapter == null ? Send(client, uri, fields, origin, cancellation) : adapter(client, uri, fields, origin); }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { cancellation.ThrowIfCancellationRequested(); throw; }
                 catch { throw new InvalidOperationException("Identity transport failed or timed out. Request and response details suppressed."); }
+                cancellation.ThrowIfCancellationRequested();
                 if (response == null || Encoding.UTF8.GetByteCount(response.Content) > MaximumResponseBytes || response.Location?.Length > 262144) throw new InvalidOperationException("Identity response exceeded the supported size.");
                 return response;
             }

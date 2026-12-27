@@ -64,11 +64,12 @@ public static class ProfileStore
             return new LogoutResult(name,true,"LocalLogoutNotServerRevocation");
         });
     internal static T WithVault<T>(string name, string? root, SecureString? password, Func<SecureString>? passwordProvider,
-        string mode, bool allowMissing, Func<VaultFileTransaction?,SecureString?,JsonElement,T> operation, Action<JsonElement>? validateConfiguration=null)
+        string mode, bool allowMissing, Func<VaultFileTransaction?,SecureString?,JsonElement,T> operation, Action<JsonElement>? validateConfiguration=null, System.Threading.CancellationToken cancellation=default)
     {
         SecureString? ownedPassword = null;
         try
         {
+            cancellation.ThrowIfCancellationRequested();
             string initial = Read(name, root);
             using var profile = JsonDocument.Parse(initial);
             var configuration = profile.RootElement;
@@ -102,6 +103,7 @@ public static class ProfileStore
                 return operation(transaction,ownedPassword ?? password,configuration);
             }
         }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
         catch { throw new InvalidOperationException("Profile vault operation failed. Details suppressed."); }
         finally { ownedPassword?.Dispose(); }
     }

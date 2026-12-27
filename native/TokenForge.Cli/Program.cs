@@ -251,11 +251,14 @@ catch (NativeCatalogArgumentException error)
 }
 catch (NativeTokenException error)
 {
-    string message = error.Code == "UnsupportedAdapterOption"
-        ? "The PowerShell token adapter cannot apply native browser, resource ID, timeout or planning options."
-        : "Native token operation failed; credential and identity details suppressed.";
+    string message = error.Code switch
+    {
+        "UnsupportedAdapterOption" => "The PowerShell token adapter cannot apply native browser, resource ID, timeout or planning options.",
+        "OperationCanceled" => "Profile operation canceled.",
+        _ => "Native token operation failed; credential and identity details suppressed."
+    };
     Console.Error.WriteLine(JsonSerializer.Serialize(new { SchemaVersion = 1, Succeeded = false, Code = error.Code, error.Reason, error.HttpStatus, error.IdentityErrorCodes, Message = message }));
-    return 1;
+    return error.Code == "OperationCanceled" ? 130 : 1;
 }
 catch
 {

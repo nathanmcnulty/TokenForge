@@ -75,6 +75,24 @@ static class ProfileScopeAcquisitionChecks
     check(result.Evidence=="SilentExplicitScopeAcquisition");
    check(calls==2 && identities==1);
    reject(()=>ProfileScopeAcquisition.Acquire("lab",profile.ToJsonString(),inventory.ToJsonString(),empty.ToJsonString(),graph,new[]{"Mail.Read"},null,checkpoint:_=>{},browser:true));
+   // Use a fixed scenario clock while planning still sees fresh real-time fixtures.
+   var now=DateTimeOffset.UtcNow;var instant=now;
+   inventory["CapturedAt"]=now.AddHours(-24).AddMinutes(1).ToString("o");
+   var acquireCore=typeof(ProfileScopeAcquisition).GetMethod("AcquireCore",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+   ProfileCredentialToken AcquireAt(Func<ScopePlanning.RequestRow,ProfileCredentialToken> execute, Action<string> checkpoint, DateTimeOffset? retainUntil=null, CancellationToken ct=default)
+   {
+    try{return (ProfileCredentialToken)acquireCore.Invoke(null,new object?[]{"lab",profile.ToJsonString(),inventory.ToJsonString(),empty.ToJsonString(),graph,new[]{"Mail.Read"},cookie,"ESTSAUTH",2,2,execute,null,checkpoint,ct,false,false,retainUntil,(Func<DateTimeOffset>)(()=>instant)})!;}
+    catch(System.Reflection.TargetInvocationException e) when(e.InnerException!=null){System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw();throw;}
+   }
+   writes=0;
+   reject(()=>AcquireAt(row=>{instant=now.AddMinutes(2);return Token(row);},_=>writes++));
+   check(writes==0);
+   inventory["CapturedAt"]=now.ToString("o");instant=now;
+   reject(()=>AcquireAt(row=>{instant=now.AddMinutes(2);return Token(row);},_=>writes++,now.AddMinutes(1)));
+   check(writes==0);
+   instant=now;using var checkpointCancellation=new CancellationTokenSource();
+   try{using var result=AcquireAt(row=>Token(row),_=>{checkpointCancellation.Cancel();checkpointCancellation.Token.ThrowIfCancellationRequested();},ct:checkpointCancellation.Token);throw new Exception("Expected checkpoint cancellation.");}
+   catch(OperationCanceledException e){check(e.CancellationToken==checkpointCancellation.Token);}
    calls=0;inventory["CapturedAt"]=DateTimeOffset.UtcNow.AddDays(-2).ToString("o");reject(()=>Acquire(empty,row=>{calls++;return Token(row);},_=>{}));check(calls==0);
   }
   finally{if(Directory.Exists(root))Directory.Delete(root,true);}

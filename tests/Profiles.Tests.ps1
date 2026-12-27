@@ -21,7 +21,7 @@ Describe 'Named profile sessions and managed tokens' {
   $password=ConvertTo-SecureString synthetic-passphrase -AsPlainText -Force
   Mock Get-TokenForgeToken -ModuleName TokenForge {return $loginToken}
   Mock Get-TokenForgeAssessmentCoverage -ModuleName TokenForge {return [pscustomobject]@{CoversAll=$true}}
-  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {return @{id='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'}}
+  Mock Read-TokenForgeProfileIdentity -ModuleName TokenForge {return 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'}
  }
  AfterEach {Remove-Module TokenForge;Import-Module "$PSScriptRoot/../src/TokenForge/TokenForge.psd1" -Force}
  It 'stores no secrets in a profile and starts logged out' {
@@ -29,6 +29,65 @@ Describe 'Named profile sessions and managed tokens' {
   $raw=Get-Content "$root/lab/profile.json" -Raw
   $raw|Should -Not -Match 'synthetic|AccessToken|RefreshToken|Cookie'
   (Get-TokenForgeProfile lab -Root $root).MaxAdditionalScopes|Should -Be 0
+ }
+ It 'reports publication failure without replacing the active context' {
+  $null=Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie
+  $before=Get-TokenForgeProfile lab -Root $root
+  $module=Get-Module TokenForge
+  $original=& $module { $script:ProfileContexts.Values | Select-Object -First 1 }
+  $loginToken=New-ProfileTestToken
+  Mock Save-TokenForgeDocument -ModuleName TokenForge {}
+  {Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie}|Should -Throw '*Profile publication failed*'
+  (Get-TokenForgeProfile lab -Root $root).Revision|Should -Be $before.Revision
+  $current=& $module { $script:ProfileContexts.Values | Select-Object -First 1 }
+  [object]::ReferenceEquals($original,$current)|Should -BeTrue
+ }
+ It 'reports same-account retry after a persisted session is saved but publication fails' {
+  Remove-Item "$root/lab/profile.json"
+  $profile=New-TokenForgeProfile lab example.test -Root $root -Storage Passphrase -StatePath $profile.StatePath
+  Mock Save-TokenForgeDocument -ModuleName TokenForge {throw 'Synthetic publication failure'}
+  {Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie -VaultPassword $password}|Should -Throw '*local session was saved*Retry login with the same account*'
+  (Get-TokenForgeProfile lab -Root $root).Revision|Should -Be $profile.Revision
+  (Get-TokenForgeVault "$root/lab/session.tfvault" $password).Sessions.Count|Should -Be 1
+  (Get-TokenForgeProfileStatus lab -Root $root -VaultPassword $password).SessionState|Should -Be LoginRequired
+ }
+ It 'rejects publishing a document to a directory and removes its temporary file' {
+  $destination=Join-Path $root 'destination'
+  $null=New-Item -ItemType Directory -Path $destination
+  $module=Get-Module TokenForge
+  {& $module {param($path) Save-TokenForgeDocument -Document @{Synthetic=$true} -Path $path} $destination}|Should -Throw
+  @(Get-ChildItem -LiteralPath $destination).Count|Should -Be 0
+  @(Get-ChildItem -LiteralPath $root -Filter '*.tmp').Count|Should -Be 0
+ }
+ It 'reports an inspected empty passphrase vault as requiring login' {
+  Remove-Item "$root/lab/profile.json"
+  $null=New-TokenForgeProfile lab example.test -Root $root -Storage Passphrase -StatePath $profile.StatePath
+  $null=New-TokenForgeVault "$root/lab/session.tfvault" $password
+  (Get-TokenForgeProfileStatus lab -Root $root).SessionState|Should -Be Locked
+  $status=Get-TokenForgeProfileStatus lab -Root $root -VaultPassword $password
+  $status.SessionState|Should -Be LoginRequired
+  $status.CredentialSource|Should -Be NoneUntilLogin
+ }
+ It 'excludes cached entries from an obsolete configuration revision' {
+  $null=Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie
+  & (Get-Module TokenForge) {
+   $context=$script:ProfileContexts.Values | Select-Object -First 1
+   $context.Revision=[guid]::NewGuid().ToString()
+   $context.Tokens['synthetic']=@{AccessToken=$null;RefreshToken=$null}
+  }
+  $status=Get-TokenForgeProfileStatus lab -Root $root
+  $status.SessionState|Should -Be LoginRequired
+  $status.CachedTokenCount|Should -Be 0
+ }
+ It 'requires login when the OS vault is removed despite a matching process context' -Skip:$IsMacOS {
+  Remove-Item "$root/lab/profile.json"
+  $null=New-TokenForgeProfile lab example.test -Root $root -Storage OperatingSystem -StatePath $profile.StatePath
+  Mock Open-TokenForgeProfilePlatformKey -ModuleName TokenForge {return $password.Copy()}
+  $null=Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie
+  (Get-TokenForgeProfileStatus lab -Root $root).SessionState|Should -Be Available
+  Remove-Item "$root/lab/session.tfvault"
+  (Get-TokenForgeProfileStatus lab -Root $root).SessionState|Should -Be LoginRequired
+  Should -Invoke Open-TokenForgeProfilePlatformKey -ModuleName TokenForge -Times 1 -Exactly
  }
  It 'rejects unknown injected configuration fields' {
   $p=Get-Content "$root/lab/profile.json" -Raw|ConvertFrom-Json -AsHashtable;$p.Cookie='synthetic';$p|ConvertTo-Json|Set-Content "$root/lab/profile.json"
@@ -47,9 +106,23 @@ Describe 'Named profile sessions and managed tokens' {
   {Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie}|Should -Throw '*scope policy*'
  }
  It 'rejects Graph identity mismatch and remains logged out' {
-  Mock Invoke-TokenForgeGraph -ModuleName TokenForge {return @{id='cccccccc-cccc-cccc-cccc-cccccccccccc'}}
+  Mock Read-TokenForgeProfileIdentity -ModuleName TokenForge {return 'cccccccc-cccc-cccc-cccc-cccccccccccc'}
   {Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie}|Should -Throw '*identity*'
   (Get-TokenForgeProfileStatus lab -Root $root).SessionState|Should -Be LoginRequired
+ }
+ It 'rejects inventory that expires while identity is confirmed' {
+  $clock=@{Now=[DateTimeOffset]::UtcNow}
+  $path=Join-Path $profile.StatePath 'inventory.json'
+  $inventory=Get-Content -LiteralPath $path -Raw|ConvertFrom-Json
+  $inventory.CapturedAt=$clock.Now.AddHours(-23.9).ToString('o')
+  $inventory|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $path
+  Mock Get-TokenForgeProfileInstant -ModuleName TokenForge {$clock.Now}
+  Mock Read-TokenForgeProfileIdentity -ModuleName TokenForge {
+   $clock.Now=$clock.Now.AddMinutes(10)
+   return 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+  }
+  {Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie}|Should -Throw '*evidence expired*'
+  (Get-TokenForgeProfile lab -Root $root).Revision|Should -Be $profile.Revision
  }
  It 'rejects insufficient token lifetime' {
   $loginToken=New-ProfileTestToken -Minutes 1
@@ -244,15 +317,19 @@ Describe 'Named profile sessions and managed tokens' {
   Remove-Item "$root/lab/profile.json"
   $profile=New-TokenForgeProfile lab example.test -Root $root -Storage Passphrase -StatePath $profile.StatePath
   $null=Connect-TokenForgeProfile lab -Root $root -EstsAuth $cookie -VaultPassword $password
-  $issued=New-ProfileTestToken
+  $issued=New-ProfileTestToken -Minutes 15
+  $issued.ExpiresAt=[DateTimeOffset]::UtcNow.AddHours(1)
   $issued|Add-Member Request ([pscustomobject]@{ClientId=$profile.BootstrapClientId;ResourceId=$issued.ResourceId;Tenant='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';Scopes=@('User.Read');OAuthScopes=@("$($issued.ResourceId)/User.Read",'offline_access');RedirectUri='https://login.microsoftonline.com/common/oauth2/nativeclient';Spa=$false;Protocol='OAuth2V2Pkce'})
   Mock Get-TokenForgeToken -ModuleName TokenForge {return $issued}
-  $first=Get-TokenForgeProfileToken lab -Root $root -Scope User.Read
+  Push-Location -LiteralPath (Split-Path $root -Parent)
+  try{$first=Get-TokenForgeProfileToken lab -Root (Split-Path $root -Leaf) -Scope User.Read}
+  finally{Pop-Location}
   $first.Evidence|Should -Be BoundedTargetedSilentExplicitScopeAcquisition
+  $first.ExpiresAt|Should -Be $issued.TokenClaims.ExpiresAt
   $before=(Get-FileHash "$root/lab/session.tfvault").Hash
   $first.AccessToken.Dispose();$first.RefreshToken.Dispose()
   $cached=Get-TokenForgeProfileToken lab -Root $root -Scope User.Read
-  try{$cached.Evidence|Should -Be CachedVerifiedContextNotNewIssuance;$cached.AccessToken.Length|Should -BeGreaterThan 0}
+  try{$cached.Evidence|Should -Be CachedVerifiedContextNotNewIssuance;$cached.AccessToken.Length|Should -BeGreaterThan 0;$cached.ExpiresAt|Should -Be $first.ExpiresAt}
   finally{$cached.AccessToken.Dispose();$cached.RefreshToken.Dispose()}
   (Get-FileHash "$root/lab/session.tfvault").Hash|Should -Be $before
   Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 2 -Exactly
@@ -293,7 +370,7 @@ Describe 'Named profile sessions and managed tokens' {
   $token=Get-TokenForgeProfileToken lab -Root $root -Scope User.Read
   try{$token.Evidence|Should -Be SilentExplicitScopeAcquisition}finally{$token.AccessToken.Dispose();$token.RefreshToken.Dispose()}
   Should -Invoke Get-TokenForgeToken -ModuleName TokenForge -Times 3 -Exactly
-  Should -Invoke Invoke-TokenForgeGraph -ModuleName TokenForge -Times 2 -Exactly
+  Should -Invoke Read-TokenForgeProfileIdentity -ModuleName TokenForge -Times 2 -Exactly
  }
  It 'preserves metadata added during persisted cold acquisition' {
   Remove-Item "$root/lab/profile.json"
@@ -371,4 +448,54 @@ Describe 'OS-protected profile boundaries' {
  }
 
 
+}
+
+Describe 'Optional native API check' {
+ BeforeAll {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class ProfileCheckTestHandler : HttpMessageHandler
+{
+    public CancellationTokenSource CallerCancellation;
+    public bool Fail;
+
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (Fail) throw new HttpRequestException("Synthetic transport details.");
+        CallerCancellation?.Cancel();
+        throw new OperationCanceledException("Synthetic timeout details.", cancellationToken);
+    }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
+}
+'@
+  $sendCheck=[TokenForge.Core.ProfileTokenApi].GetMethod('SendCheck',[Reflection.BindingFlags]'NonPublic,Static')
+ }
+ It 'distinguishes transport timeout, ordinary failure, and caller cancellation' {
+  $handler=[ProfileCheckTestHandler]::new()
+  $client=[Net.Http.HttpClient]::new($handler)
+  $secret=[Security.SecureString]::new()
+  $secret.AppendChar([char]'x')
+  $caller=[Threading.CancellationTokenSource]::new()
+  $uri=[uri]'https://graph.microsoft.com/v1.0/me'
+  try{
+   $result=$sendCheck.Invoke($null,@($client,$secret,$uri,$caller.Token))
+   $result.Status|Should -BeNullOrEmpty
+   $result.Accepted|Should -BeFalse
+   $result.Evidence|Should -Be TransportTimeoutDetailsSuppressed
+   $handler.Fail=$true
+   $sendCheck.Invoke($null,@($client,$secret,$uri,$caller.Token)).Evidence|Should -Be TransportFailureDetailsSuppressed
+   $handler.Fail=$false
+   $handler.CallerCancellation=$caller
+   $failure=$null
+   try{$null=$sendCheck.Invoke($null,@($client,$secret,$uri,$caller.Token))}
+   catch{$failure=$_.Exception.GetBaseException()}
+   ($failure -is [OperationCanceledException])|Should -BeTrue
+  }finally{$caller.Dispose();$secret.Dispose();$client.Dispose()}
+ }
 }

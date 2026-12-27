@@ -123,10 +123,11 @@ function Update-TokenForgeDiscovery {
 }
 
 function Save-TokenForgeDocument {
+    [CmdletBinding()]
     param([Parameter(Mandatory)]$Document, [Parameter(Mandatory)][string]$Path)
     $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $directory = Split-Path $fullPath -Parent
-    $null = New-Item -ItemType Directory -Path $directory -Force
+    $null = New-Item -ItemType Directory -Path $directory -Force -ErrorAction Stop
     $temporary = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp')
     try {
         $options=[IO.FileStreamOptions]::new()
@@ -134,7 +135,7 @@ function Save-TokenForgeDocument {
         if(-not $IsWindows){$options.UnixCreateMode=[IO.UnixFileMode]384}
         $stream=[IO.FileStream]::new($temporary,$options)
         $writer=[IO.StreamWriter]::new($stream,[Text.UTF8Encoding]::new($false))
-        try{$writer.Write((ConvertTo-Json -InputObject $Document -Depth 100));$writer.Flush();$stream.Flush($true)}finally{$writer.Dispose()}
-        Move-Item -LiteralPath $temporary -Destination $fullPath -Force
-    } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary } }
+        try{$writer.Write((ConvertTo-Json -InputObject $Document -Depth 100 -ErrorAction Stop));$writer.Flush();$stream.Flush($true)}finally{$writer.Dispose()}
+        [IO.File]::Move($temporary,$fullPath,$true)
+    } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue } }
 }

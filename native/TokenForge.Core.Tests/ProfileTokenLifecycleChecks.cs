@@ -61,7 +61,8 @@ static class ProfileTokenLifecycleChecks
    reject(()=>ProfileTokenLifecycle.Acquire("lab",root,resource,new[]{"User.Read"},password,input=>{fallbacks++;return Token();},(r,s)=>throw new Exception("synthetic-private")));
    check(fallbacks==0 && File.ReadAllBytes(vault).SequenceEqual(before));
    Write(Fixture());before=File.ReadAllBytes(vault);using var cancellation=new CancellationTokenSource();
-   reject(()=>ProfileTokenLifecycle.Acquire("lab",root,resource,new[]{"User.Read"},password,input=>{supplied=Token();cancellation.Cancel();return supplied;},cancellation:cancellation.Token));
+   try{using var result=ProfileTokenLifecycle.Acquire("lab",root,resource,new[]{"User.Read"},password,input=>{supplied=Token();cancellation.Cancel();return supplied;},cancellation:cancellation.Token);throw new Exception("Expected lifecycle cancellation.");}
+   catch(OperationCanceledException e){check(e.CancellationToken==cancellation.Token);}
    reject(()=>{_ = supplied!.AccessToken.Length;});check(File.ReadAllBytes(vault).SequenceEqual(before));
    reject(()=>ProfileTokenLifecycle.Acquire("lab",root,resource,new[]{"User.Read"},wrong,input=>Token()));check(File.ReadAllBytes(vault).SequenceEqual(before));
    foreach(string leaf in new[]{".operation.lock","session.tfvault.lock"}){using var held=PrivateFiles.Open(Path.Combine(root,"lab",leaf),false);reject(()=>ProfileTokenLifecycle.Acquire("lab",root,resource,new[]{"User.Read"},password,input=>Token()));}

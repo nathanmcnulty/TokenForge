@@ -61,7 +61,7 @@ function Get-TokenForgeScopedToken {
         $(if($Browser){$u.Scheme -eq 'http' -and $u.Host -eq 'localhost' -and $u.AbsolutePath -eq '/'}else{$u.Scheme -eq 'https' -and $u.AbsolutePath -match '/nativeclient$'})
     }|Select-Object -First 1)
     if(-not $bootstrapRedirect.Count){throw 'Bootstrap client has no supported published redirect for this authentication method.'}
-    $ownedCookie=$null;$bootstrap=$null;$selected=$null;$returned=$false;$vaultContext=$null
+    $reusedUntil=$null;$ownedCookie=$null;$bootstrap=$null;$selected=$null;$returned=$false;$vaultContext=$null
     $attempts=[Collections.Generic.List[object]]::new()
     try{
         if($VaultPath){
@@ -73,6 +73,7 @@ function Get-TokenForgeScopedToken {
                 if($saved.CookieName -notin @('ESTSAUTH','ESTSAUTHPERSISTENT')){throw 'Unsupported saved session cookie name.'}
                 $ownedCookie=ConvertTo-SecureString $saved.Cookie -AsPlainText -Force;$EstsAuth=$ownedCookie;$CookieName=$saved.CookieName
             }
+            $reusedUntil=if($PSCmdlet.ParameterSetName -eq 'Vault'){[TokenForge.Core.V0240.TimestampPolicy]::Parse($saved.RetainUntil)}else{$null}
             $saved=$null;$vault=$null
         }
         if($PSCmdlet.ParameterSetName -eq 'Passkey'){$ownedCookie=Get-TokenForgeEstsCookie -PasskeyPath $PasskeyPath -XdrModulePath $XdrModulePath;$EstsAuth=$ownedCookie}
@@ -91,8 +92,11 @@ function Get-TokenForgeScopedToken {
         if(-not $claims.HasDelegatedScopeClaim -or $claims.Scopes -cnotcontains 'User.Read'){throw 'Observer bootstrap requires a readable delegated User.Read scope.'}
         $bootstrapExtras=@($claims.Scopes|Where-Object {$_ -cnotin @('User.Read','openid','profile','email','offline_access')})
         if($bootstrapExtras.Count -gt $MaxBootstrapAdditionalScopes -or @($bootstrap.AdditionalScopes).Count -gt $MaxBootstrapAdditionalScopes){throw 'Observer bootstrap exceeds the additional-scope limit; choose a narrower BootstrapClientId.'}
-        $me=Invoke-TokenForgeGraph -AccessToken $bootstrap.AccessToken -Uri 'https://graph.microsoft.com/v1.0/me?$select=id'
-        if([string]$me['id'] -ine $oid.ToString()){throw 'Graph identity does not match the bootstrap token context.'}
+        Assert-TokenForgeIssuedLifetime $bootstrap $claims
+        $me=Read-TokenForgeProfileIdentity $bootstrap.AccessToken
+        Assert-TokenForgeIssuedLifetime $bootstrap $claims
+        Assert-TokenForgeEvidenceFresh $MaxAgeHours @($Inventory.CapturedAt)
+        if($me -ine $oid.ToString()){throw 'Graph identity does not match the bootstrap token context.'}
         if($vaultContext -and ($vaultContext.TenantFingerprint -ne $claims.TenantFingerprint -or $vaultContext.PrincipalFingerprint -ne $claims.PrincipalFingerprint)){throw 'Confirmed observer does not match the selected vault session.'}
         $principal=$claims.PrincipalFingerprint;$tenantFingerprint=$claims.TenantFingerprint
         $bootstrap.AccessToken.Dispose();if($bootstrap.RefreshToken){$bootstrap.RefreshToken.Dispose()};$bootstrap=$null;$payload=$null;$me=$null
@@ -101,14 +105,12 @@ function Get-TokenForgeScopedToken {
         if(-not $candidates.Count){throw 'No fresh coverage for the authenticated observer; run scope discovery for this account.'}
         $plans=@(New-TokenForgePlannedScopeRequests -Inventory $Inventory -Database $Database -ResourceId $ResourceId -Scope $Scope -PrincipalFingerprint $principal -Tenant $tid.ToString() -Warm $true -Browser ([bool]$Browser) -OfflineAccess ([bool]$OfflineAccess) -MaxCandidates $MaxCandidates -MaxRedirects $MaxRedirects -MaxAgeHours $MaxAgeHours -ClientId $ClientId)
         foreach($request in $plans){
+            $persisted=$false
             try{
-                $instant=[DateTimeOffset]::UtcNow
-                foreach($stamp in @($Inventory.CapturedAt,$request.ObservedAt)){
-                    $date=[TokenForge.Core.V0240.TimestampPolicy]::Parse($stamp)
-                    if($date -lt $instant.AddHours(-$MaxAgeHours) -or $date -gt $instant.AddMinutes(5)){throw 'Request evidence expired during acquisition.'}
-                }
+                Assert-TokenForgeEvidenceFresh $MaxAgeHours @($Inventory.CapturedAt,$request.ObservedAt)
                 $selected=Get-TokenForgeToken -Request $request @authentication
                 $actual=$selected.TokenClaims
+                Assert-TokenForgeIssuedLifetime $selected $actual
                 $audiences=@($ResourceId.ToString())+@($resource[0].IdentifierUris)
                 if($ResourceId.ToString() -eq $graphId){$audiences+=@('https://graph.microsoft.com')}
                 if($ResourceId.ToString() -eq '797f4846-ba00-4fd7-ba43-dac1f8f63013'){$audiences+=@('https://management.azure.com','https://management.core.windows.net')}
@@ -123,22 +125,31 @@ function Get-TokenForgeScopedToken {
                 $selected|Add-Member ObservedAdditionalScopeCount $extra.Count
                 $selected|Add-Member AttemptSummary @($attempts.ToArray())
                 $selected|Add-Member ApiCheck $(if($ApiUri){try{Test-TokenForgeTokenAccess -Token $selected -Uri $ApiUri}catch{[pscustomobject]@{Status=$null;Accepted=$false;Evidence='TransportFailureDetailsSuppressed'}}}else{$null})
+                Assert-TokenForgeEvidenceFresh $MaxAgeHours @($Inventory.CapturedAt,$request.ObservedAt)
+                Assert-TokenForgeIssuedLifetime $selected $actual
+                $selected.ExpiresAt=[TokenForge.Core.V0100.TokenPolicy]::EffectiveExpiry($actual.ExpiresAt,$selected.ExpiresAt)
+                if($reusedUntil -and $reusedUntil -le (Get-TokenForgeProfileInstant)){throw 'Session retention expired during acquisition.'}
                 if($VaultPath){
                     try{
                         $tokenId=Save-TokenForgeScopedCredential -Path $VaultPath -Password $VaultPassword -SessionName $SessionName -Cookie $(if($Browser){$null}else{$EstsAuth}) -CookieName $CookieName -Token $selected -RetentionHours $SessionRetentionHours -ExpectedRevision $(if($vaultContext){$vaultContext.Revision}else{$null}) -ReuseSession:($PSCmdlet.ParameterSetName -eq 'Vault')
+                        $persisted=$true
                         $selected|Add-Member VaultTokenId $tokenId
                     }catch{
                         $failure=[InvalidOperationException]::new('Token was acquired but vault persistence failed; token discarded. Details suppressed.')
-                            $failure.Data['TokenForgeVaultPersistence']=$true;throw $failure
-                        }
+                        $failure.Data['TokenForgeVaultPersistence']=$true
+                        throw $failure
                     }
-                    $returned=$true
-                    return $selected
-                }catch{
-                    if($_.Exception.Data['TokenForgeVaultPersistence']){throw}
-                    $attempts.Add([pscustomobject]@{ClientId=$request.ClientId;Outcome='RequestRejectedOrContextMismatch';EntraCodes=@([regex]::Matches($_.Exception.Message,'\bAADSTS[0-9]{4,9}\b')|ForEach-Object Value|Sort-Object -Unique)})
-                    if($selected){$selected.AccessToken.Dispose();if($selected.RefreshToken){$selected.RefreshToken.Dispose()};$selected=$null}
+                    Assert-TokenForgeEvidenceFresh $MaxAgeHours @($Inventory.CapturedAt,$request.ObservedAt)
+                    Assert-TokenForgeIssuedLifetime $selected $actual
+                    if($reusedUntil -and $reusedUntil -le (Get-TokenForgeProfileInstant)){throw 'Session retention expired during acquisition.'}
                 }
+                $returned=$true
+                return $selected
+            }catch{
+                if($persisted -or $_.Exception.Data['TokenForgeVaultPersistence']){throw}
+                $attempts.Add([pscustomobject]@{ClientId=$request.ClientId;Outcome='RequestRejectedOrContextMismatch';EntraCodes=@([regex]::Matches($_.Exception.Message,'\bAADSTS[0-9]{4,9}\b')|ForEach-Object Value|Sort-Object -Unique)})
+                if($selected){$selected.AccessToken.Dispose();if($selected.RefreshToken){$selected.RefreshToken.Dispose()};$selected=$null}
+            }
         }
         $failure=[InvalidOperationException]::new('No candidate completed an explicit scoped request with matching issued context; no token returned.')
         $failure.Data['TokenForgeAttempts']=$attempts.ToArray()

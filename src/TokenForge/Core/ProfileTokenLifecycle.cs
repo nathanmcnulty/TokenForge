@@ -24,16 +24,21 @@ public sealed class ProfileCredentialToken : IDisposable
     public OAuthRequest Request { get; }
     [JsonIgnore] public SecureString AccessToken { get; }
     [JsonIgnore] public SecureString? RefreshToken { get; internal set; }
-    public DateTimeOffset? ExpiresAt { get; }
+    public DateTimeOffset? ExpiresAt { get; internal set; }
+    internal DateTimeOffset? EvidenceFreshUntil { get; set; }
     public int ResponseAdditionalScopeCount { get; }
     public TokenClaims TokenClaims => TokenClaims.Read(AccessToken);
     public string Evidence { get; internal set; }
     public ProfileCredentialToken(OAuthRequest request, SecureString access, SecureString? refresh, DateTimeOffset? expiry,
         int responseAdditionalScopeCount=0,string evidence="SilentExplicitScopeAcquisition")
+        : this(request,access,refresh,expiry,responseAdditionalScopeCount,evidence,null) {}
+
+    public ProfileCredentialToken(OAuthRequest request, SecureString access, SecureString? refresh, DateTimeOffset? expiry,
+        int responseAdditionalScopeCount,string evidence,DateTimeOffset? evidenceFreshUntil)
     {
         Request=OAuthTransport.Snapshot(request);
         if(responseAdditionalScopeCount<0 || evidence is not ("SilentExplicitScopeAcquisition" or "BoundedTargetedSilentExplicitScopeAcquisition" or "CachedVerifiedContextNotNewIssuance" or "SameClientRefreshMatchedIssuedContext"))throw new InvalidOperationException();
-        ResponseAdditionalScopeCount=responseAdditionalScopeCount;ExpiresAt=expiry;Evidence=evidence;
+        ResponseAdditionalScopeCount=responseAdditionalScopeCount;ExpiresAt=expiry;Evidence=evidence;EvidenceFreshUntil=evidenceFreshUntil;
         AccessToken=access.Copy();
         try{RefreshToken=refresh?.Copy();}catch{AccessToken.Dispose();throw;}
     }
@@ -46,8 +51,9 @@ public sealed class ProfileFreshRequest
     public string ResourceId { get; }
     [JsonIgnore] public SecureString? Cookie { get; }
     public string CookieName { get; }
-    internal ProfileFreshRequest(string[] scopes,string resource,SecureString? cookie,string cookieName)
-    {Scopes=scopes.ToArray();ResourceId=resource;Cookie=cookie;CookieName=cookieName;}
+    public DateTimeOffset? RetainUntil { get; }
+    internal ProfileFreshRequest(string[] scopes,string resource,SecureString? cookie,string cookieName,DateTimeOffset? retainUntil=null)
+    {Scopes=scopes.ToArray();ResourceId=resource;Cookie=cookie;CookieName=cookieName;RetainUntil=retainUntil;}
 }
 
 public static class ProfileTokenLifecycle
@@ -74,13 +80,13 @@ public static class ProfileTokenLifecycle
             cancellation.ThrowIfCancellationRequested();ValidateRequest(issued.Request,profile,resource,scopes);Validate(issued,profile,resource,scopes,false,clock());
             using(var current=JsonDocument.Parse(ProfileStore.Read(name,root)))if(current.RootElement.GetRawText()!=profile.GetRawText())throw new InvalidOperationException();
             cancellation.ThrowIfCancellationRequested();Validate(issued,profile,resource,scopes,false,clock());
-            return new ProfileCredentialToken(issued.Request,issued.AccessToken,issued.RefreshToken,issued.ExpiresAt,issued.ResponseAdditionalScopeCount,issued.Evidence);
+            return new ProfileCredentialToken(issued.Request,issued.AccessToken,issued.RefreshToken,TokenPolicy.EffectiveExpiry(issued.TokenClaims.ExpiresAt,issued.ExpiresAt),issued.ResponseAdditionalScopeCount,issued.Evidence);
         },profile=>
         {
             cancellation.ThrowIfCancellationRequested();
             if(profile.GetProperty("Storage").GetString()!="Memory" || expected!=null && expected.RootElement.GetRawText()!=profile.GetRawText() ||
                 profile.GetProperty("ExpectedTenantFingerprint").ValueKind!=JsonValueKind.String || profile.GetProperty("ExpectedPrincipalFingerprint").ValueKind!=JsonValueKind.String)throw new InvalidOperationException();
-        });
+        },cancellation);
     }
     // Fresh planning and optional adapter execute synchronously under the profile lock.
     // Vault locking is released for network work and reacquired for ciphertext comparison and commit.
@@ -98,7 +104,7 @@ public static class ProfileTokenLifecycle
         using var expected=expectedProfileJson==null?null:JsonDocument.Parse(expectedProfileJson);
         return ProfileStore.WithVault(name,root,password,null,"Update",false,(transaction,key,configuration)=>
             AcquireLocked(name,root,transaction!,key!,configuration,resource,scopes,acquireFresh,renew,cancellation),
-            configuration=>{if(expected!=null && expected.RootElement.GetRawText()!=configuration.GetRawText())throw new InvalidOperationException();if(configuration.GetProperty("Storage").GetString()=="Memory" || configuration.GetProperty("ExpectedTenantFingerprint").ValueKind!=JsonValueKind.String || configuration.GetProperty("ExpectedPrincipalFingerprint").ValueKind!=JsonValueKind.String)throw new InvalidOperationException();});
+            configuration=>{if(expected!=null && expected.RootElement.GetRawText()!=configuration.GetRawText())throw new InvalidOperationException();if(configuration.GetProperty("Storage").GetString()=="Memory" || configuration.GetProperty("ExpectedTenantFingerprint").ValueKind!=JsonValueKind.String || configuration.GetProperty("ExpectedPrincipalFingerprint").ValueKind!=JsonValueKind.String)throw new InvalidOperationException();},cancellation);
     }
     private static ProfileCredentialToken AcquireLocked(string name,string? root,VaultFileTransaction transaction,SecureString password,JsonElement profile,
         string resource,string[] scopes,Func<ProfileFreshRequest,ProfileCredentialToken>? acquireFresh,
@@ -117,6 +123,7 @@ public static class ProfileTokenLifecycle
             var saved=sessions.EnumerateObject().Where(s=>s.Name.Equals(name,StringComparison.OrdinalIgnoreCase)).ToArray();
             if(saved.Length!=1)throw new InvalidOperationException();
             var session=saved[0].Value;
+            var retained=TimestampPolicy.Parse(Text(session,"RetainUntil"));
             if(Text(session,"TenantFingerprint")!=tenant || Text(session,"PrincipalFingerprint")!=principal || TimestampPolicy.Parse(Text(session,"RetainUntil"))<=DateTimeOffset.UtcNow)throw new InvalidOperationException();
             var selected=session.GetProperty("Tokens").EnumerateObject().Where(t=>Text(t.Value,"ResourceId")==resource && Strings(t.Value,"Scopes").ToHashSet(StringComparer.Ordinal).SetEquals(scopes))
                 .OrderByDescending(t=>TimestampPolicy.Parse(Text(t.Value,"AcquiredAt"))).ThenBy(t=>t.Name,StringComparer.Ordinal).ToArray();
@@ -158,8 +165,8 @@ public static class ProfileTokenLifecycle
                 cookie=Secret(session,"Cookie");string cookieName=session.GetProperty("CookieName").GetString() ?? "ESTSAUTH";
                 cancellation.ThrowIfCancellationRequested();
                 if(!released){transaction.Dispose();released=true;}
-                using var response=acquireFresh(new ProfileFreshRequest(scopes,resource,cookie,cookieName)) ?? throw new InvalidOperationException();
-                result=new ProfileCredentialToken(response.Request,response.AccessToken,response.RefreshToken,response.ExpiresAt,response.ResponseAdditionalScopeCount,response.Evidence);
+                using var response=acquireFresh(new ProfileFreshRequest(scopes,resource,cookie,cookieName,retained)) ?? throw new InvalidOperationException();
+                result=new ProfileCredentialToken(response.Request,response.AccessToken,response.RefreshToken,response.ExpiresAt,response.ResponseAdditionalScopeCount,response.Evidence){EvidenceFreshUntil=response.EvidenceFreshUntil};
                 if(result.Evidence is not ("SilentExplicitScopeAcquisition" or "BoundedTargetedSilentExplicitScopeAcquisition"))throw new InvalidOperationException();
             }
             cancellation.ThrowIfCancellationRequested();ValidateRequest(result.Request,profile,resource,scopes);Validate(result,profile,resource,scopes,false);
@@ -211,13 +218,16 @@ public static class ProfileTokenLifecycle
                 cancellation.ThrowIfCancellationRequested();Validate(result,profile,resource,scopes,false);
                 if(TimestampPolicy.Parse(Text(session,"RetainUntil"))<=DateTimeOffset.UtcNow)throw new InvalidOperationException();
             }
+            result.ExpiresAt=TokenPolicy.EffectiveExpiry(result.TokenClaims.ExpiresAt,result.ExpiresAt);
             returned=true;return result;
         }
+        catch (OperationCanceledException) when(cancellation.IsCancellationRequested){throw;}
         catch {throw new InvalidOperationException("Profile token lifecycle failed. Details suppressed.");}
         finally {cookie?.Dispose();if(!returned)result?.Dispose();if(plaintext!=null)CryptographicOperations.ZeroMemory(plaintext);if(rewritten!=null)CryptographicOperations.ZeroMemory(rewritten);}
     }
     private static void Validate(ProfileCredentialToken token,JsonElement profile,string resource,string[] scopes,bool expired,DateTimeOffset? now=null)
     {
+        if(token.EvidenceFreshUntil is {} deadline && (now??DateTimeOffset.UtcNow)>deadline)throw new InvalidOperationException();
         var c=token.TokenClaims;
         TokenPolicy.Validate(c.TenantFingerprint!,c.PrincipalFingerprint!,c.ClientId!,c.Audience!,Text(profile,"ExpectedTenantFingerprint"),Text(profile,"ExpectedPrincipalFingerprint"),token.Request.ClientId,resource,
             c.Scopes,scopes,c.HasDelegatedScopeClaim,c.ExpiresAt,token.ExpiresAt,profile.GetProperty("MaxAdditionalScopes").GetInt32(),token.ResponseAdditionalScopeCount,expired,now??DateTimeOffset.UtcNow);

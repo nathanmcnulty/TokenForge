@@ -1,0 +1,82 @@
+# Offline Linux x64 release qualification
+
+Use this rehearsal before considering a release. It runs against existing
+packages, with a separate temporary installation for each revision. The only
+persistent output is a new JSON report. It does not update a deployment.
+
+## Inputs
+
+- Use a Linux x64 Git checkout containing both full commits locally. Review
+  the commits, test code, packages and manifest before running them. The runner
+  executes code from both commits. Network isolation does not sandbox local
+  filesystem access.
+- Put Python 3.12+ with venv and ensurepip, PowerShell 7.6+, Git, util-linux
+  `unshare` with user, PID and network namespaces enabled, and the SDKs pinned
+  by the commits' `global.json` files on PATH. The example needs SDK 10.0.401.
+  Use a trusted Pester 6.2.0 installation under
+  `~/.local/share/powershell/Modules/Pester/6.2.0/` or pass
+  `--pester-manifest /path/to/Modules/Pester/6.2.0/Pester.psd1`. Use a
+  trusted absolute PATH and an executable scratch filesystem for TMPDIR.
+- Place each set's four regular files in its own directory. The
+  [example pins](examples/linux-release-pins.json) use the
+  [installed catalog receipts](linux-installed-catalog-qualification.md)
+  for baseline `ce096c9` and candidate `0c43859`. For other builds, supply
+  a separate JSON file with the same keys, full lowercase Git revisions,
+  literal NuGet versions, basenames and independently trusted SHA-256 values.
+  The two revisions and at least one artifact digest must differ. Each
+  revision must support the installed harness contract. The candidate also
+  needs the two local validation presets.
+
+## Run from the checkout
+
+```bash
+python3 -I -B scripts/Invoke-TokenForgeLinuxQualification.py \
+  --pins docs/examples/linux-release-pins.json \
+  --baseline /packages/ce096c9 \
+  --candidate /packages/0c43859 \
+  --report ./linux-x64-readiness.json
+```
+
+Choose a fresh output name for each run. The parent directory must exist.
+An unavailable namespace, missing input or failed check stops qualification.
+The runner creates no remote resources and has no download or build fallback.
+Only the temporary NuGet consumer is built, with a local-only feed. The
+wheel is installed into a fresh venv with indexes and dependencies disabled.
+
+## What the report establishes
+
+Require exit status 0, a complete schema version 1 report, scope
+`linux-x64-offline`, outcome `passed` and every check marked `passed`.
+A missing, partial or failed report gives no clearance. A successful rollback
+after an error still leaves the run failed. Check `checks` for the first
+failure and any subsequent rollback failure. Unreached checks say `notRun`.
+Child logs and absolute input paths are excluded.
+
+1. Compare `pins` with the recorded Git trees and observed SHA-256 values in
+   `baselinePins` and `candidatePins`. The runner checks private copies before
+   installation, compares packaged module sources and the Python module with
+   Git exports, checks the two bundled runtime DLLs agree, and checks a NuGet
+   repository commit when present. The manifest remains the trust anchor for
+   the compiled bytes. These checks cannot prove build provenance.
+2. Both installs use the pinned `tests/InstalledCatalog.test.py` harness.
+   Caller-labelled, trusted and tamper-refusal modes must complete through
+   the CLI, stdio MCP, ZIP module, wheel and NuGet consumer.
+3. `activate`, `upgrade` and `rollback` atomically switch a scratch symlink,
+   check selected installed payloads against the archives and probe the CLI,
+   PowerShell, Python and .NET against one shared synthetic trusted snapshot.
+   Compare `manifestSha256` across all three and `nativeSha256` before and
+   after rollback. Both example builds report 0.48.0. PowerShell receives
+   resolved paths because its runtime loader refuses linked directories.
+4. While the candidate is selected, fresh PowerShell processes run
+   `OfflineCatalog` and `ReleaseReadiness`. The latter includes the release
+   guard tests. Skips, zero passes, failed containers and missing harness
+   results fail qualification. After rollback, `originals` rechecks the eight
+   input digests.
+
+The report's `unavailableGates` and `limitations` still apply after a pass.
+This rehearsal covers side-by-side activation with synthetic data. It leaves
+in-place migrations, live accounts, other platforms, hosted checks, signing
+and publication unverified.
+
+Run the standalone synthetic failure tests without package inputs using
+`python3 -I -B tests/LinuxReleaseQualification.test.py`.

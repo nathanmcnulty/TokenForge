@@ -1,4 +1,7 @@
-BeforeAll {Import-Module "$PSScriptRoot/../src/TokenForge/TokenForge.psd1" -Force}
+BeforeAll {
+ Import-Module "$PSScriptRoot/../src/TokenForge/TokenForge.psd1" -Force
+ $nativeStub=(New-Item -ItemType File -Path (Join-Path $TestDrive tokenforge)).FullName
+}
 Describe 'Read-only discovery progress' {
  BeforeEach {
   $state=Join-Path $TestDrive ([guid]::NewGuid().ToString())
@@ -14,13 +17,20 @@ Describe 'Read-only discovery progress' {
    else{throw 'Unexpected write.'}
   }
  }
+ It 'reports a missing native executable without disclosing its path' {
+  $flow=Join-Path $state flows.sqlite
+  [IO.File]::WriteAllText($flow,'synthetic fixture')
+  $missing=Join-Path $state 'private-missing-tokenforge'
+  {Get-TokenForgeCollectorStatus $path $id $flow -NativeExecutablePath $missing} |
+   Should -Throw -ExpectedMessage 'SQLite metadata requires the native TokenForge executable. Supply NativeExecutablePath or use a native package.'
+ }
  It 'AD-H2 keeps the document path for binaries without streaming validation' {
   $flow=Join-Path $state flows.sqlite
   [IO.File]::WriteAllText($flow,'synthetic fixture')
   Mock Invoke-TokenForgeNativeJsonProcess -ModuleName TokenForge {throw 'Native validation support operation failed; details suppressed.'} -ParameterFilter {$StartInfo.ArgumentList[2] -eq '--supported'}
   Mock Get-TokenForgeScopeDatabase -ModuleName TokenForge {New-TokenForgeScopeDatabase}
   Mock Get-TokenForgeFlowEvidence -ModuleName TokenForge {@{Plans=@{};Attempts=@()}}
-  $result=Get-TokenForgeCollectorStatus $path $id $flow -NativeExecutablePath '/synthetic/tokenforge'
+  $result=Get-TokenForgeCollectorStatus $path $id $flow -NativeExecutablePath $nativeStub
   $result.UnmaterializedPairs|Should -Be 2
   Should -Invoke Get-TokenForgeScopeDatabase -ModuleName TokenForge -Times 1 -Exactly
   Should -Invoke Get-TokenForgeFlowEvidence -ModuleName TokenForge -Times 1 -Exactly
@@ -33,7 +43,7 @@ Describe 'Read-only discovery progress' {
    if($StartInfo.ArgumentList[2] -eq '--supported'){return '{"SchemaVersion":1,"StreamingValidation":true}'}
    '{"SchemaVersion":1,"Valid":false,"RowCount":0}'
   }
-  {Get-TokenForgeCollectorStatus $path $id $flow -NativeExecutablePath '/synthetic/tokenforge'}|Should -Throw '*Scope evidence cannot be read*'
+  {Get-TokenForgeCollectorStatus $path $id $flow -NativeExecutablePath $nativeStub}|Should -Throw '*Scope evidence cannot be read*'
   Should -Invoke Invoke-TokenForgeNativeEvidence -ModuleName TokenForge -Times 0 -Exactly
  }
  It 'returns bounded counts without the recipe or pending membership' {

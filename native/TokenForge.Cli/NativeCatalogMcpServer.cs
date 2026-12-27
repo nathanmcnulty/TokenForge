@@ -504,8 +504,7 @@ internal static class NativeCatalogMcpServer
             // Scope order and repetition are immaterial, but case and element boundaries matter.
             var scopes = (query.Scopes ?? []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var filter = new Filter(query.Name, query.ResourceId, scopes, query.TenancyEvidence, query.IncludeNonVerified);
-            var ids = matches.GetOrAdd(filter, () =>
-                catalog.SearchCompact(query, 0, int.MaxValue).Applications.Select(row => row.AppId).ToArray());
+            var ids = matches.GetOrAdd(filter, () => catalog.SearchAppIds(query));
 
             // Preserve claim and grant filtering when projecting just the requested slice.
             int length = Math.Min(args.PageSize, Math.Max(0, ids.Length - args.Offset));

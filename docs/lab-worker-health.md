@@ -12,8 +12,15 @@ regular file owned by the caller with the monitor format marker.
 
 ```cron
 PATH=/usr/bin:/bin
-7,22,37,52 * * * * /usr/bin/python3 -I -B -S /opt/TokenForge/scripts/Invoke-TokenForgeLabHealthMonitor.py --root /private/lab --repo /opt/TokenForge --config /private/lab/config.json --output /private/monitor/health.json --timeout-seconds 90 --max-age-seconds 7200 --max-bytes 1073741824 --min-free-bytes 2147483648 >/dev/null 2>&1
+7,22,37,52 * * * * /usr/bin/python3 -I -B -S /opt/TokenForge/scripts/Invoke-TokenForgeLabHealthMonitor.py --root /private/lab --repo /opt/TokenForge --config /private/lab/config.json --output /private/monitor/health.json --timeout-seconds 90 --max-age-seconds 7200 --max-bytes 1073741824 --min-free-bytes 2147483648 --min-system-free-bytes 5368709120 >/dev/null 2>&1
 ```
+
+The optional `--min-system-free-bytes` checks the Linux root filesystem
+independently of the worker directory. The example reports
+`LowSystemFreeSpace` below 5 GiB. The monitor includes `systemAvailableBytes`
+on a successful measurement and reports `SystemDiskUnavailable` if the
+measurement fails. Both issues trigger attention. Omitting the option
+keeps the original output shape.
 
 **Connect a separate watchdog before discarding cron output.** The example
 polls every 15 minutes, allows two hours since the last job, alerts above

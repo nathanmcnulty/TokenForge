@@ -119,6 +119,16 @@ os.execv({self.git!r}, [{self.git!r}, *args])
         (self.base / 'git').unlink()
         self.assertTrue(self.invoke(code=2)['preflight']['remoteTipUnavailable'])
 
+    def test_system_space_is_independent_of_worker_space(self):
+        self.local_git()
+        self.assertNotIn('systemAvailableBytes', self.invoke())
+        report = self.invoke('--min-system-free-bytes', str(2**63), '--min-free-bytes', '0', code=2)
+        self.assertEqual(report['issues'], ['LowSystemFreeSpace'])
+        self.assertGreaterEqual(report['systemAvailableBytes'], 0)
+        self.assertIn('availableBytes', report['disk'])
+        self.invoke('--min-system-free-bytes', '0')
+        self.invoke('--min-system-free-bytes', '-1', code=1)
+
     def test_job_failure_and_thresholds_survive_publisher_failure(self):
         self.local_git()
         self.invoke()

@@ -47,6 +47,12 @@ class Recovery(unittest.TestCase):
             sources = review.delta.pinned_sources(docs[1])
             captures = {key: stamp['sha256'] for key, stamp in sources.items()}
             captures['microsoftApps-376d6a1'] = 'cca3db742c70a2e9bc6b4a4ff6b08c6facd9f8308c7dd4ae582b479acffe6843'
+            observations = review.decode((DATA / 'observations-2026-12-27.json').read_bytes())
+            for key in ('roadtools', 'resources'):
+                self.assertEqual(observations[key]['revision'], sources[key]['revision'])
+            update = observations['microsoftApps']
+            self.assertEqual(update['revision'], '5598986bcde64601d187cc6a54dc3bbbfed1e641')
+            captures['microsoftApps-5598986'] = update['sha256']
             for name, pin in captures.items():
                 path = repo / 'capture.json'
                 path.write_bytes(gzip.decompress((DATA / (name + '.json.gz')).read_bytes()))
@@ -65,6 +71,9 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(row, dict(prior, SignInAudienceReview=dict(
                     AppId=app, Value=prior['SignInAudience'], ObservedOn=records[key]['observedOn'], EvidenceIds=[key])))
             candidate = stage.finish_candidate(base, docs, {2}, Counter(), when, 'Replay signed audience dates')
+            # Pin the exact reviewed three-row correction for a clean-clone replay.
+            self.assertEqual(sha256(stage.publisher.review(repo, CATALOG, candidate)).hexdigest(),
+                             '1fa1b3aada32163cf1f9fec20a8efa4e52b5c43ef04d857a3c6a2ad0a8598053')
             after = gate.evaluate(repo, PARENT, candidate, DAY)
             self.assertEqual(after['blocking'], {'MissingProvenance': 3})
             self.assertEqual(after['needsReview'], before['needsReview'])

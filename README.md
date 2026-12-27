@@ -20,15 +20,15 @@ Published permissions and observed token scopes are evidence, not a guarantee of
 
 ## Get started
 
-For the supported offline release candidate, use the [packaged Linux x64 walkthrough](docs/a2-catalog-mcp.md). The [scope matrix](docs/roadmap.md#current-scope-and-acceptance) records the current acceptance gates.
+[Find Example Notes offline](docs/getting-started.md) in the Linux x64 package. Check the fictional catalog, page through matches and inspect one application with the CLI, stdio MCP, Python or PowerShell. The [interface comparison](docs/a1-catalog-search.md#catalog-capabilities-by-interface) lists operations and limits.
 
-For native search and exact lookup of a saved public catalog, use the [CLI guide](docs/a1-catalog-search.md) or connect a [local stdio MCP client](docs/a2-catalog-mcp.md). The walkthroughs run offline with a local catalog snapshot. For a first offline practice run, use the [fictional snapshot](docs/a1-catalog-search.md#try-the-bundled-fictional-snapshot) after [verifying and installing the Linux x64 package](docs/goal6-operator-runbook.md#verify-and-install-the-complete-package).
+For your own saved catalog, see the [CLI guide](docs/a1-catalog-search.md) and [local MCP client setup](docs/a2-catalog-mcp.md). The [scope matrix](docs/roadmap.md#current-scope-and-acceptance) records the current acceptance gates.
 
 To practice reviewing cases and replaying a sealed chain with Python and Git, follow the [fictional offline catalog review walkthrough](docs/walkthroughs/offline-catalog-review.md).
 
 For received review artifacts and the trust pins each requires, see [Offline catalog review and handoff](docs/HANDOFF.md#offline-catalog-review-and-handoff).
 
-The [Python catalog bindings](python/README.md) query the same saved catalog from an offline wheel install.
+The [Python catalog bindings](docs/getting-started.md#use-python) query the same saved catalog from an offline wheel install. The source checkout includes the full reference in `python/README.md`.
 
 ```powershell
 Import-Module ./src/TokenForge/TokenForge.psd1
@@ -60,7 +60,7 @@ To acquire a token for a specific task, follow the [scope-to-token guide](docs/s
 - [Application metadata](docs/application-metadata.md): provenance and history.
 - [Public permissions](docs/public-permissions.md): API definitions and offline queries.
 - [Private maintenance](docs/private-maintenance.md): encrypted backups and recovery.
-- [Local validation](docs/local-validation.md): focused development checks.
+- [Local validation](docs/local-validation.md) and [historical validation receipts](docs/history/validation-receipts.md)
 
 ## Development
 

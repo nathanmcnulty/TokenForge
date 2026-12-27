@@ -2,6 +2,11 @@
 
 Current release-candidate support is **Linux x64 offline only**. Start with the [operator runbook](goal6-operator-runbook.md) for verified installation, saved-evidence administration, recovery, export and maintenance. Historical version/platform/live reports below describe their dated evidence; they do not validate this candidate or authorize authentication, hosted execution or publication.
 
+After extraction, [find Example Notes offline](getting-started.md) with the
+bundled practice catalog. The CLI and stdio MCP examples use the native
+executable. The optional PowerShell and Python examples require PowerShell
+7.6+ or Python 3.10+ with a separately supplied wheel, respectively.
+
 The native CLI is a self-contained .NET executable per OS and architecture. Evidence commands
 run directly in the shared core with bundled SQLite. Passkey enrollment, implicit authentication adapters invoke the packaged PowerShell 7.6+ module;
 install `pwsh` and keep `src/` and `scripts/` beside the executable for those commands.

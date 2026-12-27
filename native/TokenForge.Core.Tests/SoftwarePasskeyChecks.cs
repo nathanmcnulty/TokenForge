@@ -96,7 +96,19 @@ static class SoftwarePasskeyChecks
    foreach(string input in new[]{"{}","{\"TenantFingerprint\":\"bad\",\"PrincipalFingerprint\":\"bad\"}","{\"TenantFingerprint\":\"a\",\"TenantFingerprint\":\"b\"}"})
    {reject(()=>SoftwarePasskeyRecovery.Recover(path,input));check(!File.Exists(receiptPath));}
    Write(JsonSerializer.Serialize(pending)+" ");reject(()=>Publish(hash,CancellationToken.None));check(!File.Exists(receiptPath));
-   Write(JsonSerializer.Serialize(pending));check(Publish(hash,CancellationToken.None));
+   Write(JsonSerializer.Serialize(pending));
+   if(!OperatingSystem.IsWindows())File.SetUnixFileMode(path,UnixFileMode.UserRead);
+   check(Publish(hash,CancellationToken.None));
+   var verify=receiptType.GetMethod("VerifyUsability",BindingFlags.Static|BindingFlags.NonPublic)!;
+   verify.Invoke(null,new object[]{path,hash});
+   if(!OperatingSystem.IsWindows())
+   {
+    string replacement=path+".replacement";
+    using(var output=PrivateFiles.Open(replacement,true))output.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(pending)+" "));
+    File.Move(replacement,path,true);
+    reject(()=>verify.Invoke(null,new object[]{path,hash}));check(File.Exists(receiptPath));
+    Write(JsonSerializer.Serialize(pending));
+   }
    check(File.ReadAllBytes(path).SequenceEqual(pendingBytes));
    using(var confirmed=SoftwarePasskey.Open(path))check(confirmed.CreateAssertion("synthetic").Length>0);
    byte[] validReceipt=File.ReadAllBytes(receiptPath);

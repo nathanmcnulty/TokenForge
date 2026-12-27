@@ -10,7 +10,12 @@ BeforeAll {
  }
  function Save-VaultFixture {
   param($Path,$Password,$Cookie,$Token,$Revision=$null,[switch]$Reuse)
-  InModuleScope TokenForge -Parameters @{Path=$Path;Password=$Password;Cookie=$Cookie;Token=$Token;Revision=$Revision;Reuse=$Reuse} {
+  $readRevision=-not $PSBoundParameters.ContainsKey('Revision')
+  InModuleScope TokenForge -Parameters @{Path=$Path;Password=$Password;Cookie=$Cookie;Token=$Token;Revision=$Revision;Reuse=$Reuse;ReadRevision=$readRevision} {
+   if($ReadRevision){
+    $session=(Invoke-TokenForgeVaultTransaction $Path $Password).Sessions['test']
+    if($session){$Revision=$session.Revision}
+   }
    Save-TokenForgeScopedCredential -Path $Path -Password $Password -SessionName test -Cookie $Cookie -CookieName ESTSAUTHPERSISTENT -Token $Token -RetentionHours 8 -ExpectedRevision $Revision -ReuseSession:$Reuse
   }
  }
@@ -116,6 +121,31 @@ Describe 'Encrypted session vault' {
   $null=Save-VaultFixture $path $password $cookie $token $revision -Reuse
   (Get-TokenForgeVault $path $password).Sessions[0].RetainUntil|Should -Be $before
  }
+ It 'rejects a second writer that observed an absent session' {
+  $null=Save-VaultFixture $path $password $cookie $token -Revision $null
+  $before=(Get-FileHash $path).Hash
+  {Save-VaultFixture $path $password $cookie $token -Revision $null}|Should -Throw '*Details suppressed*'
+  (Get-FileHash $path).Hash|Should -Be $before
+ }
+ It 'preserves date-shaped metadata and lists dictionary-member session names' {
+  $dateText='2026-12-27T12:33:14.0000000+03:00'
+  $token.ConsentEvidence=$dateText
+  $id=Save-VaultFixture $path $password $cookie $token
+  InModuleScope TokenForge -Parameters @{Path=$path;Password=$password} {
+   Invoke-TokenForgeVaultTransaction $Path $Password -Mode Update -Update {
+    param($d)
+    foreach($alias in @('Keys','Values','Count','PSBase')){$d.Sessions[$alias]=$d.Sessions['test']}
+   }
+  }
+  $view=Get-TokenForgeVault $path $password
+  ($view.Sessions.Name -join ',')|Should -Be 'Count,Keys,PSBase,test,Values'
+  $view.Sessions[0].Tokens[0].ConsentEvidence|Should -BeExactly $dateText
+  (Export-TokenForgeVaultView $path $password (Join-Path $TestDrive aliases.html)).SessionCount|Should -Be 5
+ }
+ It 'rejects non-filesystem provider paths' {
+  {New-TokenForgeVault -Path 'Variable:vault.tfvault' -Password $password}|Should -Throw '*Details suppressed*'
+  {Export-TokenForgeVaultView $path $password 'Variable:report.html'}|Should -Throw '*FileSystem*'
+ }
  It 'rejects a stale revision after another writer or deletion' {
   $null=Save-VaultFixture $path $password $cookie $token
   $revision=InModuleScope TokenForge -Parameters @{Path=$path;Password=$password} {(Invoke-TokenForgeVaultTransaction $Path $Password).Sessions['test'].Revision}
@@ -167,6 +197,13 @@ Describe 'Encrypted session vault' {
   $content|Should -Not -Match '@DATA@|@SCRIPT_HASH@|@STYLE_HASH@'
   {Export-TokenForgeVaultView -Path $path -Password $password -OutputPath $html}|Should -Throw '*never overwritten*'
  }
+ It 'cleans up a complete temporary export when publication loses a destination race' {
+  $html=Join-Path (Split-Path $path) occupied.html
+  [IO.File]::WriteAllText($html,'previous output')
+  {[TokenForge.Core.V0220.PrivateFiles]::WriteNew($html,[Text.Encoding]::UTF8.GetBytes('new output'))}|Should -Throw
+  [IO.File]::ReadAllText($html)|Should -BeExactly 'previous output'
+  @(Get-ChildItem (Split-Path $path) -Filter '*.tmp').Count|Should -Be 0
+ }
  It 'keeps hostile metadata inside the JSON string rather than creating HTML elements' {
   $token.TokenClaims.Audience='</script><img src=x onerror=alert(1)>'
   $null=Save-VaultFixture $path $password $cookie $token
@@ -185,10 +222,13 @@ Describe 'Encrypted session vault' {
  It 'normalizes CRLF before calculating inline CSP hashes' {
   $template=(Get-Content "$PSScriptRoot/../src/TokenForge/viewer/vault.html" -Raw).Replace("`n","`r`n")
   Mock Get-Content -ModuleName TokenForge {return $template} -ParameterFilter {$LiteralPath -like '*viewer/vault.html'}
+  $token.ConsentEvidence='@SCRIPT_HASH@ @STYLE_HASH@'
+  $null=Save-VaultFixture $path $password $cookie $token
   $html=Join-Path $TestDrive normalized.html
   $null=Export-TokenForgeVaultView -Path $path -Password $password -OutputPath $html
   $content=Get-Content $html -Raw
   $content|Should -Not -Match "`r"
+  $content|Should -Match '@SCRIPT_HASH@ @STYLE_HASH@'
   $script=[regex]::Match($content,'(?s)<script>(.*?)</script>').Groups[1].Value
   $hash=[Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($script)))
   $content|Should -Match ([regex]::Escape("script-src 'sha256-$hash'"))

@@ -47,6 +47,8 @@ public static class SoftwarePasskeyRecovery
             ValidateToken();
             stage="ReceiptPublication";
             SoftwarePasskeyReceipt.Publish(path,signer.FileHash,signer.ReceiptCredentialId,deadline.Token,ref saved);
+            stage="UsabilityVerification";
+            SoftwarePasskeyReceipt.VerifyUsability(path,signer.FileHash);
             return new SoftwarePasskeyRecoveryResult(true,true,SoftwarePasskeyReceipt.Proof);
         }
         catch{throw new SoftwarePasskeyRecoveryException(stage,saved);}
@@ -81,7 +83,7 @@ internal static class SoftwarePasskeyReceipt
     internal static void Publish(string path,string hash,string id,CancellationToken cancellation,ref bool saved)
     {
         // Keep the exact credential open exclusively until publication completes.
-        using var file=PrivateFiles.Open(PrivateFiles.Resolve(path,false),false);
+        using var file=new FileStream(PrivateFiles.Resolve(path,false),FileMode.Open,FileAccess.Read,FileShare.None);
         if(file.Length is <2 or >65536)throw new InvalidOperationException();
         byte[] keyBytes=new byte[checked((int)file.Length)],receipt=Array.Empty<byte>();string? temporary=null;
         try
@@ -99,6 +101,11 @@ internal static class SoftwarePasskeyReceipt
             CryptographicOperations.ZeroMemory(keyBytes);CryptographicOperations.ZeroMemory(receipt);
             if(temporary!=null && File.Exists(temporary))File.Delete(temporary);
         }
+    }
+    internal static void VerifyUsability(string path,string hash)
+    {
+        using var current=SoftwarePasskey.Open(path);
+        if(current.FileHash!=hash)throw new InvalidOperationException();
     }
     private static byte[] Read(string path,int maximum)
     {

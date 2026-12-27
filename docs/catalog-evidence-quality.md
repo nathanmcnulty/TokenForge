@@ -37,13 +37,20 @@ keeps them in history. It does not reconstruct a past catalog from a later pin.
 | --- | --- |
 | Discovery version | `Discovery///.LastSeenAt` or the previous version's own `LastSeenAt` |
 | Primary evidence | Verified evidence or non-verified `Evidence.ObservedAtUtc` |
-| Audience | `SignInAudienceReview.ObservedOn` or the corresponding history review date |
+| Audience | `SignInAudienceReview.ObservedOn` when bound to the current value, or the corresponding history review date |
 | Source check | The source stamp's optional `checkedAt` |
 
 Promotion can advance the discovery date. That date alone establishes no new
 source check. Compare `retainedBaselineIds` with `publishedBaselineIds` for
 each source. An absent published count yields `countsMatch: null`. Matching
 counts leave source membership and upstream completeness unverified.
+
+Batch staging can replace `SignInAudience` and `AudienceReviewedEvidenceIds`
+while retaining a previous `SignInAudienceReview`. When the evidence IDs are
+nonempty, the catalog cannot tie that review date to the current audience.
+The report counts the current value with `Unknown` freshness. Earlier snapshots
+with a bound review and value/date pairs in `SignInAudienceReviewHistory`
+keep their dates.
 
 ## Follow a disagreement
 

@@ -148,8 +148,12 @@ def evidence_history(history, app, evidence, ref):
                     f'{ref}/audience/{index}', 'AudienceReview')
     review = evidence.get('SignInAudienceReview')
     audience_date = observation(review['ObservedOn']) if review is not None else None
+    # apply_case can replace the audience and its evidence IDs while leaving
+    # a previous review in place. The IDs carry no observation date.
+    if evidence.get('AudienceReviewedEvidenceIds'):
+        audience_date = None
     if history.add(app, 'SignInAudience', evidence.get('SignInAudience'), audience_date,
-                   ref + '/audience', 'AudienceReview' if review else 'Evidence'):
+                   ref + '/audience', 'AudienceReview' if audience_date else 'Evidence'):
         present.add('SignInAudience')
     elif review is not None:
         raise ValueError('Audience review without a value')

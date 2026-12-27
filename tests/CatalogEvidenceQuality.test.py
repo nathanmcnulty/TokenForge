@@ -1,5 +1,6 @@
 """Offline integration tests. All catalog objects are generated in scratch space."""
 
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
+stage = import_module('Stage-TokenForgePublicCatalogUpdate')
 GENERATE = SCRIPTS / 'New-TokenForgeSyntheticCatalogHistory.py'
 REPORT = SCRIPTS / 'Report-TokenForgeCatalogEvidenceQuality.py'
 NATIVE = os.getenv('TOKENFORGE_TEST_NATIVE')
@@ -151,6 +154,33 @@ class CatalogEvidenceQuality(unittest.TestCase):
         timeline, = [t for t in report['history']['differingFacts'] if t['field'] == 'SignInAudience']
         self.assertEqual([e['observedAt'] for e in timeline['events']], [None, '2025-12-15'])
         self.assertNotIn('SignInAudience', report['history']['conflictsByField'])
+
+    def test_staged_replacement_does_not_inherit_previous_audience_review(self):
+        def replace(doc):
+            verified = json.loads((self.repo / 'applications.json').read_bytes())['Applications']
+            bindings = {'a' * 64: {'appId': REVIEWED, 'outcome': 'Audience', 'source': 'DeclaredAudience',
+                                   'audience': 'PersonalMicrosoftAccount', 'observedOn': '2026-01-07'}}
+            case = {'reviewState': 'MicrosoftOwner', 'activeEvidenceIds': list(bindings)}
+            result = stage.apply_case(REVIEWED, case, bindings, verified, {}, doc['Applications'],
+                                      stage.parse_time('2026-01-07T12:00:00Z'))
+            self.assertEqual(result, ({2}, None))
+            row = doc['Applications'][REVIEWED]
+            self.assertEqual(row['SignInAudience'], 'PersonalMicrosoftAccount')
+            self.assertEqual(row['SignInAudienceReview']['ObservedOn'], '2026-01-05')
+
+        pin = self.change('applications.verified-evidence.json', replace)
+        report = json.loads(self.report(self.pins['promoted'], pin, as_of='2026-01-07'))
+        self.assertNotIn('SignInAudience', report['history']['conflictsByField'])
+        timeline, = [t for t in report['history']['differingFacts'] if t['field'] == 'SignInAudience']
+        self.assertEqual([e['observedAt'] for e in timeline['events']], [None, '2025-12-15', '2026-01-05'])
+        replacement = timeline['events'][0]
+        self.assertEqual(replacement['freshness'], 'Unknown')
+        self.assertEqual(replacement['observations'][0]['origins'],
+                         [{'version': pin + '/audience', 'source': 'Evidence'}])
+        snapshot, = [s for s in report['snapshots'] if s['commit'] == pin]
+        verified = snapshot['partitions']['Verified']
+        self.assertEqual(verified['withExplicitField']['SignInAudience'], 1)
+        self.assertEqual(verified['freshness']['audienceReview']['Unknown'], 2)
 
     def test_empty_index_and_incomplete_source_coverage(self):
         def edit(doc):

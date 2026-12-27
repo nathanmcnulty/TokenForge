@@ -1,4 +1,7 @@
 """Run the offline Python pipeline suites and emit bounded per-file results."""
+import argparse
+from contextlib import nullcontext
+from unittest.mock import patch
 from importlib import import_module
 import json
 import os
@@ -15,7 +18,15 @@ SUITES = (
 )
 
 
-def run_suite(name):
+def run_suite(name, catalog_native=None):
+    # Test modules can read the executable at import time or in a test.
+    use_catalog = catalog_native and name in ('PublicCatalogPublication', 'CatalogReviewStaging')
+    environment = patch.dict(os.environ, TOKENFORGE_TEST_NATIVE=catalog_native) if use_catalog else nullcontext()
+    with environment:
+        return _run_suite(name)
+
+
+def _run_suite(name):
     filename = name + '.test.py'
     try:
         suite = runner.collect_tests([filename])
@@ -28,6 +39,9 @@ def run_suite(name):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--catalog-native")
+    args = parser.parse_args()
     # This runner can also be invoked directly. Fixtures push to disposable local remotes.
     for key in tuple(os.environ):
         if key.startswith('GIT_'):
@@ -37,6 +51,6 @@ if __name__ == '__main__':
     # Keep fixture and subprocess output out of the machine-readable report.
     with os.fdopen(os.dup(sys.stdout.fileno()), 'w') as output:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-        results = [run_suite(name) for name in SUITES]
+        results = [run_suite(name, args.catalog_native) for name in SUITES]
         print(json.dumps(results), file=output)
     sys.exit(max(row['exitStatus'] for row in results))

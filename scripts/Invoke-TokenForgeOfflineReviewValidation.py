@@ -15,8 +15,8 @@ import unittest
 PRESETS = {
     "Review": ("OfflineCatalogReview.test.py", "CatalogMetadataCoverage.test.py"),
     "Handoff": ("OfflineReviewKit.test.py", "EvidenceArchiveVerification.test.py"),
-    "Regression": ("LabWorkerHealth.test.py", "LinuxReleaseQualification.test.py",
-                   "CatalogDisagreements.test.py"),
+    "Regression": ("LabWorkerHealth.test.py", "LabHealthMonitor.test.py", "EvidenceBackup.test.py",
+                   "LinuxReleaseQualification.test.py", "CatalogDisagreements.test.py"),
     "CatalogEvidence": ("CatalogEvidenceQuality.test.py",),
 }
 TESTS = Path(__file__).resolve().parents[1] / "tests"

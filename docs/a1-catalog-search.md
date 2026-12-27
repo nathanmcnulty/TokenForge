@@ -75,7 +75,7 @@ See the [Python catalog example](../python/README.md#browse-compact-pages).
 
 | Operation | Native CLI | Python | PowerShell | MCP |
 | --- | --- | --- | --- | --- |
-| Validate inputs only | `catalog check` | Use CLI | Use CLI | Checked at startup |
+| Validate inputs only | `catalog check` | `PublishedCatalog.check()` | `Find-TokenForgeApplicationEvidence -Check` | Checked at startup |
 | Exact application | `get --id` | `get_application` | `-Lookup -AppId` | `get_application` |
 | Application batch | `get-many`, 1–100 IDs | `get_applications`, 1–25 | `-AppIds`, 1–25 | `get_applications`, 1–25 |
 | Single scope pair | `get --id … --resource …` | One-pair batch | One-pair batch | `get_scope_evidence` |

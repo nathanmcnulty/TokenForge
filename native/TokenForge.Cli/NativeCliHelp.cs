@@ -14,8 +14,8 @@ internal static class NativeCliHelp
           login, status, doctor, logout
           scopes explain, token get/acquire, graph permissions
           research changes/snapshot/report/weekly/export-flows/backup/inspect-backup/restore-backup
-          evidence import/update/export/plan/cohort/cohort-export/pending/checkpoint
-          flows import/export/plan/attempt
+          evidence import/update/export/plan/cohort/cohort-export/pending/checkpoint/validate
+          flows import/export/plan/attempt/validate
           catalog import/update/export
 
         See the package README.md for examples. Implicit authentication adapters require

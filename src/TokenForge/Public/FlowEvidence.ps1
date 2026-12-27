@@ -28,6 +28,7 @@ function Invoke-TokenForgeStoreValidation {
     param([ValidateSet('flows','evidence')][string]$Domain,[string]$Path,[string]$NativeExecutablePath,
         [switch]$CheckSupport,[string]$BoundPlan,[string]$CohortId,[string]$ScopePath)
     if(!$NativeExecutablePath){$NativeExecutablePath=Join-Path $script:ModuleRoot $(if($IsWindows){'../../tokenforge.exe'}else{'../../tokenforge'})}
+    if(-not(Test-Path -LiteralPath $NativeExecutablePath -PathType Leaf)){throw 'SQLite metadata requires the native TokenForge executable. Supply NativeExecutablePath or use a native package.'}
     $start=[Diagnostics.ProcessStartInfo]::new()
     $start.FileName=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($NativeExecutablePath)
     $start.ArgumentList.Add($Domain)

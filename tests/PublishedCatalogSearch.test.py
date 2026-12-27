@@ -472,8 +472,12 @@ def check_help(snapshot):
         assert result.returncode == 0 and not result.stderr
         return result.stdout
 
-    assert help_text() == help_text("help") == help_text("--help")
-    assert "tokenforge catalog --help" in help_text("--help")
+    overview = help_text("--help")
+    assert help_text() == help_text("help") == overview
+    assert "tokenforge catalog --help" in overview
+    for domain in ("evidence", "flows"):
+        commands = next(line.strip() for line in overview.splitlines() if line.strip().startswith(domain + " "))
+        assert "validate" in commands.split()[1].split("/"), commands
     catalog_help = help_text("catalog", "--help")
     assert catalog_help == help_text("help", "catalog")
     assert all(file in catalog_help for file in FILES)

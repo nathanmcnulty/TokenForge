@@ -7,7 +7,8 @@ param(
     [string]$BasePackage,
     [string]$AttestationVerifierPath,
     [string]$AttestationReleaseArchive,
-    [string]$ReportPath
+    [string]$ReportPath,
+    [string]$HealthNativeExecutable
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,15 +32,17 @@ $summary = [ordered]@{
     failedTests = @()
 }
 $previousNative = $env:TOKENFORGE_TEST_NATIVE
+$previousPath = $env:PATH
 $previousBasePackage = $env:TOKENFORGE_TEST_BASE_PACKAGE
 $previousVerifier = $env:TOKENFORGE_TEST_ATTESTATION_VERIFIER
 $previousArchive = $env:TOKENFORGE_TEST_ATTESTATION_ARCHIVE
 $previousGit = $null
+$exe = $null
 $reportTarget = $null
 $testPaths = @()
 
 function Invoke-PipelineContracts {
-    param($Summary, $PesterResult)
+    param($Summary, $PesterResult, [string]$CatalogExecutable)
     $suites = foreach ($container in $PesterResult.Containers) {
         [pscustomobject]@{
             name = [IO.Path]::GetFileName($container.Name)
@@ -76,7 +79,9 @@ function Invoke-PipelineContracts {
     $healthStatus = $LASTEXITCODE
     if ($health.name -ne 'PublicHealthSync.Tests.ps1') { throw 'Missing health test result.' }
     $suites += $health
-    $python = & python3 -B (Join-Path $PSScriptRoot 'Invoke-TokenForgePipelineContracts.py') 2>$null
+    $catalogArgs = @()
+    if ($CatalogExecutable) { $catalogArgs = @('--catalog-native', $CatalogExecutable) }
+    $python = & python3 -B (Join-Path $PSScriptRoot 'Invoke-TokenForgePipelineContracts.py') @catalogArgs 2>$null
     $pythonStatus = $LASTEXITCODE
     $suites += ($python | ConvertFrom-Json)
     $Summary.suites = $suites
@@ -90,6 +95,13 @@ function Invoke-PipelineContracts {
 
 # Track setup stages using fixed codes. Never copy exception details into the summary.
 try {
+    if ($PSBoundParameters.ContainsKey('HealthNativeExecutable')) {
+        $setupReason = 'HealthNativeExecutableInvalid'
+        if ($Preset -ne 'PipelineContracts' -or [string]::IsNullOrWhiteSpace($NativeExecutable) -or
+            [string]::IsNullOrWhiteSpace($HealthNativeExecutable)) {
+            throw 'HealthNativeExecutable requires PipelineContracts and NativeExecutable.'
+        }
+    }
     if ($Preset -eq 'PublicHealth') {
         $setupReason = 'BasePackageUnavailable'
         if (-not $BasePackage -or -not (Test-Path (Join-Path $BasePackage local-package-manifest.json) -PathType Leaf)) { throw 'PublicHealth requires the existing reviewed BasePackage for provenance refusal tests.' }
@@ -158,7 +170,29 @@ try {
         }
         $setupReason = 'PackagedModuleSetupFailed'
         $env:TOKENFORGE_TEST_NATIVE = $exe
-        if ($Preset -ne 'PipelineContracts') {
+        if ($Preset -eq 'PipelineContracts') {
+            if ($HealthNativeExecutable) {
+                $setupReason = 'HealthNativeExecutableInvalid'
+                $healthExe = (Resolve-Path -LiteralPath $HealthNativeExecutable).Path
+                if (-not [IO.File]::Exists($healthExe) -or ([IO.File]::GetUnixFileMode($healthExe) -band $executeBits) -eq 0) {
+                    throw 'The health executable must be an executable file.'
+                }
+                $env:TOKENFORGE_TEST_NATIVE = $healthExe
+            }
+            # Both the Pester child and Python projectors launch pwsh by name.
+            # Probe the same runtime in isolation before any suites run.
+            $env:PATH = $PSHOME + [IO.Path]::PathSeparator + $previousPath
+            $setupReason = 'HealthRuntimeUnavailable'
+            & pwsh -NoProfile -NonInteractive -Command {
+                param($HealthScript)
+                $ErrorActionPreference = 'Stop'
+                try {
+                    . $HealthScript
+                    Initialize-TokenForgeHealthRuntime $env:TOKENFORGE_TEST_NATIVE
+                } catch { exit 1 }
+            } -args (Join-Path $PSScriptRoot 'TokenForgePublicHealth.ps1') *> $null
+            if ($LASTEXITCODE -ne 0) { throw 'Pipeline contracts require a reviewed public health runtime.' }
+        } else {
             Import-Module $packagedManifest -Force -ErrorAction Stop
             Remove-Module TokenForge -ErrorAction SilentlyContinue
         }
@@ -243,11 +277,12 @@ try {
     } else {
         $summary.code = 'Success'
     }
-    if ($Preset -eq 'PipelineContracts') { Invoke-PipelineContracts $summary $result }
+    if ($Preset -eq 'PipelineContracts') { Invoke-PipelineContracts $summary $result $exe }
 } catch {
     if ($summary.code -ne 'SetupFailed') { $summary.code = 'TestsFailed' }
     if ($summary.failed -eq 0 -and $summary.containersfailed -eq 0) { $summary.failed = 1 }
 } finally {
+    $env:PATH = $previousPath
     if ($null -ne $previousGit) {
         Remove-Item Env:GIT_*
         foreach ($entry in $previousGit) {

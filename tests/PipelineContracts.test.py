@@ -1,4 +1,7 @@
-"""Smoke test for the source-only local validation entry point."""
+"""Smoke test for the local validation entry point."""
+from importlib import import_module
+import sys
+from unittest.mock import patch
 import json
 import os
 from pathlib import Path
@@ -18,6 +21,47 @@ class PipelineContracts(unittest.TestCase):
         result = self.invoke('-NativeExecutable', '   ')
         self.assertEqual(result.returncode, 1)
         self.assertEqual(json.loads(result.stdout)['reason'], 'NativeExecutableInvalid')
+
+    def test_health_override_requires_both_paths(self):
+        for args in [('-HealthNativeExecutable', '/private/health'),
+                     ('-NativeExecutable', 'catalog', '-HealthNativeExecutable', ' ')]:
+            with self.subTest(args=args):
+                result = self.invoke(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout)['reason'], 'HealthNativeExecutableInvalid')
+                self.assertNotIn('/private/health', result.stdout + result.stderr)
+
+    def test_catalog_override_is_scoped_to_catalog_suites(self):
+        scripts = str(Path(__file__).resolve().parents[1] / 'scripts')
+        with patch.object(sys, 'path', [scripts, *sys.path]):
+            pipeline = import_module('Invoke-TokenForgePipelineContracts')
+        with patch.dict(os.environ, TOKENFORGE_TEST_NATIVE='health'), patch.object(
+                pipeline, '_run_suite', lambda _: os.environ['TOKENFORGE_TEST_NATIVE']):
+            for name in pipeline.SUITES:
+                expected = 'catalog' if name in ('PublicCatalogPublication', 'CatalogReviewStaging') else 'health'
+                self.assertEqual(pipeline.run_suite(name, 'catalog'), expected, name)
+                self.assertEqual(os.environ['TOKENFORGE_TEST_NATIVE'], 'health')
+                self.assertEqual(pipeline.run_suite(name), 'health')
+
+    def test_unreviewed_runtime_fails_before_running_suites(self):
+        with tempfile.TemporaryDirectory(prefix='private package ') as directory:
+            root = Path(directory)
+            module = root / 'src/TokenForge'
+            (module / 'lib/net10.0').mkdir(parents=True)
+            source = Path(__file__).resolve().parents[1] / 'src/TokenForge/TokenForge.psd1'
+            (module / source.name).write_bytes(source.read_bytes())
+            (module / 'lib/net10.0/TokenForge.Credentials.dll').write_bytes(b'fixture')
+            native = root / 'tokenforge'
+            native.write_text('#!/bin/sh\nexit 1\n')
+            native.chmod(0o700)
+            result = self.invoke('-NativeExecutable', str(native))
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn(directory, result.stdout + result.stderr)
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary['code'], 'SetupFailed')
+            self.assertEqual(summary['reason'], 'HealthRuntimeUnavailable')
+            self.assertEqual(summary['passed'], 0)
+            self.assertNotIn('suites', summary)
 
     def test_source_only_summary(self):
         self.check_summary(self.invoke())

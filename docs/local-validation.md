@@ -11,7 +11,47 @@ pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Dis
 pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Native -NativeExecutable /path/to/linux-x64/tokenforge
 ```
 
-`PipelineContracts` exercises discovery, ingestion, sign-in collection, review, and publication with Python 3.11+ and Pester. Run it from a checkout with the pinned discovery-data history available locally. The JSON summary includes runtime versions, per-suite counts and exit status. Source-only runs report package-dependent tests as skipped. Supply `-NativeExecutable /path/to/linux-x64/tokenforge` to include package checks. PublicHealthSync runs in its own PowerShell process to isolate credential assemblies. Without a package the child discovers and counts those tests only.
+`PipelineContracts` exercises discovery, ingestion, sign-in collection, review, and publication with Python 3.11+ and Pester. Run it from a checkout with the pinned discovery-data history available locally. The JSON summary includes runtime versions, per-suite counts and exit status. Source-only runs report package-dependent tests as skipped. For package checks, use the public-health runtime below. PublicHealthSync runs in its own PowerShell process to isolate credential assemblies. Without a package the child discovers and counts those tests only.
+
+### Package inputs for pipeline validation
+
+`PipelineContracts -NativeExecutable` needs a reviewed public-health executable
+and its matching credential DLL for ingestion, plus a current CLI for catalog
+checks. A normal CLI build with the same version
+number can still be incompatible. The runner checks the supplied pair in a
+fresh process before running tests. A `SetupFailed` result with
+`HealthRuntimeUnavailable` means the health runtime could not initialize.
+Check the PowerShell version, architecture, and complete package first.
+
+This Linux x64 pair was verified with Pester 6.2.0. Verify both SHA-256
+digests before extracting the archives into **separate, empty directories**.
+Keep the executable and its entire package directory together.
+
+| Archive | SHA-256 |
+| --- | --- |
+| [PowerShell 7.6.7](https://github.com/nathanmcnulty/TokenForge/releases/download/public-health-offline-20261024/PowerShell-7.6.7-reviewed-linux-x64.tar.gz) | `3da36d92808db25aa2466422b1b765da792adc159d890512fbae852e2b495d3b` |
+| [TokenForge public health from 1d6617e](https://github.com/nathanmcnulty/TokenForge/releases/download/public-health-e2e-1d6617e/TokenForge-public-health-linux-x64.tar.gz) | `3e396f3486b9671ba5a71b6afd53a0e7a869fcb466e428beea30df596923446f` |
+
+From the repository root, use the extracted PowerShell executable to run
+the preset. Its child processes use the same PowerShell installation.
+Pass the current Linux package as `-NativeExecutable` for catalog publication
+and staging. Supply the reviewed package as `-HealthNativeExecutable` for
+health and ingestion. Omitting the latter uses one package for both roles.
+The historical health build alone predates the catalog commands.
+Set `TOKENFORGE_B1_CAPTURES` to the pinned public capture directory to
+include both discovery replays.
+
+```bash
+/path/to/shell/pwsh -NoProfile -File scripts/Invoke-TokenForgeLocalValidation.ps1 \
+  -Preset PipelineContracts -NativeExecutable /path/to/current/tokenforge \
+  -HealthNativeExecutable /path/to/health/tokenforge
+```
+
+The separate `PublicHealth` preset also requires `-BasePackage` for the
+[historical refusal test](goal6-offline-readiness.md#exact-checkpoints).
+That directory must contain the original `local-package-manifest.json`
+with SHA-256 `8295f2508bc95d67c1ce61904cd3a4bba5a7ccac0f8d30af8ef34066eff383c9`.
+The public-health archive above contains a different manifest.
 
 When interpreting discovery results, `InventoryHash` hashes application metadata. Changes to `TenantGrants` are tracked separately and can occur without any application metadata drift.
 

@@ -121,6 +121,10 @@ which carries the MCP messages.
   Supply the returned `NextOffset` as `offset` with the same filters to
   continue until `NextOffset` is null. `Count` is the total number of
   matches across pages. An offset beyond the last match yields an empty page.
+  A session caches at most 64 filters and 1,048,576 matching IDs in total
+  (16 MiB of ID data). It evicts the oldest filters first. Larger searches
+  still return pages and are recomputed on each request. The limit excludes
+  filter keys, array overhead and temporary allocations during a search.
 - `get_application` requires a full hyphenated `appId` GUID and accepts
   `includeNonVerified`. It returns the same zero-or-one result as
   `catalog get`. Both tools preserve the A1 result fields, including

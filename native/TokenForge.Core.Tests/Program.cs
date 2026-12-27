@@ -7,6 +7,12 @@ using TokenForge.Core.V0220;
 var count=0;
 void Check(bool condition){if(!condition) throw new Exception("Check failed.");count++;}
 void Reject(Action action){try{action();}catch{count++;return;}throw new Exception("Expected rejection.");}
+if (args is ["--catalog-cache-only"])
+{
+    CatalogMatchCacheTests.Run(Check);
+    Console.WriteLine($"{count} catalog cache checks passed.");
+    return 0;
+}
 if (args is ["--profile-reliability-only"])
 {
     OAuthTransportTests.Run(Check,Reject);
@@ -33,6 +39,7 @@ if (args.Length == 1 && args[0] == "--browser-reply-only")
     Console.WriteLine($"{count} browser reply checks passed.");
     return 0;
 }
+CatalogMatchCacheTests.Run(Check);
 SqliteSnapshotChecks.Run(Check,Reject);
 DiscoverySourceClaimChecks.Run(Check,Reject);
 CatalogClaimsTests.Run(Check,Reject);

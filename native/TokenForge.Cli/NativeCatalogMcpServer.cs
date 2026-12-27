@@ -471,7 +471,6 @@ internal static class NativeCatalogMcpServer
     // One immutable catalog per stdio session. Retain only ordered IDs, never serialized evidence.
     private sealed class SearchCache(PublishedCatalog catalog)
     {
-        private const int Capacity = 64;
         private sealed record Filter(string? Name, Guid? ResourceId, string[] Scopes,
             CatalogTenancyEvidence? Tenancy, bool IncludeNonVerified)
         {
@@ -493,8 +492,7 @@ internal static class NativeCatalogMcpServer
             }
         }
 
-        private readonly Dictionary<Filter, Guid[]> matches = new();
-        private readonly Queue<Filter> insertionOrder = new();
+        private readonly CatalogMatchCache<Filter> matches = new();
 
         public object Page(PublishedCatalogQuery query, SearchArguments args)
         {
@@ -506,14 +504,8 @@ internal static class NativeCatalogMcpServer
             // Scope order and repetition are immaterial, but case and element boundaries matter.
             var scopes = (query.Scopes ?? []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var filter = new Filter(query.Name, query.ResourceId, scopes, query.TenancyEvidence, query.IncludeNonVerified);
-            if (!matches.TryGetValue(filter, out var ids))
-            {
-                ids = catalog.SearchCompact(query, 0, int.MaxValue).Applications.Select(row => row.AppId).ToArray();
-                if (matches.Count == Capacity)
-                    matches.Remove(insertionOrder.Dequeue());
-                matches.Add(filter, ids);
-                insertionOrder.Enqueue(filter);
-            }
+            var ids = matches.GetOrAdd(filter, () =>
+                catalog.SearchCompact(query, 0, int.MaxValue).Applications.Select(row => row.AppId).ToArray());
 
             // Preserve claim and grant filtering when projecting just the requested slice.
             int length = Math.Min(args.PageSize, Math.Max(0, ids.Length - args.Offset));

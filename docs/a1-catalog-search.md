@@ -1,5 +1,9 @@
 # A1 catalog search plan and receipt
 
+For a first lookup, [find Example Notes offline](getting-started.md).
+The [interface comparison](#catalog-capabilities-by-interface) tracks the current
+contracts. The [A1 receipt](#receipt) below records the original milestone.
+
 Agent A owns the offline native CLI search, exact-ID detail, shared core query,
 and acceptance fixture. The source baseline is
 `7efe2609828f6ed136f1feebe10e9a6f89268cb2`. The input is discovery-data revision
@@ -69,13 +73,15 @@ if ($null -ne $page.NextOffset) {
 }
 ```
 
-See the [Python catalog example](../python/README.md#browse-compact-pages).
+See the [Python catalog example](getting-started.md#use-python).
 
 ### Catalog capabilities by interface
 
+<!-- BEGIN generated catalog capabilities -->
 | Operation | Native CLI | Python | PowerShell | MCP |
 | --- | --- | --- | --- | --- |
 | Validate inputs only | `catalog check` | `PublishedCatalog.check()` | `Find-TokenForgeApplicationEvidence -Check` | Checked at startup |
+| Search a compact page, 1–100 entries | `search --projection compact --page-size` | `search(projection="compact", page_size=…)` | `-Projection Compact -PageSize` | `search_applications` with `projection` and `pageSize` |
 | Exact application | `get --id` | `get_application` | `-Lookup -AppId` | `get_application` |
 | Application batch | `get-many`, 1–100 IDs | `get_applications`, 1–25 | `-AppIds`, 1–25 | `get_applications`, 1–25 |
 | Single scope pair | `get --id … --resource …` | One-pair batch | One-pair batch | `get_scope_evidence` |
@@ -86,6 +92,16 @@ PowerShell search accepts 1–64 filters when you supply `-Scope`, each up to
 use a [pinned scope input](#look-up-dated-anonymous-scope-evidence).
 Start [MCP](a2-catalog-mcp.md#tool-reference) with `--batch-catalog-lookups`
 to enable either batch tool.
+<!-- END generated catalog capabilities -->
+
+From a trusted source checkout with Python 3.10+, PowerShell 7.6+ and a
+matching Linux x64 executable, run
+`python3 scripts/Generate-CatalogCapabilities.py --check "$TF"`.
+Set `TF` to the executable's absolute path. The check uses fictional data,
+the checkout's bindings and local stdio. It exits nonzero on a contract
+failure or a stale comparison. Use `--write` in place of `--check` to refresh
+the marked block after the probes pass. Run
+`python3 tests/CatalogGuide.test.py "$TF"` to replay the guide and test drift handling.
 
 ### Look up several AppIDs in one command
 

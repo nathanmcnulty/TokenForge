@@ -86,7 +86,12 @@ public static partial class AdminWorkflows
         Version(plan, "TokenForgeRefreshPlan"); Fingerprint(plan["PlanId"]);
         var rebuilt = Parse(PlanRefresh(Obj(plan["FrozenInput"]).ToJsonString(), Date(plan["AsOf"])));
         var actual = (JsonObject)plan.DeepClone(); actual.Remove("Metrics"); rebuilt.Remove("Metrics");
-        if (!Equal(actual, rebuilt)) throw Invalid();
+        if (!Equal(actual, rebuilt))
+        {
+            var legacy = Parse(BuildRefreshPlan(Obj(plan["FrozenInput"]).ToJsonString(), Date(plan["AsOf"]), legacyBudget: true));
+            legacy.Remove("Metrics");
+            if (!Equal(actual, legacy)) throw Invalid();
+        }
         var metrics = Obj(plan["Metrics"]); Keys(metrics, "ValidationMilliseconds PlanningMilliseconds InputBytes ProcessStarts ExternalRequests DatabaseIoOperations CurrentProcessPeakWorkingSetBytes");
         foreach (var pair in metrics) if (pair.Value == null || !pair.Value.AsValue().TryGetValue<long>(out var value) || value < 0) throw Invalid();
         return plan;

@@ -42,33 +42,111 @@ public static partial class AdminWorkflows
         return next["PlanId"]!.ToJsonString();
     });
 
+    public static string PreflightRefresh(string planJson, string cookieName, bool approveOperationChecks)
+    {
+        var plan = ValidateRefreshPlan(Parse(planJson));
+        if (Date(plan["AsOf"]) > DateTimeOffset.UtcNow) throw Invalid();
+        var input = Obj(plan["FrozenInput"]);
+        var results = new JsonArray();
+        foreach (var candidate in Arr(plan["Candidates"]).Select(Obj).Where(c => Bool(c["Selected"])))
+        {
+            var descriptor = Obj(candidate["CompatibilityDescriptor"]);
+            bool performOperationCheck = approveOperationChecks && ToolOperation(Obj(descriptor["Tool"])).Length > 0;
+            results.Add(new JsonObject
+            {
+                ["RequestId"] = candidate["RequestId"]!.DeepClone(),
+                ["PerformOperationCheck"] = performOperationCheck,
+                ["Acquisition"] = Parse(PreflightRefreshRow(input, descriptor, cookieName, performOperationCheck))
+            });
+        }
+        return results.ToJsonString();
+    }
+
+    private static string PreflightRefreshRow(JsonObject input, JsonObject descriptor, string cookieName, bool performOperationCheck)
+    {
+        using var acquisition = Acquire(Obj(descriptor["Profile"]).ToJsonString(), Obj(input["Requirements"]).ToJsonString(),
+            Obj(input["Inventory"]).ToJsonString(), Text(Obj(descriptor["Tool"])["Id"]), null, cookieName,
+            Text(Obj(descriptor["Client"])["AppId"]), ApplicationCatalogPolicy.Hash(Text(descriptor["CallbackUri"])), performOperationCheck);
+        return acquisition.ToJson();
+    }
+
     // No sign-in or fallback. Every actual acquisition still passes Goal 3 token and namespace checks.
     public static string AcquireRefresh(string planJson, string accountStateDirectory, string requestId, SecureString? cookie, string cookieName = "ESTSAUTH", CancellationToken cancellation = default, Func<System.Net.Http.HttpClient, Uri, Dictionary<string, string>?, string?, OAuthHttpResponse>? transport = null, Func<SecureString, string>? identityAdapter = null, Func<SecureString, ProfileApiCheck>? proofAdapter = null, bool performOperationCheck = false)
+        => AcquireRefreshWithDeadline(planJson, accountStateDirectory, requestId, cookie, cookieName, cancellation,
+            transport == null ? null : (client, uri, form, origin, _) => transport(client, uri, form, origin),
+            identityAdapter == null ? null : (token, _) => identityAdapter(token),
+            proofAdapter == null ? null : (token, _) => proofAdapter(token), performOperationCheck);
+
+    public static string AcquireRefreshWithDeadline(string planJson, string accountStateDirectory, string requestId, SecureString? cookie,
+        string cookieName, CancellationToken cancellation,
+        Func<System.Net.Http.HttpClient, Uri, Dictionary<string, string>?, string?, CancellationToken, OAuthHttpResponse>? transport,
+        Func<SecureString, CancellationToken, string>? identityAdapter,
+        Func<SecureString, CancellationToken, ProfileApiCheck>? proofAdapter, bool performOperationCheck)
     {
         var plan = ValidateRefreshPlan(Parse(planJson)); var candidate = Arr(plan["Candidates"]).Select(Obj).SingleOrDefault(c => Text(c["RequestId"]) == requestId && Bool(c["Selected"])) ?? throw Invalid();
         if (Date(plan["AsOf"]) > DateTimeOffset.UtcNow) throw Invalid(); var input = Obj(plan["FrozenInput"]); var descriptor = Obj(candidate["CompatibilityDescriptor"]); var profile = Obj(descriptor["Profile"]); var tool = Obj(descriptor["Tool"]);
         // Metadata-only preflight never reads or renews a credential and never creates a journal.
-        if (cookie == null || cookie.Length == 0) { using var empty = Acquire(profile.ToJsonString(), Obj(input["Requirements"]).ToJsonString(), Obj(input["Inventory"]).ToJsonString(), Text(tool["Id"]), null, selectedClient: Text(Obj(descriptor["Client"])["AppId"]), selectedCallback: ApplicationCatalogPolicy.Hash(Text(descriptor["CallbackUri"])),performOperationCheck:performOperationCheck); return empty.ToJson(); }
+        if (cookie == null || cookie.Length == 0) return PreflightRefreshRow(input, descriptor, cookieName, performOperationCheck);
+        if (performOperationCheck && ToolOperation(tool).Length == 0) throw Invalid();
+        cancellation.ThrowIfCancellationRequested();
         using var accountGate = LockRefreshAccount(accountStateDirectory); bool initialized = CheckRefreshAccount(plan, accountStateDirectory);
         using var run = OpenRefreshRun(planJson, Path.Combine(accountStateDirectory, "refresh-run.json")); if (!initialized) WriteRefreshPrivate(Path.Combine(accountStateDirectory, "refresh-store.json"), new JsonObject { ["Format"] = "TokenForgeRefreshStore", ["SchemaVersion"] = 1, ["AccountFingerprint"] = RefreshAccountFingerprint(plan) }, true);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation); deadline.CancelAfter(run.Remaining); int phase = 0;
-        ProfileCredentialToken Execute(ScopePlanning.RequestRow request)
+        ProfileCredentialToken Execute(ScopePlanning.RequestRow request, CancellationToken effectiveCancellation)
         {
+            effectiveCancellation.ThrowIfCancellationRequested();
             bool bootstrap = ++phase == 1; int issuance = run.Reserve(requestId, bootstrap ? "BootstrapIssuance" : "FinalIssuance");
             try
             {
                 using var token = OAuthTransport.AcquireForAdapter(request.ToTransport(), "Cookie", cookie, null, null, cookieName, (client, uri, form, origin) =>
                 {
+                    effectiveCancellation.ThrowIfCancellationRequested();
                     int sequence = run.Reserve(requestId, bootstrap ? "BootstrapHttp" : "OtherHttp");
-                    try { var response = (transport == null ? OAuthTransport.Send(client, uri, form, origin, deadline.Token) : transport(client, uri, form, origin)); run.Complete(sequence, response.Status); return response; } catch { run.Complete(sequence, outcomeKnown: false); throw; }
-                }, deadline.Token);
-                run.Complete(issuance); return new ProfileCredentialToken(request.ToTransport(), token.AccessToken, token.RefreshToken, token.ExpiresAt, token.AdditionalScopes.Length);
+                    try
+                    {
+                        var response = transport == null
+                            ? OAuthTransport.Send(client, uri, form, origin, effectiveCancellation)
+                            : transport(client, uri, form, origin, effectiveCancellation);
+                        run.Complete(sequence, response.Status);
+                        return response;
+                    }
+                    catch { run.Complete(sequence, outcomeKnown: false); throw; }
+                }, effectiveCancellation);
+                run.Complete(issuance);
+                return new ProfileCredentialToken(request.ToTransport(), token.AccessToken, token.RefreshToken, token.ExpiresAt, token.AdditionalScopes.Length);
             }
             catch { run.CompleteFailedIssuance(issuance); throw; }
         }
-        string Identity(SecureString token) { int sequence = run.Reserve(requestId, "IdentityGet"); try { string identity = identityAdapter == null ? ProfileTokenApi.ReadIdentity(token, deadline.Token) : identityAdapter(token); run.Complete(sequence, 200); return identity; } catch { run.Complete(sequence, outcomeKnown: false); throw; } }
-        ProfileApiCheck Proof(SecureString token) { var definition=ReadOnlyOperation(ToolOperation(tool)); int sequence = run.Reserve(requestId, "ApiGet"); try { var proof = proofAdapter == null ? ProfileTokenApi.Check(token, definition.Resource, new Uri(definition.Uri), deadline.Token) : proofAdapter(token); run.Complete(sequence, proof.Status, outcomeKnown: proof.Status.HasValue); return proof; } catch { run.Complete(sequence, outcomeKnown: false); throw; } }
-        using var acquisition = Acquire(profile.ToJsonString(), Obj(input["Requirements"]).ToJsonString(), Obj(input["Inventory"]).ToJsonString(), Text(tool["Id"]), cookie, cookieName, Text(Obj(descriptor["Client"])["AppId"]), ApplicationCatalogPolicy.Hash(Text(descriptor["CallbackUri"])), performOperationCheck, execute: Execute, readIdentity: Identity, checkOperation: Proof, cancellation: deadline.Token);
+        string Identity(SecureString token, CancellationToken effectiveCancellation)
+        {
+            effectiveCancellation.ThrowIfCancellationRequested();
+            int sequence = run.Reserve(requestId, "IdentityGet");
+            try
+            {
+                string identity = identityAdapter == null
+                    ? ProfileTokenApi.ReadIdentity(token, effectiveCancellation)
+                    : identityAdapter(token, effectiveCancellation);
+                run.Complete(sequence, 200);
+                return identity;
+            }
+            catch { run.Complete(sequence, outcomeKnown: false); throw; }
+        }
+        ProfileApiCheck Proof(SecureString token, CancellationToken effectiveCancellation)
+        {
+            effectiveCancellation.ThrowIfCancellationRequested();
+            var definition = ReadOnlyOperation(ToolOperation(tool));
+            int sequence = run.Reserve(requestId, "ApiGet");
+            try
+            {
+                var proof = proofAdapter == null
+                    ? ProfileTokenApi.Check(token, definition.Resource, new Uri(definition.Uri), effectiveCancellation)
+                    : proofAdapter(token, effectiveCancellation);
+                run.Complete(sequence, proof.Status, outcomeKnown: proof.Status.HasValue);
+                return proof;
+            }
+            catch { run.Complete(sequence, outcomeKnown: false); throw; }
+        }
+        using var acquisition = AcquireWithDeadline(profile.ToJsonString(), Obj(input["Requirements"]).ToJsonString(), Obj(input["Inventory"]).ToJsonString(), Text(tool["Id"]), cookie, cookieName, Text(Obj(descriptor["Client"])["AppId"]), ApplicationCatalogPolicy.Hash(Text(descriptor["CallbackUri"])), performOperationCheck, prerequisiteJson: null, execute: Execute, readIdentity: Identity, checkOperation: Proof, cancellation: deadline.Token);
         var status = Parse(run.Status()); if (Int(status["InFlightUnknownCount"]) == 0) run.SaveEvidence(requestId, AcquisitionEvidence(acquisition.ToJson()));
         return new JsonObject { ["Format"] = "TokenForgeRefreshAttempt", ["SchemaVersion"] = 1, ["Acquisition"] = Parse(acquisition.ToJson()), ["Run"] = Parse(run.Status()) }.ToJsonString();
     }

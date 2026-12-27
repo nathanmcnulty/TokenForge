@@ -26,6 +26,13 @@ Describe 'Immutable encrypted maintenance backups' {
   {Unprotect-TfCiCheckpoint $saved $key 'wrong-account'}|Should -Throw '*authentication failed*'
   $null=& $module {param($p) Resolve-TokenForgeVaultPath $p} $result.BackupPath
  }
+ It 'resolves both relative paths from the PowerShell location' {
+  Push-Location -LiteralPath $root
+  try{$result=& $scriptPath -SnapshotPath source.sealed -BackupDirectory backups}
+  finally{Pop-Location}
+  $result.Saved|Should -BeTrue
+  [IO.Path]::GetDirectoryName($result.BackupPath)|Should -Be $destination
+ }
  It 'backs up through the CLI without requiring an authentication profile' {
   $profileRoot=Join-Path $root missing-profiles
   $json=& pwsh -NoProfile -File "$PSScriptRoot/../scripts/tokenforge.ps1" -Command research -Operation backup -SnapshotPath $source -BackupDirectory $destination -Root $profileRoot -Json

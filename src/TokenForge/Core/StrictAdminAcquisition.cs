@@ -27,6 +27,17 @@ public static partial class AdminWorkflows
         string cookieName="ESTSAUTH",string? selectedClient=null,string? selectedCallback=null,bool performOperationCheck=false,string? prerequisiteJson=null,
         Func<ScopePlanning.RequestRow,ProfileCredentialToken>? execute=null,Func<SecureString,string>? readIdentity=null,
         Func<SecureString,ProfileApiCheck>? checkOperation=null,CancellationToken cancellation=default)
+        => AcquireWithDeadline(profileJson, requirementsJson, inventoryJson, toolId, cookie, cookieName, selectedClient,
+            selectedCallback, performOperationCheck, prerequisiteJson,
+            execute == null ? null : (request, _) => execute(request),
+            readIdentity == null ? null : (token, _) => readIdentity(token),
+            checkOperation == null ? null : (token, _) => checkOperation(token), cancellation);
+
+    private static StrictAdminAcquisitionResult AcquireWithDeadline(string profileJson, string requirementsJson, string inventoryJson,
+        string toolId, SecureString? cookie, string cookieName, string? selectedClient, string? selectedCallback, bool performOperationCheck,
+        string? prerequisiteJson, Func<ScopePlanning.RequestRow, CancellationToken, ProfileCredentialToken>? execute,
+        Func<SecureString, CancellationToken, string>? readIdentity,
+        Func<SecureString, CancellationToken, ProfileApiCheck>? checkOperation, CancellationToken cancellation)
     {
         var profile=Guard(()=>Profile(Parse(profileJson,32768)));var requirements=Guard(()=>Requirements(Parse(requirementsJson,1024*1024)));var tool=Guard(()=>Tool(requirements,toolId));var inventory=Guard(()=>Parse(inventoryJson));Guard(()=>ChangeReports.Normalize("Inventory",inventoryJson));
         var pre=prerequisiteJson==null?EmptyPrerequisites():Guard(()=>Prerequisites(prerequisiteJson));
@@ -45,10 +56,10 @@ public static partial class AdminWorkflows
         try{
             deadline.Token.ThrowIfCancellationRequested();
             var bootstrap=ScopePlanning.BootstrapRequest(inventoryJson,Text(profile["Tenant"]),Text(profile["BootstrapClientId"]),Int(profile["MaxAgeHours"]));
-            ProfileCredentialToken Execute(ScopePlanning.RequestRow request){deadline.Token.ThrowIfCancellationRequested();if(!Values(profile["ApprovedClientIds"]).Contains(request.ClientId,StringComparer.Ordinal))throw Invalid();if(execute!=null)return execute(request with{Scopes=request.Scopes.ToArray(),OAuthScopes=request.OAuthScopes.ToArray()}) ?? throw Invalid();using var token=OAuthTransport.Cookie(request.ToTransport(),owned,cookieName,deadline.Token);return new ProfileCredentialToken(request.ToTransport(),token.AccessToken,token.RefreshToken,token.ExpiresAt,token.AdditionalScopes.Length);}
+            ProfileCredentialToken Execute(ScopePlanning.RequestRow request){deadline.Token.ThrowIfCancellationRequested();if(!Values(profile["ApprovedClientIds"]).Contains(request.ClientId,StringComparer.Ordinal))throw Invalid();if(execute!=null)return execute(request with{Scopes=request.Scopes.ToArray(),OAuthScopes=request.OAuthScopes.ToArray()}, deadline.Token) ?? throw Invalid();using var token=OAuthTransport.Cookie(request.ToTransport(),owned,cookieName,deadline.Token);return new ProfileCredentialToken(request.ToTransport(),token.AccessToken,token.RefreshToken,token.ExpiresAt,token.AdditionalScopes.Length);}
             using(var issued=ExecuteBootstrap()){
                 ValidateIssued(issued,bootstrap,profile,int.MaxValue);Describe(issued,bootstrap,"Bootstrap");ValidateIssued(issued,bootstrap,profile,Int(profile["MaxBootstrapAdditionalScopes"]));deadline.Token.ThrowIfCancellationRequested();
-                string identity=readIdentity==null?ProfileTokenApi.ReadIdentity(issued.AccessToken,deadline.Token):readIdentity(issued.AccessToken);
+                string identity=readIdentity==null?ProfileTokenApi.ReadIdentity(issued.AccessToken,deadline.Token):readIdentity(issued.AccessToken, deadline.Token);
                 if(!Guid.TryParse(identity,out var id) || id==Guid.Empty || !issued.TokenClaims.MatchesPrincipalIdentity(id))throw Invalid();ValidateIssued(issued,bootstrap,profile,Int(profile["MaxBootstrapAdditionalScopes"]));deadline.Token.ThrowIfCancellationRequested();metadata["CurrentContextConfirmed"]=true;
             }
             phase="Final";if(!Fresh(inventory["CapturedAt"],DateTimeOffset.UtcNow,Int(profile["MaxAgeHours"])))throw Invalid();
@@ -58,7 +69,7 @@ public static partial class AdminWorkflows
                 phase="Api";metadata["ApiProofPerformed"]=true;var operation=ToolOperation(tool);var definition=ReadOnlyOperation(operation);
                 var proofContext=Obj(plan["Context"]).DeepClone().AsObject();proofContext["OperationFingerprint"]=ApplicationCatalogPolicy.Hash(operation);proofContext["Method"]="GET";proofContext["ApiVersion"]=definition.ApiVersion;proofContext["ApprovalFingerprint"]=Approval(profile,tool,operation);metadata["ApiComparisonContext"]=proofContext;
                 metadata["ApiCheck"]=new JsonObject{["Operation"]=operation,["Method"]="GET",["ApiVersion"]=definition.ApiVersion,["Status"]=null,["Accepted"]=false,["Evidence"]="SelectedReadOnlyOperationOnly"};
-                var proof=checkOperation==null?ProfileTokenApi.Check(final.AccessToken,definition.Resource,new Uri(definition.Uri),deadline.Token):checkOperation(final.AccessToken);deadline.Token.ThrowIfCancellationRequested();
+                var proof=checkOperation==null?ProfileTokenApi.Check(final.AccessToken,definition.Resource,new Uri(definition.Uri),deadline.Token):checkOperation(final.AccessToken, deadline.Token);deadline.Token.ThrowIfCancellationRequested();
                 if(proof==null || proof.Status is <100 or >599 || proof.Accepted!=(proof.Status is >=200 and <=299))throw Invalid();
                 metadata["ApiCheck"]=new JsonObject{["Operation"]=operation,["Method"]="GET",["ApiVersion"]=definition.ApiVersion,["Status"]=proof.Status,["Accepted"]=proof.Accepted,["Evidence"]="SelectedReadOnlyOperationOnly"};
                 if(!proof.Accepted){metadata["Reason"]="SelectedApiDeniedOrUnavailable";final.Dispose();final=null;return new StrictAdminAcquisitionResult(metadata);}
@@ -71,7 +82,7 @@ public static partial class AdminWorkflows
             var result=new StrictAdminAcquisitionResult(metadata,final);final=null;return result;
             ProfileCredentialToken ExecuteBootstrap(){metadata["BootstrapAttempts"]=1;return Execute(bootstrap);}
             void Describe(ProfileCredentialToken token,ScopePlanning.RequestRow expected,string name){var scopes=token.TokenClaims.Scopes.Where(s=>System.Text.RegularExpressions.Regex.IsMatch(s,@"\A[A-Za-z0-9_.-]{1,256}\z")).Distinct(StringComparer.Ordinal).OrderBy(s=>s,StringComparer.Ordinal).ToArray();metadata[name+"Scopes"]=JsonSerializer.SerializeToNode(scopes);metadata[name+"AdditionalScopes"]=JsonSerializer.SerializeToNode(scopes.Except(expected.Scopes,StringComparer.Ordinal).Except(new[]{"openid","profile","email","offline_access"},StringComparer.Ordinal).ToArray());metadata[name+"ResponseAdditionalScopeCount"]=token.ResponseAdditionalScopeCount;}
-        }catch(OperationCanceledException){metadata["Reason"]="DeadlineOrCancelled";return new StrictAdminAcquisitionResult(metadata);}
+        }catch(Exception error) when (error is OperationCanceledException || deadline.IsCancellationRequested){metadata["Reason"]="DeadlineOrCancelled";return new StrictAdminAcquisitionResult(metadata);}
         catch{metadata["Reason"]=phase+"SilentAttemptOrPolicyFailed";return new StrictAdminAcquisitionResult(metadata);}
         finally{final?.Dispose();}
     }

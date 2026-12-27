@@ -36,14 +36,25 @@ function Export-TokenForgeRefreshHistory {
 }
 function Invoke-TokenForgeRefresh {
  [CmdletBinding()]param([Parameter(Mandatory)][string]$PlanJson,[Parameter(Mandatory)][string]$AccountStateDirectory,[securestring]$EstsAuth,[ValidateSet('ESTSAUTH','ESTSAUTHPERSISTENT')][string]$CookieName='ESTSAUTH',[Threading.CancellationToken]$CancellationToken=[Threading.CancellationToken]::None,[switch]$OperationCheck)
- $plan=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([TokenForge.Core.AdminWorkflows]::ValidateRefresh($PlanJson))
  $AccountStateDirectory=Resolve-TokenForgeRefreshPath $AccountStateDirectory
  $path=[IO.Path]::Combine($AccountStateDirectory,'refresh-run.json')
- foreach($row in @($plan.Candidates|Where-Object Selected)){
+ $selected=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([TokenForge.Core.AdminWorkflows]::PreflightRefresh($PlanJson,$CookieName,$OperationCheck.IsPresent))
+ if($selected.Count -gt 0 -and [IO.File]::Exists($path)){
+  $status=Read-TokenForgeRefreshStatus $PlanJson $path
+  if(@($status.Requests|Where-Object {$_.Status -cin @('InFlightUnknown','Interrupted')}).Count -gt 0){return $status}
+  $completed=@($status.Requests|Where-Object Status -CEQ 'Complete'|ForEach-Object RequestId)
+  $selected=@($selected|Where-Object {$_.RequestId -cnotin $completed})
+ }
+ if(-not $EstsAuth -or $EstsAuth.Length -eq 0){$selected.Acquisition;return}
+ foreach($row in $selected){
+  if($row.Acquisition.Reason -cne 'ExistingSilentSessionRequired'){throw "Refresh preflight failed for $($row.Acquisition.ToolId): $($row.Acquisition.Reason)."}
+ }
+ foreach($row in $selected){
+  $CancellationToken.ThrowIfCancellationRequested()
   if([IO.File]::Exists($path)){$status=Read-TokenForgeRefreshStatus $PlanJson $path;$request=@($status.Requests|Where-Object RequestId -CEQ $row.RequestId)[0];if($request.Status -ceq 'Complete'){continue};if($request.Status -cin @('InFlightUnknown','Interrupted')){return $status}}
-  $result=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([TokenForge.Core.AdminWorkflows]::AcquireRefresh($PlanJson,$AccountStateDirectory,$row.RequestId,$EstsAuth,$CookieName,$CancellationToken,$null,$null,$null,$OperationCheck.IsPresent))
+  $result=[TokenForge.Core.DiscoverySourceClaims]::ReadMetadataJson([TokenForge.Core.AdminWorkflows]::AcquireRefresh($PlanJson,$AccountStateDirectory,$row.RequestId,$EstsAuth,$CookieName,$CancellationToken,$null,$null,$null,$row.PerformOperationCheck))
   $result
-  if(-not $EstsAuth -or ($result.Contains('Run') -and $result.Run.InFlightUnknownCount -gt 0)){return}
+  if($result.Contains('Run') -and $result.Run.InFlightUnknownCount -gt 0){return}
  }
 }
 function Move-TokenForgeRefreshPlan {

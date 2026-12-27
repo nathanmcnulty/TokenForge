@@ -1,4 +1,50 @@
 BeforeAll { . "$PSScriptRoot/fixtures/refresh/RefreshFixture.ps1" }
+Describe 'Refresh selection and preflight regressions' {
+ It 'uses declared HTTP costs while retaining independent ceilings' {
+  $i=New-RefreshInput
+  $i.Policy.MaxTotalRequests=23
+  (Plan-Refresh $i).SelectedCount|Should -Be 1
+  $i.Requirements.Tools[0].Operations=@('GraphMeV1')
+  (Plan-Refresh $i).Candidates[0].Deferral|Should -Be GlobalBudget
+  $i.Policy.MaxTotalRequests=24
+  (Plan-Refresh $i).SelectedCount|Should -Be 1
+  $i.Policy.MaxBootstrapRequests=10
+  (Plan-Refresh $i).SelectedCount|Should -Be 0
+ }
+ It 'preflights every selected row and approves only declared operations' {
+  $i=New-RefreshInput
+  $operation=Copy-Refresh $i.Requirements.Tools[0]
+  $operation.Id='operation-enabled';$operation.Operations=@('GraphMeV1')
+  $i.Requirements.Tools+=@($operation)
+  $now=[DateTimeOffset]::UtcNow
+  $i.Inventory.CapturedAt=$now.AddMinutes(-1).ToString('o')
+  $p=Plan-Refresh $i $now
+  $json=$p|ConvertTo-Json -Depth 100 -Compress
+  $rows=@([TokenForge.Core.AdminWorkflows]::PreflightRefresh($json,'ESTSAUTH',$true)|ConvertFrom-Json)
+  $rows.Count|Should -Be 2
+  ($rows|Where-Object {$_.Acquisition.ToolId -ceq 'operation-enabled'}).PerformOperationCheck|Should -BeTrue
+  ($rows|Where-Object {$_.Acquisition.ToolId -ceq 'read-profile'}).PerformOperationCheck|Should -BeFalse
+  $root=Join-Path $TestDrive missing-store
+  $results=@(Invoke-TokenForgeRefresh -PlanJson $json -AccountStateDirectory $root -OperationCheck)
+  $results.Count|Should -Be 2
+  $results.Reason|Select-Object -Unique|Should -Be ExistingSilentSessionRequired
+  Test-Path $root|Should -BeFalse
+ }
+ It 'compares canonical benchmark facts and accounts for both writes relative to the current location' {
+  Push-Location -LiteralPath $TestDrive
+  try {
+   $receipt=& "$PSScriptRoot/../scripts/Measure-TokenForgeRefresh.ps1" -ToolCount 2 -OutputPath benchmark.json
+   $receipt.CanonicalFactsMatch|Should -BeTrue
+   $receipt.ReceiptWrites|Should -Be 1
+   $receipt.FrozenInputWrites|Should -Be 1
+   $receipt.Baseline.ModeledHttpExchanges|Should -Be 10
+   $receipt.Incremental.ModeledHttpExchanges|Should -Be 0
+   $receipt.FrozenInputPath|Should -Be (Join-Path $TestDrive benchmark.json.input.json)
+   Test-Path -LiteralPath benchmark.json|Should -BeTrue
+   Test-Path -LiteralPath benchmark.json.input.json|Should -BeTrue
+  }finally{Pop-Location}
+ }
+}
 Describe 'Goal 4 private refresh compatibility and freshness' {
  It 'plans missing declared evidence without authenticating or modifying legacy identities' {
   $i=New-RefreshInput;$p=Plan-Refresh $i
@@ -286,6 +332,44 @@ Describe 'Goal 4 bounded strict acquisition with synthetic HTTP' {
   function Invoke-RefreshAdapter([bool]$ApprovedProof=$false) {Read-RefreshJson ([TokenForge.Core.AdminWorkflows]::AcquireRefresh($json,$root,$id,$cookie,'ESTSAUTH',[Threading.CancellationToken]::None,$http,$identity,$proof,$ApprovedProof))}
  }
  AfterEach {$cookie.Dispose()}
+ It 'passes the profile deadline into the active <Phase> adapter' -ForEach @(
+  @{Phase='Bootstrap';Requests=1},@{Phase='Identity';Requests=3},
+  @{Phase='Final';Requests=4},@{Phase='Proof';Requests=6}
+ ) {
+  $i.Profile.MaxSeconds=1
+  $i.Policy.MaxSeconds=30
+  $i.Requirements.Tools[0].Operations=@('GraphMeV1')
+  $p=Plan-Refresh $i ([DateTimeOffset]::UtcNow);$json=$p|ConvertTo-Json -Depth 100 -Compress;$id=$p.Candidates[0].RequestId
+  $script:rfCancelPhase=$Phase
+  $script:rfObservedCancellation=$false
+  $script:rfLegacyHttp=$http
+  function Wait-RefreshDeadline([Threading.CancellationToken]$Deadline){
+   $script:rfObservedCancellation=$Deadline.WaitHandle.WaitOne(3500)
+   $Deadline.ThrowIfCancellationRequested()
+   throw 'Profile deadline failed to reach adapter.'
+  }
+  $timedHttp=[Func[Net.Http.HttpClient,uri,Collections.Generic.Dictionary[string,string],string,Threading.CancellationToken,TokenForge.Core.V0180.OAuthHttpResponse]]{
+   param($client,$uri,$form,$origin,$deadline)
+   if(($script:rfCancelPhase -eq 'Bootstrap' -and $script:rfHttpCalls -eq 0) -or
+      ($script:rfCancelPhase -eq 'Final' -and $script:rfHttpCalls -eq 2)){Wait-RefreshDeadline $deadline}
+   $script:rfLegacyHttp.Invoke($client,$uri,$form,$origin)
+  }
+  $timedIdentity=[Func[Security.SecureString,Threading.CancellationToken,string]]{
+   param($token,$deadline)
+   if($script:rfCancelPhase -eq 'Identity'){Wait-RefreshDeadline $deadline}
+   $script:rfPrincipal
+  }
+  $timedProof=[Func[Security.SecureString,Threading.CancellationToken,TokenForge.Core.ProfileApiCheck]]{
+   param($token,$deadline)
+   Wait-RefreshDeadline $deadline
+  }
+  $r=Read-RefreshJson ([TokenForge.Core.AdminWorkflows]::AcquireRefreshWithDeadline($json,$root,$id,$cookie,'ESTSAUTH',[Threading.CancellationToken]::None,$timedHttp,$timedIdentity,$timedProof,$true))
+  $script:rfObservedCancellation|Should -BeTrue
+  $r.Acquisition.Reason|Should -Be DeadlineOrCancelled
+  $r.Run.TotalRequests|Should -Be $Requests
+  $r.Run.CompletedCount|Should -Be 0
+  $r.Run.InFlightUnknownCount|Should -BeGreaterThan 0
+ }
  It 'counts actual synthetic exchanges and retains terminal evidence without broadening scopes' {
   $r=Invoke-RefreshAdapter;$r.Acquisition.Status|Should -Be IssuedWithinStrictPolicy;$r.Run.IssuanceAttempts|Should -Be 2;$r.Run.TotalRequests|Should -Be 5;$script:rfHttpCalls|Should -Be 4;$r.Run.CompletedCount|Should -Be 1
   $saved=[IO.File]::ReadAllText((Join-Path $root refresh-run.json));$saved|Should -Not -Match 'synthetic-cookie|synthetic-private-body|access_token|e30\.'

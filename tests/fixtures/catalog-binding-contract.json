@@ -1,0 +1,17 @@
+{
+  "code": "OperationFailed",
+  "startup": [
+    {"snapshot": "missing", "reason": "MissingCatalogInput"},
+    {"snapshot": "invalid", "reason": "InvalidCatalogInput"},
+    {"snapshot": "valid", "trustedManifestPath": "   ", "localValidation": true}
+  ],
+  "searches": [
+    {"arguments": {"appId": "ABCDEF00-0000-0000-0000-000000000001", "pageSize": 1}, "count": 1},
+    {"arguments": {"appId": "abcdef00-0000-0000-0000-000000000001", "projection": "compact", "pageSize": 1}, "count": 1},
+    {"arguments": {"appId": "abcdef00-0000-0000-0000-000000000001", "offset": 1}, "count": 1},
+    {"arguments": {"appId": "abcdef00-0000-0000-0000-000000000004", "offset": 0}, "count": 0},
+    {"arguments": {"pageSize": 0}, "rpcError": -32602, "localValidation": true},
+    {"arguments": {"name": "   "}, "rpcError": -32602, "localValidation": false},
+    {"arguments": {"appId": "abcdef00-0000-0000-0000-000000000001", "name": "absent", "offset": 0}, "count": 0}
+  ]
+}

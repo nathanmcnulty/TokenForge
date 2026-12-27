@@ -31,9 +31,33 @@ also limits `-Scope` to 64 filters of up to 256 characters each.
 
 Search and single lookup return the CLI's v1 result as a dictionary. Empty results
 have `Count` set to zero and `Applications` set to an empty list.
-A nonzero exit raises `subprocess.CalledProcessError`. Invalid result JSON,
-an invalid result envelope, or an unsupported version raises
-`tokenforge_catalog.CatalogResultError`.
+When you supply an application ID, both bindings check that the total
+`Count` is at most one and each returned ID matches the requested GUID.
+This includes compact results. A page past the match has `Count` set to
+one, an empty `Applications` array and a null `NextOffset`.
+
+## Catalog errors by interface
+
+Supply non-blank paths for the snapshot, executable and any manifest or
+scope evidence. Python and PowerShell reject blank paths before launching
+the CLI. Use `.` explicitly for the current directory. Omit optional inputs
+when unused.
+
+| Interface | How to detect a failure |
+| --- | --- |
+| CLI | Catalog argument and input errors exit 1 with empty stdout and a v1 JSON diagnostic on stderr. `Code` is `OperationFailed`. For missing or invalid input files, `catalog check` adds `Reason` (`MissingCatalogInput` or `InvalidCatalogInput`). |
+| MCP | Startup uses the same diagnostics as `catalog check`. Once connected, an invalid search argument returns JSON-RPC error `-32602`. The session remains open. |
+| Python | Catch `subprocess.CalledProcessError` for nonzero exit, `subprocess.TimeoutExpired` for a timeout, or `tokenforge_catalog.CatalogResultError` for invalid output. The binding's exceptions expose `.code == "OperationFailed"`. Local option validation can raise `ValueError` or `TypeError` before launch. |
+| PowerShell | A native query or result validation failure terminates without emitting a result. In a `catch` block, read `$_.Exception.Data['Code']` for `OperationFailed`. Parameter binding errors retain their PowerShell diagnostics. |
+
+Executable discovery and launch failures can bypass `OperationFailed`.
+Python may raise an `OSError` such as `FileNotFoundError` or `PermissionError`.
+PowerShell can report a separate error if it cannot find the executable.
+
+Python's `CatalogProcessError` and `CatalogTimeoutError` subclass the two
+subprocess exceptions above. Their displayed messages omit the command and
+captured output. Treat the exception fields, including `cmd`, `args`, `stdout`
+and `stderr`, as sensitive. PowerShell discards native stderr.
 
 The binding stops the CLI if stdout exceeds 128 MiB while reading. This
 raises `CatalogResultError`. Try a smaller page, a smaller batch or the

@@ -311,6 +311,10 @@ function Invoke-TokenForgePublishedCatalog {
         }
         $result
     } catch {
-        throw 'Native published catalog query failed. Check the executable, snapshot files, revision, trusted manifest and query options. Details suppressed.'
+        $message = 'Native published catalog query failed. Check the executable, snapshot files, revision, trusted manifest and query options. Details suppressed.'
+        $failure = [Management.Automation.RuntimeException]::new($message)
+        $failure.Data['Code'] = 'OperationFailed'
+        # Preserve the error ID and category of the original string throw.
+        throw [Management.Automation.ErrorRecord]::new($failure, $message, 'OperationStopped', $message)
     }
 }

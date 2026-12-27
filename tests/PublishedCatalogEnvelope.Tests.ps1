@@ -159,6 +159,53 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
         $invoke | Should -Throw -ExpectedMessage $failure
     }
 
+    It 'checks filtered search identity and total independently of page length' {
+        $hit = @{ AppId = $app; MatchedNames = @() }
+        $page = @{ SchemaVersion = 1; CatalogRevision = $revision; Count = 1; Applications = @($hit)
+            Offset = 0; PageSize = 1; NextOffset = $null }
+        $invoke = {
+            Set-StubResult $page
+            Find-TokenForgeApplicationEvidence @catalog -AppId $app.ToUpperInvariant() -Projection Compact -PageSize 1 -Offset $page.Offset
+        }
+        (& $invoke)['Count'] | Should -Be 1
+        foreach ($invalid in @(
+            @{ AppId = $resource; MatchedNames = @() }, @{ AppId = @($app); MatchedNames = @() },
+            @{ MatchedNames = @() }
+        )) {
+            $page.Applications = @($invalid)
+            $invoke | Should -Throw -ExpectedMessage $failure
+        }
+        $page.Applications = @($hit)
+        $page.Count = 2
+        $page.NextOffset = 1
+        $invoke | Should -Throw -ExpectedMessage $failure
+        $page.Offset = 2
+        $page.NextOffset = $null
+        $page.Applications = @()
+        $invoke | Should -Throw -ExpectedMessage $failure
+
+        $full = @{ AppId = $app; MatchingEvidence = @() }
+        Set-StubResult @{ SchemaVersion = 1; CatalogRevision = $revision; Count = 2; Applications = @($full, $full) }
+        { Find-TokenForgeApplicationEvidence @catalog -AppId $app } | Should -Throw -ExpectedMessage $failure
+    }
+
+    It 'rejects blank paths before invoking the native executable' {
+        Set-Content -LiteralPath $stub -Value ('#!/bin/sh', 'touch "$0.started"', 'exit 1')
+        [IO.File]::SetUnixFileMode($stub, 'UserRead, UserWrite, UserExecute')
+        foreach ($blank in '', " `t") {
+            foreach ($field in 'SnapshotPath', 'NativeExecutablePath', 'TrustedManifestPath', 'PublicScopeExportPath', 'PrivateScopeAuditPath') {
+                $query = $catalog + @{ TrustedManifestPath = 'pins' }
+                $query[$field] = $blank
+                { Find-TokenForgeApplicationEvidence @query -Check } | Should -Throw -ExpectedMessage "*$field*"
+                { Find-TokenForgeApplicationEvidence @query -ScopePairs "$app/$resource" } | Should -Throw -ExpectedMessage "*$field*"
+            }
+            { Find-TokenForgeApplicationEvidence -Path $blank } | Should -Throw -ExpectedMessage '*Path*'
+            { Find-TokenForgeApplicationEvidence -Path ledger -ObservationPath 'first',$blank } |
+                Should -Throw -ExpectedMessage '*non-blank observation path*'
+        }
+        Test-Path -LiteralPath "$stub.started" | Should -BeFalse
+    }
+
     Context 'Pinned scope batch' {
         BeforeEach {
             $summary = @{ SnapshotTrust = 'manifestVerified'; LookupStatus = 'noMatchInSuppliedEvidence'

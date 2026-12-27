@@ -1,8 +1,8 @@
 #Requires -Version 7.6
 [CmdletBinding()]
-param([switch]$SourceOnly)
+param([switch]$SourceOnly, [ValidateNotNullOrWhiteSpace()][string]$PesterManifest)
 $ErrorActionPreference = 'Stop'
-Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop
+. (Join-Path $PSScriptRoot 'Import-TokenForgeTestPester.ps1') $PesterManifest
 Write-Host ("Selected runtime: PowerShell {0}; {1}; Pester {2}" -f $PSVersionTable.PSVersion, [Runtime.InteropServices.RuntimeInformation]::FrameworkDescription, (Get-Module Pester).Version)
 $manifest = Join-Path $PSScriptRoot '../src/TokenForge/TokenForge.psd1'
 $null = Test-ModuleManifest $manifest

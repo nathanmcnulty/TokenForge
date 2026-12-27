@@ -5,6 +5,7 @@ from unittest.mock import patch
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +22,35 @@ class PipelineContracts(unittest.TestCase):
         result = self.invoke('-NativeExecutable', '   ')
         self.assertEqual(result.returncode, 1)
         self.assertEqual(json.loads(result.stdout)['reason'], 'NativeExecutableInvalid')
+
+    def copy_pester(self, parent):
+        source = subprocess.check_output([
+            'pwsh', '-NoProfile', '-Command',
+            "(Get-Module -ListAvailable Pester | Where-Object Version -eq '6.2.0' | "
+            "Select-Object -First 1).ModuleBase"], text=True).strip()
+        self.assertTrue(source)
+        module = Path(parent, 'private modules', 'Pester', '6.2.0')
+        shutil.copytree(source, module)
+        return module
+
+    def test_damaged_pester_is_a_setup_failure(self):
+        with tempfile.TemporaryDirectory(prefix='private modules ') as temp:
+            module = self.copy_pester(temp)
+            (module / 'Pester.ScriptScope.ps1').write_text('# unrelated file\n')
+            args = ['-PesterManifest', str(module / 'Pester.psd1')]
+            result = self.invoke(*args)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn(temp, result.stdout + result.stderr)
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary['code'], 'SetupFailed')
+            self.assertEqual(summary['reason'], 'PesterSetupFailed')
+            self.assertNotIn('suites', summary)
+            source_run = subprocess.run(
+                ['pwsh', '-NoProfile', '-File', './scripts/Test-TokenForge.ps1', '-SourceOnly', *args],
+                cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True, timeout=20)
+            self.assertNotEqual(source_run.returncode, 0)
+            self.assertIn('Pester.ScriptScope.ps1', source_run.stderr)
+            self.assertNotIn('Running tests', source_run.stdout)
 
     def test_health_override_requires_both_paths(self):
         for args in [('-HealthNativeExecutable', '/private/health'),
@@ -67,14 +97,13 @@ class PipelineContracts(unittest.TestCase):
         self.check_summary(self.invoke())
 
     def test_global_commit_signing_is_ignored(self):
-        # Keep user-installed Pester discoverable when replacing HOME.
-        module_path = subprocess.check_output(
-            ['pwsh', '-NoProfile', '-Command', '$env:PSModulePath'], text=True).strip()
+        # The parent and health child must both honor the explicit manifest.
         with tempfile.TemporaryDirectory() as home:
             Path(home, '.gitconfig').write_text('[commit]\n    gpgsign = true\n')
+            module = self.copy_pester(home)
             env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-            env.update(HOME=home, PSModulePath=module_path)
-            self.check_summary(self.invoke(env=env))
+            env.update(HOME=home, PSModulePath='')
+            self.check_summary(self.invoke('-PesterManifest', str(module / 'Pester.psd1'), env=env))
 
     def check_summary(self, result):
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)

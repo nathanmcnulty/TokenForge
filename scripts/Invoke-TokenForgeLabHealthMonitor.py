@@ -8,6 +8,7 @@ from importlib import import_module
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import stat
 import subprocess
@@ -121,6 +122,14 @@ def observe(args):
         issues.append('ReportTimeout')
     except health.INPUT_ERRORS:
         issues.append('ReportFailed')
+    if args.min_system_free_bytes is not None:
+        try:
+            free = shutil.disk_usage('/').free
+            details['systemAvailableBytes'] = free
+            if free < args.min_system_free_bytes:
+                issues.append('LowSystemFreeSpace')
+        except OSError:
+            issues.append('SystemDiskUnavailable')
     return status(issues, **details)
 
 
@@ -200,8 +209,9 @@ def main():
     parser.add_argument('--max-age-seconds', type=int, default=7200)
     parser.add_argument('--max-bytes', type=int)
     parser.add_argument('--min-free-bytes', type=int)
+    parser.add_argument('--min-system-free-bytes', type=int, help='Minimum available bytes on /')
     args = parser.parse_args()
-    thresholds = (args.max_age_seconds, args.max_bytes, args.min_free_bytes)
+    thresholds = (args.max_age_seconds, args.max_bytes, args.min_free_bytes, args.min_system_free_bytes)
     if args.timeout_seconds <= 0 or any(value is not None and value < 0 for value in thresholds):
         parser.error('Invalid threshold')
     try:

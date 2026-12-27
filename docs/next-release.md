@@ -47,8 +47,11 @@ Bash, GNU coreutils, Git with both commits local, Python 3.12+ with venv and
 ensurepip, PowerShell 7.6+, trusted Pester **6.2.0**, and the exact .NET SDKs
 in both revisions (`10.0.401` for the example). Use a trusted absolute PATH,
 readable `/proc`, executable temporary storage and util-linux `unshare` with
-user, PID and network namespaces enabled. Review both revisions before running
-their code. Network isolation still permits local file access.
+user, PID, mount and network namespaces enabled. The host must permit
+`unshare --mount-proc` to mount procfs for the child PID namespace so the
+catalog benchmark can read peak memory (`VmHWM`) from `/proc/<pid>/status`
+using the child's PID. Review both revisions before running their code.
+Network isolation still permits local file access.
 
 **Pin both sets even when both say 0.48.0.** For example, the
 [historical installed receipts](linux-installed-catalog-qualification.md)
@@ -61,7 +64,10 @@ identify these distinct copies of `TokenForge-0.48.0.zip`.
 
 For a historical replay, copy the checkout's `docs/examples/linux-release-pins.json`
 to `../inputs/pins.json` and stage those exact sets in `../inputs/baseline`
-and `../inputs/candidate`. This exercises the older candidate's tests.
+and `../inputs/candidate`. The driver runs `OfflineCatalog` and
+`ReleaseReadiness` from the historical candidate at `0c43859`. Its
+`OfflineCatalog` predates the expanded checks in #435, so this replay
+does not establish coverage of those checks.
 For a new comparison, replace the pins and packages together. Each role needs
 a full lowercase source commit, literal NuGet version and independently
 reviewed filenames and SHA-256 values for the Linux tarball, module ZIP,
@@ -86,7 +92,7 @@ and builds only the local-feed consumer. It cannot download missing inputs.
 )
 ```
 
-1. Require exit 0, schema 1, scope `linux-x64-offline`, outcome `passed`
+1. Require exit 0, `schemaVersion` 1, scope `linux-x64-offline`, outcome `passed`
    and every check `passed`. Compare `toolSha256` with both reviewed script
    hashes and check `baselinePins`, `candidatePins`, Git trees and all eight
    digests against the independent record. Keep the report and pins together.

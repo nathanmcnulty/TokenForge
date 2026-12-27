@@ -1,5 +1,5 @@
 Describe 'Offline release readiness policy' {
- It 'retains only manual hosted entrypoints and quarantines the legacy discovery writer' {
+ It 'keeps validation manual and checks the existing opt-in schedule separately' {
   foreach($file in Get-ChildItem "$PSScriptRoot/../.github/workflows" -Filter '*.yml'){
    $text=Get-Content $file.FullName -Raw
    if($file.Name -ceq 'tokenforge-sealer.yml'){
@@ -7,11 +7,18 @@ Describe 'Offline release readiness policy' {
     $pin.Success|Should -BeTrue
     $template=Get-Content "$PSScriptRoot/../publication/tokenforge-sealer.template.yml" -Raw
     $text|Should -BeExactly ($template.Replace('@TOKENFORGE_CODE_COMMIT@',$pin.Groups[1].Value).Replace('@TOKENFORGE_SEAL_GUARD@','${{ false }}'))
+   }elseif($file.Name -ceq 'signin-review-candidates.yml'){
+    $text|Should -Match '(?m)^"on":\r?\n  schedule:\r?\n    - cron: "37 16 \* \* \*"\r?\n  workflow_dispatch:'
+    $text|Should -Match "github.event_name == 'schedule' && vars.TOKENFORGE_SIGNIN_SCHEDULE_ENABLED == 'true'"
+
    }else{
-    $text|Should -Match '(?m)^on:\r?\n  workflow_dispatch:'
+    $text|Should -Match '(?m)^(?:on|"on"):\r?\n  workflow_dispatch:'
     $text|Should -Not -Match '(?m)^  workflow_call:'
    }
-   ($text -split '(?m)^permissions:|^jobs:',2)[0]|Should -Not -Match '(?m)^  (push|pull_request|schedule|workflow_run):'
+   $triggers=($text -split '(?m)^permissions:|^jobs:',2)[0]
+   $triggers|Should -Not -Match '(?m)^  (push|pull_request|workflow_run):'
+   $schedules=[regex]::Matches($triggers,'(?m)^  schedule:').Count
+   $schedules|Should -Be ([int]($file.Name -ceq 'signin-review-candidates.yml'))
   }
   $discovery=Get-Content "$PSScriptRoot/../.github/workflows/discovery.yml" -Raw
   $discovery|Should -Match '(?s)\n  push:\n    needs:.*?\n    if: \$\{\{ false \}\}'

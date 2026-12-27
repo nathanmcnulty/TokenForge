@@ -5,8 +5,8 @@ function Copy-TokenForgePackageSource {
  param([Parameter(Mandatory)][string]$SourceRoot,[Parameter(Mandatory)][string]$DestinationRoot,
   [Parameter(Mandatory)][ValidateSet('src/TokenForge','manifests','docs')][string]$Prefix)
  $ErrorActionPreference='Stop'
- $source=[IO.Path]::GetFullPath($SourceRoot)
- $destination=[IO.Path]::GetFullPath($DestinationRoot)
+ $source=Resolve-TokenForgePackagePath $SourceRoot
+ $destination=Resolve-TokenForgePackagePath $DestinationRoot
  $start=[Diagnostics.ProcessStartInfo]::new('git')
  $start.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
  $start.UseShellExecute=$false;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
@@ -35,5 +35,39 @@ function Copy-TokenForgePackageSource {
   $targetFile=Join-Path $destination $relative
   $null=New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($targetFile)) -Force
   Copy-Item -LiteralPath $sourceFile -Destination $targetFile
+ }
+}
+
+function Resolve-TokenForgePackagePath([string]$Path) {
+ $provider=$drive=$null
+ $absolute=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path,[ref]$provider,[ref]$drive)
+ if($provider.Name -ne 'FileSystem'){throw 'A filesystem package path is required.'}
+ return $absolute
+}
+
+function Assert-TokenForgePackageCheckout([string]$SourceRoot) {
+ # Check exact bytes, including line endings that git diff may normalize.
+ $inputs=@('global.json','native','src/TokenForge','docs','scripts','manifests','README.md','SECURITY.md','THIRD-PARTY-NOTICES.md')
+ & git -C $SourceRoot diff --quiet --cached HEAD -- @inputs
+ if($LASTEXITCODE){throw 'Package index differs from HEAD.'}
+ $extra=@(& git -C $SourceRoot ls-files --others --exclude-standard -- native src/TokenForge/Core)
+ if($LASTEXITCODE -or $extra.Count){throw 'Unexpected compilation inputs in package checkout.'}
+ $tree=@(& git -C $SourceRoot -c core.quotePath=false ls-tree -r HEAD -- @inputs)
+ if($LASTEXITCODE -or !$tree.Count){throw 'Missing package source revision.'}
+ $files=[Collections.Generic.List[string]]::new()
+ $expected=[Collections.Generic.List[string]]::new()
+ foreach($line in $tree){
+  if($line -cnotmatch '^100(?:644|755) blob ([0-9a-f]+)\t([^"]+)$'){throw 'Unsupported Git package entry.'}
+  $expected.Add($Matches[1])
+  $files.Add($Matches[2])
+ }
+ # Bound the argument vector on platforms with short command-line limits.
+ for($i=0;$i -lt $files.Count;$i+=64){
+  $batch=$files.GetRange($i,[Math]::Min(64,$files.Count-$i)).ToArray()
+  $actual=@(& git -C $SourceRoot hash-object --no-filters -- @batch)
+  if($LASTEXITCODE -or $actual.Count -ne $batch.Count){throw 'Package source files unavailable.'}
+  for($j=0;$j -lt $batch.Count;$j++){
+   if($actual[$j] -cne $expected[$i+$j]){throw "Package source differs from HEAD at $($batch[$j])."}
+  }
  }
 }

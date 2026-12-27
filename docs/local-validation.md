@@ -52,3 +52,22 @@ After a selected preset finishes, stdout contains one JSON summary with the pres
 The `Sealer` preset requires Linux PowerShell 7.6 (tested 7.6.7), Pester 6.2.0 and existing PyYAML 6.0.2. It includes the canonical-container safety regressions and never enables operational output or hosted execution. `scripts/New-TokenForgeSealerReviewKit.py` creates an immutable-source review/test kit using the exact previously accepted Linux CLI/DLL; it refuses module-source drift, installs/builds nothing, and is not a release-package builder. See [the profile and package evidence](goal6-canonical-zip.md).
 
 See [the supported runtime baseline](runtime-baseline.md) for .NET 10 package paths, SDK selection and explicitly frozen historical/deferred tool contracts.
+
+### Source and package test inputs
+
+Run `pwsh -NoProfile -File scripts/Test-TokenForge.ps1 -SourceOnly` in a fresh
+process with no package fixture variables. This selects the source suite used
+by manual PowerShell validation. The sealer caller tests require PyYAML 6.0.2.
+To use an isolated test environment, point `TOKENFORGE_TEST_SEALER_PYTHON`
+to its absolute Python executable. Operational policy planning continues to
+use `/usr/bin/python3 -I`.
+
+Run the separate `PublicHealth`, `OfflineCatalog`, and `Lab` presets for
+the nine package-dependent test files listed by the source runner. Supply
+the reviewed native executable and the historical base package required by
+PublicHealth. A passing source run covers only the selected tests.
+
+The native and module builders check the Git index and working file bytes
+against HEAD by default. Run release builds from a clean checkout. Use
+`-DevelopmentBuild` for local iteration with edits. Keep those outputs
+separate from release artifacts.

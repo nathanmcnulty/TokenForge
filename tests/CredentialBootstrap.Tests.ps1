@@ -43,7 +43,9 @@ Describe 'Unified in-process credential runtime bootstrap' {
   $compiled=@($project.Project.ItemGroup.Compile|ForEach-Object {[IO.Path]::GetFileName($_.Include)})
   @(Compare-Object $names $compiled).Count|Should -Be 0
   foreach($projectPath in Get-ChildItem (Join-Path $PSScriptRoot '../native') -Recurse -Filter '*.csproj'){
-   ([xml](Get-Content $projectPath.FullName -Raw)).Project.PropertyGroup.TargetFramework|Should -Be 'net10.0'
+   $targets=([xml](Get-Content $projectPath.FullName -Raw)).SelectNodes('/Project/PropertyGroup/TargetFramework')
+   $targets.Count|Should -BeGreaterThan 0
+   foreach($target in $targets){$target.InnerText|Should -BeExactly 'net10.0'}
   }
   foreach($lockPath in Get-ChildItem (Join-Path $PSScriptRoot '../native') -Recurse -Filter 'packages.lock.json'){
    $lock=Get-Content $lockPath.FullName -Raw|ConvertFrom-Json

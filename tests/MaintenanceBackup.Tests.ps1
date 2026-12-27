@@ -77,7 +77,8 @@ Describe 'Immutable encrypted maintenance backups' {
   [IO.File]::SetUnixFileMode($root,[IO.UnixFileMode]493)
   {& $scriptPath -SnapshotPath $source -BackupDirectory $destination}|Should -Throw '*backup failed*'
   [IO.File]::SetUnixFileMode($root,[IO.UnixFileMode]448)
-  $null=[IO.Directory]::CreateDirectory($destination,[IO.UnixFileMode]493)
+  $null=[IO.Directory]::CreateDirectory($destination)
+  [IO.File]::SetUnixFileMode($destination,[IO.UnixFileMode]493)
   {& $scriptPath -SnapshotPath $source -BackupDirectory $destination}|Should -Throw '*backup failed*'
  }
  It 'rejects symbolic backup directories' -Skip:($IsWindows) {

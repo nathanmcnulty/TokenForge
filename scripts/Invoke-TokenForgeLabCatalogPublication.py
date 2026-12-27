@@ -553,20 +553,6 @@ def publish_ready(args):
         unsigned = {'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1,
                     'issue': lab.ISSUE, 'issuer': config['issuer'], 'records': records}
         reviewed = reviewer.read_reviewed(unsigned, lab.ISSUE)
-        work = Path(tempfile.mkdtemp(prefix='review-', dir=journal))
-        key = lab.private_path(args.signing_key)
-        signers = lab.private_path(args.allowed_signers)
-        evidence_path = work / 'reviewed.json'
-        lab.write_json(evidence_path, unsigned)
-        subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', str(key), '-n',
-                        'tokenforge-appid-review', str(evidence_path)], check=True, timeout=15,
-                       stdin=subprocess.DEVNULL, capture_output=True)
-        signed_bytes = evidence_path.read_bytes()
-        if signed_bytes != publisher.canonical_json(unsigned):
-            raise ValueError('Publication evidence changed before signing')
-        reviewer.verify_signature(signed_bytes, evidence_path.with_suffix('.json.sig').read_bytes(),
-                                  config['issuer'], signers)
-
         source_pins = {row['receiptSha256'] for row in records}
         when = max([datetime.fromtimestamp(int(base._read('show', '-s', '--format=%ct', parent)), timezone.utc)]
                    + [timestamps[digest] for digest in source_pins])
@@ -587,24 +573,53 @@ def publish_ready(args):
         diff = publisher.review(args.repo, parent, candidate)
         review = lab.decode(diff)
         assert_public_diff(review, app_ids, was_excluded, additions)
-        approval = lab.write_json(work / 'catalog-review.json', review)
+        approval = hashlib.sha256(diff).hexdigest()
         proposals = upstream_review(proposal_inputs, app_ids, candidate)
-        if proposals['sources']:
-            lab.write_json(work / 'upstream-review.json', proposals)
-        lab.sync_directory(journal)
-        pin = journal_entry(work / 'authorization.json', {
-            'state': 'prepared', 'policy': 'PaseoMicrosoftOwnerV1',
-            'candidate': candidate, 'expectedParent': parent, 'reviewSha256': approval,
-            'sourceRuns': {digest: sources[digest] for digest in sorted(source_pins)}})
-        result = {'state': 'prepared', 'status': 'Ready', 'commit': candidate}
+        work = None
+
+        def authorize(decision):
+            nonlocal work
+            work = Path(tempfile.mkdtemp(prefix='review-', dir=journal))
+            key = lab.private_path(args.signing_key)
+            signers = lab.private_path(args.allowed_signers)
+            evidence_path = work / 'reviewed.json'
+            lab.write_json(evidence_path, unsigned)
+            subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', str(key), '-n',
+                            'tokenforge-appid-review', str(evidence_path)], check=True, timeout=15,
+                           stdin=subprocess.DEVNULL, capture_output=True)
+            signed_bytes = evidence_path.read_bytes()
+            if signed_bytes != publisher.canonical_json(unsigned):
+                raise ValueError('Publication evidence changed before signing')
+            reviewer.verify_signature(signed_bytes, evidence_path.with_suffix('.json.sig').read_bytes(),
+                                      config['issuer'], signers)
+            if lab.write_json(work / 'catalog-review.json', review) != approval:
+                raise ValueError('Stored review differs from the exact catalog review')
+            if proposals['sources']:
+                lab.write_json(work / 'upstream-review.json', proposals)
+            lab.sync_directory(journal)
+            pin = journal_entry(work / 'authorization.json', {
+                'state': 'prepared', 'policy': 'PaseoMicrosoftOwnerV1',
+                'candidate': candidate, 'expectedParent': parent, 'reviewSha256': approval,
+                'quality': decision, 'sourceRuns': {digest: sources[digest] for digest in sorted(source_pins)}})
+            if args.publish:
+                journal_entry(work / 'attempted.json', {'state': 'attempted', 'authorizationSha256': pin})
+            diagnostics['quality'] = decision
+
         if args.publish:
-            journal_entry(work / 'attempted.json', {'state': 'attempted', 'authorizationSha256': pin})
             try:
-                result = dict(publisher.publish(args.repo, parent, candidate, approval), state='confirmed')
+                outcome = publisher.publish(args.repo, parent, candidate, approval, before_push=authorize)
             except (OSError, ValueError, subprocess.SubprocessError):
-                save_result(work, {'state': 'reconciliation-required', 'status': 'ReconciliationRequired',
-                                   'commit': candidate, 'receipt': work.name})
+                if work is not None and (work / 'attempted.json').exists():
+                    save_result(work, {'state': 'reconciliation-required', 'status': 'ReconciliationRequired',
+                                       'commit': candidate, 'receipt': work.name})
                 raise
+            if work is None:
+                # Another writer already published this exact object. No local attempt.
+                return outcome
+            result = dict(outcome, state='confirmed')
+        else:
+            authorize(publisher.publication_quality(args.repo, review))
+            result = {'state': 'prepared', 'status': 'Ready', 'commit': candidate}
         result.update(**diagnostics, promotions=len(app_ids), receipt=work.name, upstreamSources=len(proposals['sources']))
         return save_result(work, result)
 
@@ -655,6 +670,8 @@ def main():
         if (result.get('state') == 'reconciliation-required' or result.get('runs')
                 or (args.preflight and result['status'] == 'Blocked')):
             sys.exit(2)
+    except publisher.QualityRefused as error:
+        parser.exit(1, f'{error}\n')
     except ResolutionRefused as error:
         parser.exit(1, f'Resolution refused. {error}. Run --preflight to recheck.\n')
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:

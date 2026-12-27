@@ -187,9 +187,14 @@ but cannot authorize a promotion. Collect a new complete readback for those
 cases. The publisher requires the receipt's catalog commit in the current
 catalog history, and verifies the candidate is still queued and unverified.
 An exact Graph Microsoft-owner finding with no contradictory finding or
-audience conflict can promote an entry. The publisher signs the evidence,
-compares the Git diff against the admitted AppIds and writes the reviewed
-digest to the private journal before pushing the validated catalog commit.
+audience conflict qualifies an entry for staging. The publisher compares the
+Git diff against the admitted AppIds and applies the
+[publication quality policy](catalog-quality-gates.md#publication-policy)
+before signing evidence or creating a journal transaction, including dry runs.
+New owners without discovery claims and new audiences supported only by
+receipt IDs block the batch. After qualification the publisher signs the
+evidence and writes the reviewed digest and quality decision to the private
+journal before pushing the validated catalog commit.
 The existing reviewed-parent lease and remote commit readback apply on every
 push. The policy needs no per-candidate human approval for TokenForge's
 `discovery-data` branch.

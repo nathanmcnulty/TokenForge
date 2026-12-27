@@ -18,7 +18,46 @@ also compare nonadjacent pins or replay a pin against itself. Keep the existing
 publication review for parentage, scope, eligibility and authorization. This
 command does not publish, check remotes or verify upstream captures.
 
-## Integration contract
+## Publication policy
+
+The split catalog publisher applies **RegressionOnlyV1** to new publication
+attempts. It regenerates the independent review, checks the approved digest
+and observes the remote tip first. An exact or descendant readback can
+confirm an earlier publication even when the candidate would fail today.
+An unexpected parent still stops publication. At the expected parent the
+publisher checks the exact reviewed pair before dispatch under the existing
+lease. Generating a manual draft or reading an old review remains possible.
+The review bytes, digest and reconciliation procedure are unchanged.
+
+Both snapshots use the inclusive UTC calendar day of the candidate's Git
+committer timestamp and a 30-day limit. This date is bound by the approved
+commit object. Verify the timestamp during review. This measures regression
+at candidate time, so use the standalone command with a later date to
+assess present freshness.
+
+The publication decision requires a valid v1 report, matching pins, policy
+and reviewed candidate file hashes, consistent findings and counters, and
+zero blockers. It supplies no exception file. The decision reports counts
+by code under `blocking` and `unresolvedInherited`. Every inherited finding
+remains open. Manual publication prints the decision on stderr. Automatic
+ingestion and lab preparation include it under `quality` in their receipts.
+Use the standalone command with the same pins and day for individual issues.
+
+The unattended paths also check local preparation without a push. Invalid
+inputs (including an empty ledger, missing upstream stamps or missing
+discovery kind) and new blockers stop the entire candidate with exit 1.
+Ingestion stops before emitting a prepared candidate or review. Lab
+publication stops before signing, creating a journal entry or recording
+intent. No-change and no-work results require no candidate comparison.
+
+A pending discovery with usable claims can retain them through promotion.
+`promote(previous=None)` starts with an empty claim list and causes
+`MissingProvenance`. Audience receipt IDs written by `apply_case` carry
+no bound review date and cause `MissingDate` for a new audience, even
+when primary evidence has a date. Resolve these dependencies with actual
+attributed discovery and dated audience evidence before publication.
+
+## Strict standalone contract
 
 | Exit | Stdout | Meaning |
 | --- | --- | --- |
@@ -26,7 +65,7 @@ command does not publish, check remotes or verify upstream captures.
 | 1 | One JSON object, `passed: false` | Findings remain |
 | 2 | Empty | Invalid input, invalid review or unavailable local data. See stderr |
 
-Fail closed on any nonzero exit, missing report or unexpected contract. Require
+For strict acceptance, fail closed on any nonzero exit, missing report or unexpected contract. Require
 `format` equal to `TokenForgeCatalogQuality`, integer `schemaVersion` 1,
 `passed` true, empty `findings` and the intended `baseline`, `candidate`,
 `asOf`, `maxAgeDays` and `exceptionsSha256` (null without a file). Compare

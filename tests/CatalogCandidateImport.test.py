@@ -76,9 +76,12 @@ class CatalogCandidateTests(unittest.TestCase):
     def observations(self):
         return {name: {'revision': OLD, 'checkedAt': TIME} for name in NAMES}
 
-    def test_policy_ingestion_stages_only_new_public_rows_and_is_idempotent(self):
-        self.verified['Applications'][VERIFIED]['AppId'] = VERIFIED
-        self.nonverified['Applications'][NONVERIFIED]['CatalogRecord']['AppId'] = NONVERIFIED
+    def policy_fixture(self, *, discovery_kind=True):
+        for app, row in ((VERIFIED, self.verified['Applications'][VERIFIED]),
+                         (NONVERIFIED, self.nonverified['Applications'][NONVERIFIED]['CatalogRecord'])):
+            row['AppId'] = app
+            if discovery_kind:
+                row['Records']['Discovery///']['Kind'] = 'Discovery'
         for stamp in self.nonverified['Upstream']:
             repo, branch, path = ingestion.SOURCES[stamp['source']]
             stamp['url'] = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
@@ -111,33 +114,54 @@ class CatalogCandidateTests(unittest.TestCase):
         def mock_project(command, **kwargs):
             return json.dumps(changed).encode() if command[0] == 'pwsh' else git_read(command, **kwargs)
 
-        with patch.object(subprocess, 'check_output', side_effect=mock_project):
-            result = ingestion.run(args)
-            self.assertEqual(result['stagedAppIds'], [NEW])
-            self.assertEqual(result['deferredCount'], 1)
-            candidate = result['candidate']
-            self.assertEqual(self.git('diff-tree', '--no-commit-id', '--name-only', '-r', candidate).stdout.strip(),
-                             'applications.non-verified.json')
-            new_doc = json.loads(self.git('show', f'{candidate}:applications.non-verified.json').stdout)
-            self.assertEqual(new_doc['Applications'][NEW]['Disposition'], 'Pending')
-            self.assertEqual(new_doc['Applications'][NONVERIFIED], self.nonverified['Applications'][NONVERIFIED])
-            self.assertEqual(hashlib.sha256((args.output / 'review.json').read_bytes()).hexdigest(),
-                             result['reviewSha256'])
-            remote = self.repo / 'remote.git'
-            subprocess.run(['git', 'init', '--bare', '--quiet', str(remote)], check=True)
-            self.git('push', str(remote), f'{parent}:{ingestion.publisher.DATA_REF}')
+        def collect(_stamps, output, _checked_at):
+            (output / 'microsoftApps.json').write_bytes(raw)
+            return observations
 
-            def collect(_stamps, output, _checked_at):
-                (output / 'microsoftApps.json').write_bytes(raw)
-                return observations
+        remote = self.repo / 'remote.git'
+        subprocess.run(['git', 'init', '--bare', '--quiet', str(remote)], check=True)
+        self.git('push', str(remote), f'{parent}:{ingestion.publisher.DATA_REF}')
+        self.enterContext(patch.object(subprocess, 'check_output', side_effect=mock_project))
+        self.enterContext(patch.object(ingestion.publisher, 'DATA_URL', str(remote)))
+        self.enterContext(patch.object(ingestion, 'collect', collect))
+        online = SimpleNamespace(repo=args.repo, baseline_commit=None, native=args.native,
+                                 observations=None, captures=None, output=self.repo / 'online', publish=True)
+        return args, online
 
-            online = SimpleNamespace(repo=args.repo, baseline_commit=None, native=args.native,
-                                     observations=None, captures=None, output=self.repo / 'online', publish=True)
-            with patch.object(ingestion.publisher, 'DATA_URL', str(remote)), patch.object(ingestion, 'collect', collect):
-                self.assertEqual(ingestion.run(online)['status'], 'Published')
-                self.assertEqual(ingestion.publisher.remote_tip(online.repo), candidate)
-                online.output = self.repo / 'again'
-                self.assertEqual(ingestion.run(online)['status'], 'NoChange')
+    def test_missing_prior_discovery_metadata_cannot_sign_off_or_publish(self):
+        offline, online = self.policy_fixture(discovery_kind=False)
+        for args in (offline, online):
+            with self.subTest(publish=args.publish), self.assertRaises(ingestion.publisher.QualityRefused):
+                ingestion.run(args)
+            for name in ('review.json', 'candidate.json', 'result.json'):
+                self.assertFalse((args.output / name).exists())
+            self.assertEqual(ingestion.publisher.remote_tip(args.repo), offline.baseline_commit)
+
+    def test_policy_ingestion_stages_only_new_public_rows_and_is_idempotent(self):
+        args, online = self.policy_fixture()
+        result = ingestion.run(args)
+        self.assertEqual(result['stagedAppIds'], [NEW])
+        self.assertEqual(result['deferredCount'], 1)
+        candidate = result['candidate']
+        self.assertEqual(self.git('diff-tree', '--no-commit-id', '--name-only', '-r', candidate).stdout.strip(),
+                         'applications.non-verified.json')
+        new_doc = json.loads(self.git('show', f'{candidate}:applications.non-verified.json').stdout)
+        self.assertEqual(new_doc['Applications'][NEW]['Disposition'], 'Pending')
+        self.assertEqual(new_doc['Applications'][NONVERIFIED], self.nonverified['Applications'][NONVERIFIED])
+        self.assertEqual(hashlib.sha256((args.output / 'review.json').read_bytes()).hexdigest(),
+                         result['reviewSha256'])
+        published = ingestion.run(online)
+        self.assertEqual(published['status'], 'Published')
+        self.assertEqual(result['quality'], published['quality'])
+        self.assertEqual(result['quality']['blocking'], {})
+        self.assertTrue(result['quality']['unresolvedInherited'])
+        self.assertEqual(ingestion.publisher.remote_tip(online.repo), candidate)
+        online.output = self.repo / 'again'
+        with patch.object(ingestion.publisher, 'publication_quality', side_effect=AssertionError):
+            unchanged = ingestion.run(online)
+        self.assertEqual(unchanged['status'], 'NoChange')
+        self.assertNotIn('quality', unchanged)
+        self.assertFalse((online.output / 'candidate.json').exists())
         args.publish, args.output = True, self.repo / 'must-not-exist'
         with self.assertRaisesRegex(ValueError, 'Publication requires captures'):
             ingestion.run(args)

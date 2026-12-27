@@ -58,6 +58,10 @@ class PublicIngestion(unittest.TestCase):
             doc = dict(Format='TokenForge' + kind, SchemaVersion=version, Applications={})
             if kind == 'NonVerifiedApplications':
                 doc['Upstream'] = stamps
+                # A real split baseline must have a nonempty claim ledger.
+                seed = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+                doc['Applications'][seed] = {'Disposition': 'Pending', 'CatalogRecord': {
+                    'AppId': seed, 'Records': {'Discovery///': {'Kind': 'Discovery', 'Attributes': {}}}}}
             save(self.repo / (filename + '.json'), doc)
         subprocess.check_call([*self.git, 'add', '.'])
         subprocess.check_call([*self.git, 'commit', '-qm', 'Synthetic baseline'])

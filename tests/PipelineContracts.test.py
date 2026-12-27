@@ -110,7 +110,8 @@ class PipelineContracts(unittest.TestCase):
         summary = json.loads(result.stdout)
         self.assertEqual((summary['code'], summary['exitStatus']), ('Success', 0))
         self.assertTrue(summary['python'])
-        self.assertEqual(len(summary['suites']), 17)
+        self.assertEqual(len(summary['suites']), 18)
+        self.assertIn('CatalogQualityGates.test.py', {s['name'] for s in summary['suites']})
         for key in ('passed', 'failed', 'skipped'):
             self.assertEqual(summary[key], sum(suite[key] for suite in summary['suites']))
         self.assertEqual(summary['failed'], 0)

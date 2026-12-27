@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -29,7 +30,7 @@ class Payloads(unittest.TestCase):
         self.source = root / "source"
         self.paths = {"native_archive": root / "native.tar.gz", "module_zip": root / "module.zip",
                       "wheel": root / "catalog.whl", "nupkg": root / "catalog.nupkg"}
-        self.pin = {"sourceRevision": "a" * 40}
+        self.pin = {"sourceRevision": "a" * 40, "nugetVersion": "1.2.3-local"}
         self.runtime = "src/TokenForge/lib/net10.0/TokenForge.Credentials.dll"
         self.module = "src/TokenForge/TokenForge.psm1"
         self.python = "tokenforge_catalog.py"
@@ -52,7 +53,9 @@ class Payloads(unittest.TestCase):
 
     @staticmethod
     def nuspec(commit):
-        return (f'<package xmlns="urn:fixture"><metadata><repository type="git" commit="{commit}"/>'
+        return ('<package xmlns="urn:fixture"><metadata>'
+                '<id>TokenForge.Catalog</id><version>1.2.3-local</version>'
+                f'<repository type="git" commit="{commit}"/>'
                 '</metadata></package>').encode()
 
     def read_payloads(self):
@@ -92,6 +95,23 @@ class Payloads(unittest.TestCase):
                                   ("wheel", self.python, "WheelSourceMismatch")):
             with self.subTest(package=key), patch.dict(self.members[key], {name: b"changed"}):
                 with self.assertRaisesRegex(driver.Rejected, f"^{reason}$"):
+                    self.read_payloads()
+
+    def test_nuget_identity_must_be_exact_and_unambiguous(self):
+        name = "TokenForge.Catalog.nuspec"
+        spec = self.members["nupkg"][name]
+        for field, expected, other, reason in (
+            ("id", "TokenForge.Catalog", "tokenforge.catalog", "NuGetIdMismatch"),
+            ("version", self.pin["nugetVersion"], "1.2.3-LOCAL", "NuGetVersionMismatch"),
+        ):
+            element = f"<{field}>{expected}</{field}>".encode()
+            for replacement in (other, expected + " ", ""):
+                with self.subTest(field=field, value=replacement), self.assertRaisesRegex(driver.Rejected, reason):
+                    self.members["nupkg"][name] = spec.replace(expected.encode(), replacement.encode())
+                    self.read_payloads()
+            for count in (0, 2):
+                with self.subTest(field=field, count=count), self.assertRaisesRegex(driver.Rejected, reason):
+                    self.members["nupkg"][name] = spec.replace(element, element * count)
                     self.read_payloads()
 
     def test_nuget_commit_mismatch(self):
@@ -220,7 +240,7 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(driver.Rejected):
                 driver.preset_summary(json.dumps(row | changes), "OfflineCatalog")
 
-    def test_failed_upgrade_probes_original_installation_again(self):
+    def failed_rehearsal(self, failure, *, fail_rollback=False, change_originals=False):
         probes = []
 
         def stage(env, root, directory, pin, row):
@@ -234,11 +254,29 @@ class Qualification(unittest.TestCase):
             if "probe" in command:
                 active = command[-2]
                 probes.append((active / "native/tokenforge").read_text())
-                if probes[-1] == "candidate":
+                if failure == "upgrade" and probes[-1] == "candidate":
                     raise subprocess.CalledProcessError(7, command, stderr=b"synthetic-private-marker")
+                if len(probes) > 1 and probes[-1] == "baseline":
+                    if change_originals:
+                        artifacts = self.pins["candidate"]["artifacts"]
+                        (self.work / "candidate" / artifacts["wheel"]["file"]).write_bytes(b"changed")
+                    if fail_rollback:
+                        raise driver.Rejected("SyntheticRollbackFailure")
                 return json.dumps({"manifestSha256": "1" * 64, "version": "1.0.0"})
             if "install" in command:
+                if failure == "candidateInstall" and cwd.parent.name == "candidate":
+                    raise subprocess.CalledProcessError(8, command)
                 return b""
+            if "-Preset" in command:
+                name = command[command.index("-Preset") + 1]
+                if failure == name:
+                    summary = {"code": "TestsFailed", "failed": 2, "failedTests": [
+                        {"file": "NativeStorage.Tests.ps1", "line": 27, "extra": "omit"},
+                        {"file": "/absolute/Private.Tests.ps1", "line": 1},
+                    ]}
+                    raise subprocess.CalledProcessError(9, command, output=json.dumps(summary))
+                return json.dumps(dict(preset=name, platform="linux", code="Success", pester="6.2.0",
+                                       passed=1, failed=0, skipped=0, containersfailed=0))
             self.assertEqual(command, ("true",))
 
         self.addCleanup(os.umask, os.umask(0o077))
@@ -246,12 +284,55 @@ class Qualification(unittest.TestCase):
                 patch.object(driver, "environment", return_value={}), patch.object(driver, "offline", offline), \
                 patch.object(driver, "installed_modes", return_value=[]):
             self.assertEqual(driver.main(), 1)
+        report = json.loads(self.report.read_bytes())
+        self.assertEqual(report["outcome"], "failed")
+        return report, probes
+
+    def test_failed_upgrade_probes_original_installation_again(self):
+        report, probes = self.failed_rehearsal("upgrade")
         self.assertEqual(probes, ["baseline", "candidate", "baseline"])
-        checks = json.loads(self.report.read_bytes())["checks"]
+        checks = report["checks"]
         self.assertEqual(checks["upgrade"]["exitCode"], 7)
         self.assertEqual(checks["rollback"]["status"], "passed")
+        self.assertEqual(checks["originals"]["status"], "passed")
         self.assertEqual(checks["OfflineCatalog"]["status"], "notRun")
         self.assertNotIn("synthetic-private-marker", self.report.read_text())
+
+    def test_failed_candidate_install_still_rechecks_originals(self):
+        report, probes = self.failed_rehearsal("candidateInstall")
+        self.assertEqual(probes, ["baseline", "baseline"])
+        self.assertEqual(report["checks"]["candidateInstall"]["exitCode"], 8)
+        self.assertEqual(report["checks"]["originals"]["status"], "passed")
+
+    def test_failed_rollback_alone_still_rechecks_originals(self):
+        report, _ = self.failed_rehearsal(None, fail_rollback=True)
+        self.assertEqual(report["checks"]["rollback"]["reason"], "SyntheticRollbackFailure")
+        self.assertEqual(report["checks"]["originals"]["status"], "passed")
+
+    def test_originals_checks_every_input_after_tool_mismatch(self):
+        args = SimpleNamespace(baseline=self.work / "baseline", candidate=self.work / "candidate")
+        report = {"pins": self.pins, "checks": {"originals": {}}, "toolSha256": dict.fromkeys(driver.TOOLS, "0" * 64)}
+        (args.baseline / self.pins["baseline"]["artifacts"]["native_archive"]["file"]).unlink()
+        (args.candidate / self.pins["candidate"]["artifacts"]["nupkg"]["file"]).write_bytes(b"changed")
+        with patch.object(driver, "digest", wraps=driver.digest) as digest, \
+                self.assertRaisesRegex(driver.Rejected, "QualificationToolChanged"):
+            driver.verify_originals(args, report)
+        self.assertEqual(digest.call_count, 9)  # Two tools and all seven surviving packages.
+        self.assertCountEqual(report["checks"]["originals"]["mismatches"],
+                              ["driver", "helper", "baseline.native_archive", "candidate.nupkg"])
+
+    def test_preset_rollback_and_original_failures_remain_independent(self):
+        report, _ = self.failed_rehearsal("ReleaseReadiness", fail_rollback=True, change_originals=True)
+        self.assertEqual(report["error"], "CalledProcessError")
+        checks = report["checks"]
+        self.assertEqual(checks["ReleaseReadiness"], {
+            "status": "failed", "exitCode": 9, "reason": "TestsFailed", "failed": 2,
+            "failedTests": [{"file": "NativeStorage.Tests.ps1", "line": 27}],
+        })
+        self.assertEqual(checks["rollback"]["reason"], "SyntheticRollbackFailure")
+        self.assertEqual(checks["originals"], {
+            "status": "failed", "reason": "OriginalChanged", "mismatches": ["candidate.wheel"],
+        })
 
 
 if __name__ == "__main__":

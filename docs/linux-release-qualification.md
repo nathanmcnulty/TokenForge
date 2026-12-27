@@ -50,6 +50,7 @@ Require exit status 0, a complete schema version 1 report, scope
 A missing, partial or failed report gives no clearance. A successful rollback
 after an error still leaves the run failed. Check `checks` for the first
 failure and any subsequent rollback failure. Unreached checks say `notRun`.
+Failed presets retain test filenames and line numbers when available.
 Child logs and absolute input paths are excluded.
 
 Compare `toolSha256.driver` and `toolSha256.helper` against the reviewed
@@ -68,8 +69,11 @@ even when both runs use identical packages.
 1. Compare `pins` with the recorded Git trees and observed SHA-256 values in
    `baselinePins` and `candidatePins`. The runner checks private copies before
    installation, compares packaged module sources and the Python module with
-   Git exports, checks the two bundled runtime DLLs agree, and checks a NuGet
-   repository commit when present. The manifest remains the trust anchor for
+   Git exports and checks the two bundled runtime DLLs agree. Before restore,
+   the NuGet package must declare exactly one metadata ID of
+   `TokenForge.Catalog` and one version matching that role's `nugetVersion`.
+   Comparisons preserve case and whitespace. A repository commit, when
+   present, must match `sourceRevision`. The manifest remains the trust anchor for
    the compiled bytes. These checks cannot prove build provenance.
 2. Both installs use the pinned `tests/InstalledCatalog.test.py` harness.
    Caller-labelled, trusted and tamper-refusal modes must complete through
@@ -84,8 +88,12 @@ even when both runs use identical packages.
 4. While the candidate is selected, fresh PowerShell processes run
    `OfflineCatalog` and `ReleaseReadiness`. The latter includes the release
    guard tests. Skips, zero passes, failed containers and missing harness
-   results fail qualification. After rollback, `originals` rechecks the eight
-   input digests.
+   results fail qualification.
+5. Once both package sets are staged, `originals` checks both scripts and
+   all eight packages even if installation, a probe, a preset or rollback
+   fails. It runs after any rollback attempt. Missing, unreadable or changed
+   files appear by logical name in `checks.originals.mismatches`. The report
+   keeps the first error and records rollback and integrity results separately.
 
 The report's `unavailableGates` and `limitations` still apply after a pass.
 This rehearsal covers side-by-side activation with synthetic data. It leaves

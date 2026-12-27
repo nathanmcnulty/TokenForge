@@ -1,6 +1,6 @@
 """Qualify two trusted local Linux x64 releases offline and rehearse a rollback."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
@@ -18,7 +18,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER = ROOT / "tests/LinuxReleaseInstall.py"
+TOOLS = {"driver": Path(__file__).resolve(), "helper": ROOT / "tests/LinuxReleaseInstall.py"}
 ROLES = ("baseline", "candidate")
 FORMATS = {"native_archive": ".tar.gz", "module_zip": ".zip", "wheel": ".whl", "nupkg": ".nupkg"}
 PRESETS = ("OfflineCatalog", "ReleaseReadiness")
@@ -65,10 +65,6 @@ def parse_pins(data):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def tool_digests():
-    return {"driver": digest(Path(__file__)), "helper": digest(HELPER)}
 
 
 def environment(work, pester):
@@ -151,7 +147,13 @@ def payloads(paths, source, pin):
                 expected[f"venv/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages/{name}"] = value
             else:
                 spec = ET.fromstring(archive.read("TokenForge.Catalog.nuspec"))
-                repo = spec.find(".//{*}repository")
+                metadata = spec.findall("{*}metadata")
+                require(len(metadata) == 1, "InvalidNuGetMetadata")
+                for field, value, reason in (("id", "TokenForge.Catalog", "NuGetIdMismatch"),
+                                             ("version", pin["nugetVersion"], "NuGetVersionMismatch")):
+                    nodes = metadata[0].findall("{*}" + field)
+                    require(len(nodes) == 1 and len(nodes[0]) == 0 and nodes[0].text == value, reason)
+                repo = metadata[0].find("{*}repository")
                 if repo is not None and "commit" in repo.attrib:
                     require(repo.attrib["commit"] == pin["sourceRevision"], "NuGetSourceMismatch")
                 dll = "TokenForge.Catalog.dll"
@@ -225,20 +227,60 @@ def check(report, name):
                             row[key] = summary[key]
                     if summary.get("code") in ("SetupFailed", "TestsFailed", "NoTestsExecuted"):
                         row["reason"] = summary["code"]
+                    locations = summary.get("failedTests")
+                    if isinstance(locations, list):
+                        row["failedTests"] = [
+                            {"file": item["file"], "line": item["line"]} for item in locations[:32]
+                            if isinstance(item, dict) and isinstance(item.get("file"), str)
+                            and re.fullmatch(r"[A-Za-z0-9_.-]+\.Tests\.ps1", item["file"])
+                            and type(item.get("line")) is int and item["line"] > 0
+                        ]
                 except (ValueError, AttributeError, TypeError):
                     pass
         raise
     row["status"] = "passed"
 
 
+@contextmanager
+def finalize(action, *args):
+    """Each action records its own check. Keep the first failure if cleanup also fails."""
+    try:
+        yield
+    except BaseException:
+        with suppress(Exception):
+            action(*args)
+        raise
+    else:
+        action(*args)
+
+
+def verify_originals(args, report):
+    with check(report, "originals") as row:
+        files = {name: (path, report["toolSha256"][name]) for name, path in TOOLS.items()}
+        for role in ROLES:
+            for key, item in report["pins"][role]["artifacts"].items():
+                files[f"{role}.{key}"] = (getattr(args, role) / item["file"], item["sha256"])
+        mismatches = []
+        for name, (path, expected) in files.items():
+            try:
+                if not path.is_symlink() and path.is_file() and digest(path) == expected:
+                    continue
+            except OSError:
+                pass
+            mismatches.append(name)
+        if mismatches:
+            row["mismatches"] = mismatches
+            raise Rejected("QualificationToolChanged" if TOOLS.keys() & mismatches else "OriginalChanged")
+
+
 def qualify(args, report, work):
     with check(report, "inputs"):
-        report["toolSha256"] = tool_digests()
+        report["toolSha256"] = {name: digest(path) for name, path in TOOLS.items()}
         require(platform.system() == "Linux" and platform.machine() == "x86_64", "LinuxX64Required")
         pins = parse_pins(args.pins.read_bytes())
         report["pins"] = pins
-        helper = work / HELPER.name
-        shutil.copyfile(HELPER, helper)
+        helper = work / TOOLS["helper"].name
+        shutil.copyfile(TOOLS["helper"], helper)
         require(digest(helper) == report["toolSha256"]["helper"], "QualificationToolChanged")
     with check(report, "isolation"):
         env = environment(work, args.pester_manifest.resolve())
@@ -280,24 +322,18 @@ def qualify(args, report, work):
             if step == "rollback":
                 require(row["version"] == first["version"], "RollbackVersionMismatch")
 
-    install("baseline")
-    switch("baseline", "activate")
-    try:
-        install("candidate")
-        switch("candidate", "upgrade")
-        for name in PRESETS:
-            with check(report, name) as row:
-                output = offline(env, work / "candidate/source", "pwsh", "-NoProfile", "-NonInteractive",
-                                 "-File", "scripts/Invoke-TokenForgeLocalValidation.ps1", "-Preset", name,
-                                 "-NativeExecutable", active.resolve(strict=True) / "native/tokenforge")
-                row.update(preset_summary(output, name))
-    finally:
-        switch("baseline", "rollback")
-    with check(report, "originals"):
-        require(tool_digests() == report["toolSha256"], "QualificationToolChanged")
-        for role in ROLES:
-            for item in pins[role]["artifacts"].values():
-                require(digest(getattr(args, role) / item["file"]) == item["sha256"], "OriginalChanged")
+    with finalize(verify_originals, args, report):
+        install("baseline")
+        switch("baseline", "activate")
+        with finalize(switch, "baseline", "rollback"):
+            install("candidate")
+            switch("candidate", "upgrade")
+            for name in PRESETS:
+                with check(report, name) as row:
+                    output = offline(env, work / "candidate/source", "pwsh", "-NoProfile", "-NonInteractive",
+                                     "-File", "scripts/Invoke-TokenForgeLocalValidation.ps1", "-Preset", name,
+                                     "-NativeExecutable", active.resolve(strict=True) / "native/tokenforge")
+                    row.update(preset_summary(output, name))
 
 
 def main():

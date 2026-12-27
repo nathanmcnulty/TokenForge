@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+from io import StringIO
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,232 @@ def application(app_id=APP_ID):
 
 def excluded(app_id=APP_ID, disposition='Pending'):
     return {'CatalogRecord': application(app_id), 'Disposition': disposition}
+
+
+class LegacyEmptyReview(unittest.TestCase):
+    """Only synthetic files. No repository, signing key or live worker is needed."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.state = root / 'state'
+        self.journal = root / 'journal'
+        self.run_dir = self.state / '20260101T000000Z-empty'
+        for directory in (self.state, self.journal, self.run_dir):
+            directory.mkdir(mode=0o700)
+        self.config = root / 'config.json'
+        self.write(self.config, {
+            'tenantId': APP_ID, 'clientId': OTHER_APP_ID, 'principalName': 'fixture@example.test',
+            'redirectUri': 'https://login.microsoftonline.com/common/oauth2/nativeclient',
+            'modulePath': '/unused', 'portalModulePath': '/unused', 'dependencyLockPath': '/unused',
+            'passkeyPath': '/unused', 'issueNodeId': 'fixture', 'issuer': 'fixture'})
+        self.args = SimpleNamespace(repo=root / 'unused', config=self.config, state=self.state, journal=self.journal,
+                                    resolve_legacy_empty=self.run_dir.name, note='Private fixture decision')
+        self.audit = self.state / f'.legacy-empty-review-{self.run_dir.name}.json'
+        self.issue = self.run_dir / 'issue.json'
+        self.readback = self.run_dir / 'readback.json'
+        self.draft = self.run_dir / 'reviewed-draft.json'
+        self.write(self.issue, {'issue': {
+            'number': 151, 'html_url': 'https://github.com/nathanmcnulty/TokenForge/issues/151',
+            'node_id': 'fixture', 'updated_at': '2026-01-01T00:00:00Z',
+            'body': '<!-- tokenforge-signin-review:v3 -->\n'
+                    f'- `{APP_ID}` | sign-in | audience unknown | publisher unknown'}})
+        self.write(self.readback, {'checkedAt': '2026-01-01T00:00:01+00:00', 'catalogCommit': 'a' * 40,
+                                   'issue': 151, 'rows': [], 'failure': 'LookupFailed'})
+        self.write(self.draft, {'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1,
+                                'issue': 151, 'issuer': 'fixture', 'records': []})
+        self.pin()
+        self.enterContext(patch.object(subprocess, 'Popen', side_effect=AssertionError))
+        self.enterContext(patch.object(auto_publisher.lab, 'read_queue', side_effect=AssertionError))
+        self.tip = self.enterContext(patch.object(auto_publisher.publisher, 'remote_tip', return_value='a' * 40))
+
+    @staticmethod
+    def write(path, document):
+        auto_publisher.lab.write_json(path, document, replace=True)
+
+    def pin(self):
+        self.args.readback_sha256 = hashlib.sha256(self.readback.read_bytes()).hexdigest()
+        self.args.issue_sha256 = hashlib.sha256(self.issue.read_bytes()).hexdigest()
+        self.args.draft_sha256 = hashlib.sha256(self.draft.read_bytes()).hexdigest()
+
+    def flags(self):
+        return ['--resolve-legacy-empty', self.run_dir.name, '--readback-sha256', self.args.readback_sha256,
+                '--issue-sha256', self.args.issue_sha256, '--draft-sha256', self.args.draft_sha256,
+                '--note', self.args.note]
+
+    def invoke(self, flags, code=0):
+        options = ['--repo', str(self.args.repo), '--config', str(self.config), '--state', str(self.state),
+                   '--journal', str(self.journal)]
+        with (patch.object(sys, 'argv', ['publisher', *options, *flags]), patch.object(os, 'umask'),
+              patch.object(sys, 'stdout', StringIO()) as out, patch.object(sys, 'stderr', StringIO()) as err):
+            if code:
+                with self.assertRaises(SystemExit) as result:
+                    auto_publisher.main()
+                self.assertEqual(result.exception.code, code)
+            else:
+                auto_publisher.main()
+        for private in (self.args.note, str(self.state), APP_ID):
+            self.assertNotIn(private, out.getvalue() + err.getvalue())
+        return json.loads(out.getvalue()) if out.getvalue() else {}
+
+    def test_offline_acknowledgement_retry_and_preflight(self):
+        def snapshot(directory):
+            return {p: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino)
+                    for p in directory.rglob('*') if p.is_file()}
+
+        before = snapshot(self.run_dir)
+        report = self.invoke(['--preflight'], 2)
+        self.assertEqual(report['runs'], [{'run': self.run_dir.name, 'reason': 'UnboundPartial'}])
+        self.tip.reset_mock()
+        result = self.invoke(self.flags())
+        self.assertEqual(result['status'], 'Acknowledged')
+        audit = json.loads(self.audit.read_bytes())
+        self.assertEqual(audit['note'], self.args.note)
+        self.assertEqual(audit['pins'], {p.name: hashlib.sha256(raw).hexdigest() for p, (raw, _, _) in before.items()})
+        self.assertEqual(self.audit.stat().st_mode & 0o777, 0o600)
+        after = snapshot(self.state)
+        self.assertEqual(self.invoke(self.flags()), dict(result, status='AlreadyAcknowledged'))
+        self.invoke(self.flags()[:-1] + ['another reason'], 1)
+        self.tip.assert_not_called()
+        report = self.invoke(['--preflight'])
+        self.assertEqual(report['status'], 'Clear')
+        self.assertEqual(report['runs'] + report['partialRuns'], [])
+        self.assertEqual(report['acknowledgedRuns'], [{'run': self.run_dir.name, 'reviewedAt': audit['reviewedAt']}])
+        self.assertEqual(before, snapshot(self.run_dir))
+        self.assertEqual(after, snapshot(self.state))
+        self.assertFalse(list(self.journal.iterdir()))
+        base = SimpleNamespace(commit='a' * 40)
+        evidence = auto_publisher.collect_evidence(self.state, auto_publisher.lab.load_config(self.config),
+                                                    base, {APP_ID}, datetime.now(timezone.utc))
+        self.assertEqual(evidence, ({}, {}, {}, {}))
+
+    def test_review_is_scoped_and_cannot_hide_independent_blockers(self):
+        self.invoke(self.flags())
+        other = self.state / '20260101T000000Z-other'
+        other.mkdir(mode=0o700)
+        for path in self.run_dir.iterdir():
+            self.write(other / path.name, json.loads(path.read_bytes()))
+        self.tip.side_effect = OSError
+        report = self.invoke(['--preflight'], 2)
+        self.assertEqual(report['reason'], 'RemoteTipUnavailable')
+        self.assertEqual(report['runs'], [{'run': other.name, 'reason': 'UnboundPartial'}])
+        self.assertEqual(report['acknowledgedRuns'][0]['run'], self.run_dir.name)
+        copy = self.state / f'.legacy-empty-review-{other.name}.json'
+        self.write(copy, json.loads(self.audit.read_bytes()))
+        self.assertEqual(self.invoke(['--preflight'], 2)['runs'],
+                         [{'run': other.name, 'reason': 'InvalidLegacyEmptyReview'}])
+
+    def test_changed_run_cannot_be_reacknowledged_or_downgraded_to_bound_partial(self):
+        self.invoke(self.flags())
+        audit = self.audit.read_bytes()
+        self.issue.write_bytes(self.issue.read_bytes() + b' ')
+        self.pin()
+        self.invoke(self.flags(), 1)
+        self.write(self.readback, dict(json.loads(self.readback.read_bytes()), selectedAppIds=[APP_ID],
+                                       completedCount=0, issueSha256=self.args.issue_sha256))
+        self.pin()
+        self.invoke(self.flags(), 1)
+        report = self.invoke(['--preflight'], 2)
+        self.assertEqual(report['runs'], [{'run': self.run_dir.name, 'reason': 'InvalidLegacyEmptyReview'}])
+        self.assertEqual(report['acknowledgedRuns'] + report['partialRuns'], [])
+        self.assertEqual(self.audit.read_bytes(), audit)
+
+    def test_cli_requires_explicit_mode_note_and_exact_pins(self):
+        flags = self.flags()
+        for invalid in (flags[2:], flags[:-2], flags[:-1] + [' '], flags[:-1] + ['x' * 1001],
+                        flags[:2] + flags[4:], flags[:3] + ['abc'] + flags[4:], flags + ['--preflight'],
+                        flags + ['--publish'], flags + ['--resolution', 'confirmed'],
+                        flags + ['--resolve-reconciliation', 'review-fixture']):
+            self.invoke(invalid, 2)
+        for index in (3, 5, 7):
+            self.invoke(flags[:index] + ['0' * 64] + flags[index + 1:], 1)
+        self.invoke([flags[0], '../' + flags[1], *flags[2:]], 1)
+        with auto_publisher.lab.worker_lock(self.state):
+            self.invoke(flags, 1)
+        self.tip.assert_not_called()
+        self.assertFalse(self.audit.exists())
+
+    def test_registration_interlock_before_and_after_review(self):
+        marker = self.state / 'registration-pending.json'
+        marker.symlink_to('missing')
+        self.invoke(self.flags(), 1)
+        self.assertFalse(self.audit.exists())
+        self.assertTrue(marker.is_symlink())
+        marker.unlink()
+        self.invoke(self.flags())
+        marker.write_bytes(b'{')
+        self.invoke(self.flags(), 1)
+        report = self.invoke(['--preflight'], 2)
+        self.assertTrue(report['registrationPending'])
+        self.assertEqual(report['status'], 'Blocked')
+        self.assertEqual(len(report['acknowledgedRuns']), 1)
+        self.assertEqual(marker.read_bytes(), b'{')
+
+    def test_ineligible_even_with_matching_pins(self):
+        for path, changes in (
+                (self.readback, {'rows': [{'appId': APP_ID, 'outcome': 'Missing', 'audience': None}]}),
+                (self.readback, {'failure': 'RegistrationUncertain'}), (self.readback, {'failure': None}),
+                (self.readback, {'selectedAppIds': [APP_ID], 'completedCount': 0,
+                                 'issueSha256': self.args.issue_sha256}),
+                (self.readback, {'issue': 151.0}), (self.issue, {'issue': {}}),
+                (self.draft, {'schemaVersion': True}), (self.draft, {'records': [{}]})):
+            with self.subTest(file=path.name, changes=changes):
+                original = path.read_bytes()
+                self.write(path, json.loads(original) | changes)
+                self.pin()
+                self.invoke(self.flags(), 1)
+                self.assertFalse(self.audit.exists())
+                path.write_bytes(original)
+        self.tip.assert_not_called()
+
+    def test_missing_corrupt_or_changed_receipts(self):
+        for reviewed in (False, True):
+            if reviewed:
+                self.invoke(self.flags())
+            for path in (self.readback, self.issue, self.draft):
+                original = path.read_bytes()
+                for raw in (None, b'{', original + b' '):
+                    with self.subTest(reviewed=reviewed, file=path.name, missing=raw is None):
+                        if raw is None:
+                            path.unlink()
+                        else:
+                            path.write_bytes(raw)
+                        self.invoke(self.flags(), 1)
+                        report = self.invoke(['--preflight'], 2)
+                        self.assertEqual(report['acknowledgedRuns'], [])
+                        if raw is None:
+                            self.assertEqual(report['runs'][0]['reason'], 'IncompleteRun')
+                        self.assertEqual(self.audit.exists(), reviewed)
+                        path.write_bytes(original)
+                        path.chmod(0o600)
+
+    def test_review_tampering_unsafe_paths_and_orphans(self):
+        self.invoke(self.flags())
+        original = self.audit.read_bytes()
+        for changes in ({'run': 'other'}, {'pins': {}}, {'note': 'edited'}, {'reviewedAt': 'bad'},
+                        {'note': ''}, {'extra': True}, {'sha256': '0' * 64}, None):
+            with self.subTest(changes=changes):
+                if changes is None:
+                    self.audit.write_bytes(b'{')
+                else:
+                    self.write(self.audit, json.loads(original) | changes)
+                damaged = self.audit.read_bytes()
+                self.invoke(self.flags(), 1)
+                self.assertEqual(self.audit.read_bytes(), damaged)
+                report = self.invoke(['--preflight'], 2)
+                self.assertEqual(report['runs'], [{'run': self.run_dir.name, 'reason': 'InvalidLegacyEmptyReview'}])
+                self.assertFalse(report['acknowledgedRuns'])
+        self.audit.write_bytes(original)
+        self.audit.chmod(0o644)
+        self.invoke(['--preflight'], 2)
+        self.audit.unlink()
+        self.audit.symlink_to('missing')
+        self.invoke(self.flags(), 1)
+        self.invoke(['--preflight'], 2)
+        self.audit.unlink()
+        self.audit.write_bytes(original)
+        self.audit.chmod(0o600)
+        self.run_dir.rename(self.journal / 'moved')
+        self.assertFalse(self.invoke(['--preflight'], 2)['acknowledgedRuns'])
 
 
 class PublicCatalogPublication(unittest.TestCase):

@@ -27,6 +27,7 @@ lab = load_tool('Invoke-TokenForgeLabAppIdReview.py')
 staging = load_tool('Stage-TokenForgePublicCatalogUpdate.py')
 publisher, reviewer = staging.publisher, staging.reviewer
 RUN_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_-]+')
+REVIEW_PREFIX = '.legacy-empty-review-'
 CONTRARY_OUTCOMES = {'OwnerOutsideRegistry', 'ManagedIdentity', 'OtherPrincipalType'}
 
 
@@ -53,7 +54,7 @@ def read_private(path):
     return document, digest
 
 
-def read_run(run, config, now, *, index=None):
+def read_run(run, config, now, *, index=None, empty_pins=None):
     receipt, digest = read_private(run / 'readback.json')
     fields = {'checkedAt', 'catalogCommit', 'issue', 'rows', 'failure'}
     selection = {'selectedAppIds', 'completedCount', 'issueSha256'}
@@ -85,30 +86,42 @@ def read_run(run, config, now, *, index=None):
         raise ValueError('Invalid worker selection')
     lab.validate_rows({'rows': rows, 'failure': None if legacy else failure}, selected)
 
+    pins = {'readback.json': digest}
+    reviewable = (empty_pins is not None and legacy and failure == 'LookupFailed' and not rows
+                  and type(receipt['issue']) is int and receipt['checkedAt'] == checked.isoformat())
     incomplete = None
     if (run / 'issue.json').exists():
-        snapshot, issue_pin = read_private(run / 'issue.json')
+        snapshot, pins['issue.json'] = read_private(run / 'issue.json')
         historical, updated, _ = reviewer.read_snapshot(snapshot, lab.ISSUE)
         if (snapshot['issue'].get('node_id') != config['issueNodeId']
                 or updated.replace(tzinfo=timezone.utc) > checked or not set(selected) <= historical.keys()
-                or (not legacy and receipt['issueSha256'] != issue_pin)):
+                or (not legacy and receipt['issueSha256'] != pins['issue.json'])):
             raise ValueError('Readback selection does not match its queued candidates')
+        if reviewable:
+            reviewable = (snapshot.keys() == {'issue'} and bool(historical)
+                          and snapshot['issue'].keys() == {'number', 'html_url', 'node_id', 'updated_at', 'body'}
+                          and type(snapshot['issue']['number']) is int)
     else:
         incomplete = 'IncompleteRun'
     records = lab.draft_records(rows, digest, checked.date().isoformat())
     if (run / 'reviewed-draft.json').exists():
-        draft, draft_pin = read_private(run / 'reviewed-draft.json')
+        draft, pins['reviewed-draft.json'] = read_private(run / 'reviewed-draft.json')
         expected = {'format': 'TokenForgeReviewedAppIdEvidence', 'schemaVersion': 1,
                     'issue': lab.ISSUE, 'issuer': config['issuer'], 'records': records}
         if draft != expected:
             raise ValueError('Worker draft disagrees with its exact readback')
+        if reviewable:
+            reviewable = type(draft['schemaVersion']) is int and type(draft['issue']) is int
     else:
         incomplete = 'IncompleteRun'
-    if legacy and failure:
+    # A missing snapshot or draft takes precedence over the legacy failure.
+    if legacy and failure and not incomplete:
         incomplete = 'UnboundPartial'
+        if empty_pins is not None and reviewable:
+            empty_pins.update(pins)
     if index is not None and not incomplete and not failure:
         index[run.name] = {
-            'pins': {'readback.json': digest, 'issue.json': issue_pin, 'reviewed-draft.json': draft_pin},
+            'pins': pins,
             'summary': {key: receipt[key] for key in ('checkedAt', 'catalogCommit', 'rows')}}
     return receipt, digest, checked, records, incomplete
 
@@ -385,23 +398,93 @@ def reconcile(repo, journal, tip):
     return unresolved or recovered
 
 
+def legacy_review(run, pins, reviewed_at, note):
+    audit = {'format': 'TokenForgeLegacyEmptyReviewV1', 'run': run.name, 'pins': pins,
+             'reviewedAt': reviewed_at, 'note': note}
+    audit['sha256'] = hashlib.sha256(publisher.canonical_json(audit)).hexdigest()
+    return audit
+
+
+def read_legacy_review(path, run, pins, checked, now):
+    audit, digest = read_private(path)
+    stamp, note = audit['reviewedAt'], audit['note']
+    reviewed = datetime.fromisoformat(stamp)
+    if (not pins or reviewed.utcoffset() != timezone.utc.utcoffset(None)
+            or not checked <= reviewed <= now or stamp != reviewed.isoformat()
+            or not isinstance(note, str) or not 1 <= len(note) <= 1000 or note != note.strip()):
+        raise ResolutionRefused('Invalid legacy empty review')
+    expected = legacy_review(run, pins, stamp, note)
+    if digest != hashlib.sha256(publisher.canonical_json(expected)).hexdigest():
+        raise ResolutionRefused('Invalid legacy empty review')
+    return audit
+
+
+def resolve_legacy_empty(args):
+    name, note = args.resolve_legacy_empty, args.note.strip()
+    if not RUN_NAME.fullmatch(name) or not 1 <= len(note) <= 1000:
+        raise ResolutionRefused('Invalid run or note')
+    config = lab.load_config(args.config)
+    state = lab.private_path(args.state, directory=True)
+    with lab.worker_lock(state):
+        if 'registration-pending.json' in os.listdir(state):
+            raise ResolutionRefused('Registration pending')
+        run = lab.private_path(state / name, directory=True)
+        now = datetime.now(timezone.utc)
+        pins = {}
+        _, _, checked, _, _ = read_run(run, config, now, empty_pins=pins)
+        if pins != {'readback.json': args.readback_sha256, 'issue.json': args.issue_sha256,
+                    'reviewed-draft.json': args.draft_sha256}:
+            raise ResolutionRefused('Expected a complete legacy empty lookup failure matching all three pins')
+        path = state / f'{REVIEW_PREFIX}{name}.json'
+        if os.path.lexists(path):
+            audit = read_legacy_review(path, run, pins, checked, now)
+            if audit['note'] != note:
+                raise ResolutionRefused('Existing review has a different note')
+            status = 'AlreadyAcknowledged'
+        else:
+            audit = legacy_review(run, pins, now.isoformat(), note)
+            lab.write_json(path, audit, exclusive=True)
+            status = 'Acknowledged'
+        return {'status': status, 'run': name, 'reviewedAt': audit['reviewedAt']}
+
+
 def preflight(args):
     """Inspect a point-in-time snapshot. Never lock, fetch, sign, or save observations."""
     config = lab.load_config(args.config)
     state = lab.private_path(args.state, directory=True)
     journal = lab.private_path(args.journal, directory=True)
-    runs, partial_runs, transactions = [], [], []
+    runs, partial_runs, acknowledged, transactions = [], [], [], []
     now = datetime.now(timezone.utc)
-    for run in sorted(state.iterdir()):
-        if not RUN_NAME.fullmatch(run.name):
-            continue
+    entries = set(os.listdir(state))
+    pending = 'registration-pending.json' in entries
+    names = {name for name in entries if RUN_NAME.fullmatch(name)}
+    # Include orphaned reviews even if the original run was moved or deleted.
+    for entry in entries:
+        if entry.startswith(REVIEW_PREFIX):
+            name = entry.removeprefix(REVIEW_PREFIX).removesuffix('.json')
+            if entry.endswith('.json') and RUN_NAME.fullmatch(name):
+                names.add(name)
+            else:
+                runs.append({'reason': 'InvalidLegacyEmptyReview'})
+    for name in sorted(names):
+        run = state / name
+        review = state / f'{REVIEW_PREFIX}{name}.json'
         try:
             lab.private_path(run, directory=True)
             if not (run / 'readback.json').exists():
                 reason = 'IncompleteRun'
             else:
-                receipt, _, _, _, reason = read_run(run, config, now)
-                if not reason and receipt['failure']:
+                pins = {}
+                receipt, _, checked, _, reason = read_run(run, config, now, empty_pins=pins)
+                if review.name in entries and reason != 'IncompleteRun':
+                    try:
+                        audit = read_legacy_review(review, run, pins, checked, now)
+                    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                        reason = 'InvalidLegacyEmptyReview'
+                    else:
+                        acknowledged.append({'run': name, 'reviewedAt': audit['reviewedAt']})
+                        reason = None
+                elif not reason and receipt['failure']:
                     partial_runs.append({'run': run.name, 'failure': receipt['failure']})
         except CorruptReceipt as error:
             reason = error.reason
@@ -420,8 +503,9 @@ def preflight(args):
             result = {'receipt': work.name, 'status': 'ReconciliationRequired', 'reason': 'UnverifiableJournal'}
         if result:
             transactions.append(result)
-    blocked = bool(runs) or any(row['status'] == 'ReconciliationRequired' for row in transactions)
+    blocked = pending or bool(runs) or any(row['status'] == 'ReconciliationRequired' for row in transactions)
     report = {'status': 'Blocked' if blocked else 'Clear', 'catalogCommit': tip,
+              'registrationPending': pending, 'acknowledgedRuns': acknowledged,
               'runs': runs, 'partialRuns': partial_runs, 'transactions': transactions}
     if tip is None:
         report.update(status='Blocked', reason='RemoteTipUnavailable')
@@ -527,7 +611,7 @@ def publish_ready(args):
 
 def main():
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for field in ('repo', 'config', 'state', 'journal'):
         parser.add_argument('--' + field, type=Path, required=True)
     parser.add_argument('--signing-key', type=Path)
@@ -536,20 +620,34 @@ def main():
     mode.add_argument('--publish', action='store_true')
     mode.add_argument('--preflight', action='store_true', help='Inspect receipts and remote tip without writing')
     mode.add_argument('--resolve-reconciliation', metavar='REVIEW_ID', help='Record one audited operator decision')
+    mode.add_argument('--resolve-legacy-empty', metavar='RUN_ID',
+                      help='Acknowledge one empty legacy lookup failure offline')
+    for field in ('readback', 'issue', 'draft'):
+        parser.add_argument('--' + field + '-sha256', help='Exact file digest for --resolve-legacy-empty')
     parser.add_argument('--resolution', choices=('confirmed', 'abandoned'))
     parser.add_argument('--note', help='Private reason for the resolution (1 to 1000 characters)')
     args = parser.parse_args()
-    if args.resolve_reconciliation is not None:
-        if not args.resolution or not args.note or not 1 <= len(args.note.strip()) <= 1000:
-            parser.error('resolution requires --resolution and a nonblank --note of at most 1000 characters')
+    pins = (args.readback_sha256, args.issue_sha256, args.draft_sha256)
+    if args.resolve_legacy_empty is not None:
+        if args.resolution is not None or not all(re.fullmatch('[0-9a-f]{64}', pin or '') for pin in pins):
+            parser.error('--resolve-legacy-empty requires three lowercase SHA-256 pins and no --resolution')
+    elif any(pin is not None for pin in pins):
+        parser.error('receipt pins require --resolve-legacy-empty')
+    if args.resolve_reconciliation is not None or args.resolve_legacy_empty is not None:
+        if not args.note or not 1 <= len(args.note.strip()) <= 1000:
+            parser.error('resolution requires a nonblank --note of at most 1000 characters')
+        if args.resolve_reconciliation is not None and not args.resolution:
+            parser.error('--resolve-reconciliation requires --resolution')
     elif args.resolution is not None or args.note is not None:
-        parser.error('--resolution and --note require --resolve-reconciliation')
+        parser.error('--resolution and --note require a resolution action')
     elif not args.preflight and not (args.signing_key and args.allowed_signers):
         parser.error('--signing-key and --allowed-signers are required for preparation and publication')
     try:
         if any(key.startswith('GIT_') and key != 'GIT_PAGER' for key in os.environ):
             raise ValueError('Run without inherited Git overrides')
-        if args.resolve_reconciliation is not None:
+        if args.resolve_legacy_empty is not None:
+            result = resolve_legacy_empty(args)
+        elif args.resolve_reconciliation is not None:
             result = resolve_reconciliation(args)
         else:
             result = preflight(args) if args.preflight else publish_ready(args)

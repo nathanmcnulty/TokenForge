@@ -30,6 +30,23 @@ Describe 'Package tracked-source boundary' {
   & git -C $source init --quiet
   if($LASTEXITCODE){throw 'Fixture initialization failed.'}
  }
+ It 'resolves paths against the PowerShell filesystem location' {
+  Push-Location $source
+  try {
+   Resolve-TokenForgePackagePath out | Should -BeExactly (Join-Path $source out)
+   {Resolve-TokenForgePackagePath Env:PATH} | Should -Throw '*filesystem*'
+  } finally {Pop-Location}
+ }
+ It 'requires the exact committed bytes and index for a qualified build' {
+  New-TrackedSource $source 'src/TokenForge/Public/Fixture.ps1'
+  & git -C $source -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m fixture
+  Assert-TokenForgePackageCheckout $source
+  $path=Join-Path $source 'src/TokenForge/Public/Fixture.ps1'
+  [IO.File]::WriteAllText($path,'edited')
+  {Assert-TokenForgePackageCheckout $source}|Should -Throw '*differs from HEAD*'
+  & git -C $source add -- $path
+  {Assert-TokenForgePackageCheckout $source}|Should -Throw '*index differs*'
+ }
  It 'copies tracked module files but excludes arbitrary untracked credentials and scripts' {
   New-TrackedSource $source 'src/TokenForge/Public/Session.ps1'
   foreach($name in @('session.json','local.passkey','local.passkey.registered.json','unexpected.ps1')){

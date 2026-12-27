@@ -21,8 +21,9 @@ function Read-TfSealerGitFile([string]$RepositoryPath,[string]$Commit,[string]$P
  }finally{if(-not $process.HasExited){$process.Kill($true)};$process.Dispose();$memory.Dispose();$cancel.Dispose()}
 }
 
+$script:TfSealerPython='/usr/bin/python3'
 function Test-TfSealerCaller([string]$Yaml,[string]$Commit) {
- $start=[Diagnostics.ProcessStartInfo]::new('/usr/bin/python3');$start.UseShellExecute=$false
+ $start=[Diagnostics.ProcessStartInfo]::new($script:TfSealerPython);$start.UseShellExecute=$false
  $start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
  $start.Environment.Clear();$start.Environment['PATH']='/usr/bin:/bin';$start.Environment['HOME']='/nonexistent'
  $start.ArgumentList.Add('-I');$start.ArgumentList.Add((Join-Path $PSScriptRoot Test-TokenForgeSealerCaller.py))

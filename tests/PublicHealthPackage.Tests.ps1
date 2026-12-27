@@ -65,6 +65,11 @@ Describe 'Rebuilt public health package source custody' {
         $manifest.nativeInputsVerified|Should -Be $f.Receipt.nativeInputs.Count
         $manifest.files.tokenforge.sha256|Should -BeExactly $f.Receipt.files.tokenforge
         $manifest.operationalPublication|Should -BeFalse
+        $second=Join-Path $f.Root repeat
+        $repeat=& pwsh -NoProfile -File "$repo/scripts/New-TokenForgePublicHealthPackage.ps1" -RebuiltPackagePath $f.Package -BuildReceiptPath $f.ReceiptPath -OutputPath $second -SourceRevision $head
+        $LASTEXITCODE|Should -Be 0
+        ($repeat|ConvertFrom-Json).sha256|Should -BeExactly $result.sha256
+        (Get-FileHash (Join-Path $second linux-x64/public-health-package.json)).Hash|Should -BeExactly (Get-FileHash (Join-Path $f.Output linux-x64/public-health-package.json)).Hash
     }
     It 'refuses a stale build source label before creating output' {
         $f=New-PackageBuildFixture;$f.Receipt.sourceRevision='0'*40;Write-PackageReceipt $f.ReceiptPath $f.Receipt

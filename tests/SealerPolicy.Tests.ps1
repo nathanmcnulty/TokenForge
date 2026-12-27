@@ -1,5 +1,8 @@
 BeforeAll {
  . "$PSScriptRoot/../scripts/TokenForgeSealerPolicy.ps1"
+ if($env:TOKENFORGE_TEST_SEALER_PYTHON){
+  $script:TfSealerPython=(Resolve-Path -LiteralPath $env:TOKENFORGE_TEST_SEALER_PYTHON -ErrorAction Stop).Path
+ }
  $script:repoRoot=[IO.Path]::GetFullPath("$PSScriptRoot/..")
  function Invoke-FixtureGit([string]$Root,[string[]]$Arguments) {
   $s=[Diagnostics.ProcessStartInfo]::new('/usr/bin/git');$s.UseShellExecute=$false;$s.RedirectStandardOutput=$true;$s.RedirectStandardError=$true

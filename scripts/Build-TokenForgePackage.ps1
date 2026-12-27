@@ -1,9 +1,11 @@
 #Requires -Version 7.6
 [CmdletBinding()]
-param([string]$OutputPath=(Join-Path $PSScriptRoot '../dist'),[string]$Dotnet='dotnet')
+param([string]$OutputPath=(Join-Path $PSScriptRoot '../dist'),[string]$Dotnet='dotnet',[switch]$DevelopmentBuild)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot Copy-TokenForgePackageSource.ps1)
+$OutputPath=Resolve-TokenForgePackagePath $OutputPath
+if(-not $DevelopmentBuild){Assert-TokenForgePackageCheckout $root}
 $manifest=Test-ModuleManifest (Join-Path $root 'src/TokenForge/TokenForge.psd1')
 $null=New-Item -ItemType Directory -Path $OutputPath -Force
 $stage=Join-Path ([IO.Path]::GetTempPath()) ('TokenForge-package-'+[guid]::NewGuid())

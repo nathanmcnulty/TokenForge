@@ -15,7 +15,9 @@ $head=(& git -C $repo rev-parse HEAD).Trim()
 if($LASTEXITCODE -or $SourceRevision -cne $head){throw 'Package source revision must be the owning HEAD.'}
 $rebuilt=$PSCmdlet.ParameterSetName -ceq 'Rebuilt'
 $accepted=$PSCmdlet.ParameterSetName -ceq 'Accepted'
-$base=[IO.Path]::GetFullPath($(if($rebuilt){$RebuiltPackagePath}elseif($accepted){$AcceptedPackagePath}else{$BasePackagePath}))
+$OutputPath=Resolve-TokenForgePackagePath $OutputPath
+if($rebuilt){$BuildReceiptPath=Resolve-TokenForgePackagePath $BuildReceiptPath}
+$base=Resolve-TokenForgePackagePath $(if($rebuilt){$RebuiltPackagePath}elseif($accepted){$AcceptedPackagePath}else{$BasePackagePath})
 Assert-TokenForgeHealthPath $base -Directory
 if($accepted){
     $manifestPath=Join-Path $base public-health-package.json;Assert-TokenForgeHealthPath $manifestPath
@@ -144,13 +146,13 @@ $null=[IO.Directory]::CreateDirectory((Join-Path $stage scripts),[IO.UnixFileMod
 foreach($name in $scriptNames){Copy-Item (Join-Path $PSScriptRoot $name) (Join-Path $stage scripts/$name)}
 $null=[IO.Directory]::CreateDirectory((Join-Path $stage docs),[IO.UnixFileMode]448)
 Copy-Item (Join-Path $repo docs/public-metadata-health.md) (Join-Path $stage docs/public-metadata-health.md)
-$files=[ordered]@{}
+$files=[Collections.Generic.SortedDictionary[string,object]]::new([StringComparer]::Ordinal)
 foreach($item in Get-ChildItem $stage -Recurse -Force){
     if($item.PSIsContainer){[IO.File]::SetUnixFileMode($item.FullName,[IO.UnixFileMode]448);continue}
     Assert-TokenForgeHealthPath $item.FullName
     $relative=[IO.Path]::GetRelativePath($stage,$item.FullName)
     [IO.File]::SetUnixFileMode($item.FullName,([IO.UnixFileMode]$(if($relative -ceq 'tokenforge'){448}else{384})))
-    $files[$relative]=@{sha256=(Get-FileHash $item.FullName).Hash.ToLowerInvariant();bytes=$item.Length}
+    $files[$relative]=[ordered]@{sha256=(Get-FileHash $item.FullName).Hash.ToLowerInvariant();bytes=$item.Length}
 }
 $provenance=[ordered]@{nativeSource=$baseline.sourceRevision;nativeInputsVerified=$baseline.nativeInputs.Count}
 if($accepted){$provenance.nativeSource=$baseline.compiledSource;$provenance.credentialCompiledSource=$baseline.credentialCompiledSource;$provenance.acceptedPackageSource=$acceptedSource;$provenance.acceptedManifestSha256='093fb116ad5c10575f27105e447419b1a13fb67c144f6b085a3b9a1b07e3189c';$provenance.nativeBuild='ReusedAcceptedInputs';$provenance.credentialInputsVerified=$baseline.credentialInputs.Count}
@@ -158,7 +160,7 @@ elseif($rebuilt){$provenance.buildReceiptSha256=$receiptSha;$provenance.nativeBu
 else{$provenance.unchangedBaselineInputs=$baseline.nativeInputs.Count-2;$provenance.reviewedPackagingDriverSha256=$packagingDriverSha256;$provenance.reviewedPackagingCopySha256=$packagingCopySha256}
 $manifest=[ordered]@{schemaVersion=1;kind='TokenForgePublicHealthLinuxPackage';sourceRevision=$SourceRevision;files=$files;operationalPublication=$false}
 foreach($key in $provenance.Keys){$manifest[$key]=$provenance[$key]}
-$manifest|ConvertTo-Json -Depth 20|Set-Content (Join-Path $stage public-health-package.json) -Encoding utf8NoBOM
+[IO.File]::WriteAllText((Join-Path $stage public-health-package.json), ($manifest|ConvertTo-Json -Depth 20)+"`n", [Text.UTF8Encoding]::new($false))
 [IO.File]::SetUnixFileMode((Join-Path $stage public-health-package.json),[IO.UnixFileMode]384)
 $archive=Join-Path $root TokenForge-public-health-linux-x64.tar.gz
 & tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf $archive -C $stage .

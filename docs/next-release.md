@@ -1,0 +1,243 @@
+# Next release notes and operator guide
+
+**Unreleased · Linux x64 offline only.** These notes cover the first-parent
+merges from #397 (`d568576`) through #434 (`a27f892`). The validation preview
+below is separate. No new version, signature, attestation or publication
+is implied. A local 0.48.0 build is not a signed release. Use the
+[release verification guide](native-releases.md) for
+published assets. Check any signature or provenance against the exact
+asset and source. A local checksum alone cannot authenticate a build.
+
+## What changes for operators
+
+The groups below follow merge order. In particular, #428 landed before #427.
+
+| Merges | What to watch for |
+| --- | --- |
+| #397–#401 | Sign-in gap replay checks timestamps, continuations and coverage receipts more strictly. Interrupted lab lookups can retain a verified ordered prefix. Public-only AppIds and additive capture provenance survive review. Discovery protects unresolved requests and checks public exports. Keep the original inputs, selection, draft and checkpoints together. |
+| #402–#405 | CLI routing, evidence writes, MCP request IDs and binding result checks are stricter. Reviewed audiences and unknown grant values survive lookup. Use the [interface matrix](a1-catalog-search.md#catalog-capabilities-by-interface) for catalog checks, paging and scope batches. |
+| #406–#407 | Discovery resume and collector status stream SQLite history validation. The lab publisher caches validated complete runs, retains contradictions and records reconciliation decisions. Preflight bypasses the cache. |
+| #408–#411 | Help lists catalog checks and flow validation handles a missing executable. Vault writes detect competing updates and viewer exports publish complete files. Admin readiness reconciles independent evidence timelines, so newer empty coverage can invalidate reuse. Refresh checks per-row costs, deadlines and filesystem paths. |
+| #412–#414 | Builds check source bytes and separate source tests from package fixtures. Public health distinguishes complete counts from the latest exchange and supports explicit catalog replay. Profile publication failures, expiry and cancellation are handled more consistently. Check persisted state before retrying. |
+| #415–#420 | Unix backup tests set permissions explicitly. Pipeline validation separates the reviewed health runtime from the current CLI. Scope schema checks run offline and preserve unknown grant differences as null. Private Pester selection and pinned historical build inputs improve reproducibility. MCP bounds cached IDs across filters. |
+| #423, #425, #421, #422, #428 | Offline worker health and public evidence reports expose pending work and provenance gaps. Filtered MCP pages reuse matching IDs. Bindings check returned identity and align errors. PowerShell decodes catalog JSON once. |
+| #424, #426, #427 | Rehearse pinned installs and rollback, validate private audit rows incrementally and exercise the [offline walkthrough](getting-started.md) and generated matrix. |
+| #429–#432 | Empty legacy lookup reviews bind to exact receipts. Disagreement triage separates history from current conflicts. Strict quality checks compare two pins. Malformed UTF-8 anywhere in a private audit now fails validation, even in unused values. |
+| #433–#434 | Worker monitoring adds a watchdog procedure. Evidence backups support restore drills. New split catalog publication attempts enforce a regression check. |
+
+### Performance and compatibility
+
+[Stdio MCP](a2-catalog-mcp.md) trades memory for faster repeat pages. A session
+keeps up to 64 filters and 1,048,576 IDs total (16 MiB for IDs alone).
+Eviction or oversized searches can mean recomputation. The
+[private audit reader](a1-catalog-search.md) still hashes and validates the
+whole input, up to 64 MiB. Row offsets cost up to 512 KiB per array through
+65,536 rows. Larger arrays require another scan. MCP retains validated pairs.
+Streaming can reduce document allocations while startup time or peak memory
+can still increase. Compare cold load, warm pages, result digests and peak
+RSS on comparable hosts with the [synthetic benchmark](catalog-regression.md).
+A functional pass sets no speed or memory guarantee.
+
+## Qualify two local packages offline
+
+Use a reviewed **source checkout** for the scripts. The module ZIP includes
+these notes, while the native package has its own README and selected guides.
+Ordinary CLI use is self-contained. Keep the full extraction, including the
+module, credential DLL and scripts. Adapters need PowerShell 7.6+.
+
+For the [installed rehearsal](linux-release-qualification.md), use Linux x64,
+Bash, GNU coreutils, Git with both commits local, Python 3.12+ with venv and
+ensurepip, PowerShell 7.6+, trusted Pester **6.2.0**, and the exact .NET SDKs
+in both revisions (`10.0.401` for the example). Use a trusted absolute PATH,
+readable `/proc`, executable temporary storage and util-linux `unshare` with
+user, PID and network namespaces enabled. Review both revisions before running
+their code. Network isolation still permits local file access.
+
+**Pin both sets even when both say 0.48.0.** For example, the
+[historical installed receipts](linux-installed-catalog-qualification.md)
+identify these distinct copies of `TokenForge-0.48.0.zip`.
+
+| Source | Module ZIP SHA-256 |
+| --- | --- |
+| `ce096c9` | `63b8d8f6e3f22626081667dd5f84ea29f59f04d10655c5949dbb8aa63a87519f` |
+| `0c43859` | `13d9842eea0d97a860f4f986c68c7d615f6eec28a58353574de687ac1c05d2dd` |
+
+For a historical replay, copy the checkout's `docs/examples/linux-release-pins.json`
+to `../inputs/pins.json` and stage those exact sets in `../inputs/baseline`
+and `../inputs/candidate`. This exercises the older candidate's tests.
+For a new comparison, replace the pins and packages together. Each role needs
+a full lowercase source commit, literal NuGet version and independently
+reviewed filenames and SHA-256 values for the Linux tarball, module ZIP,
+wheel and NuGet package. Require distinct revisions and at least one changed
+digest. Never apply the example hashes to a newer build.
+
+Run from the checkout root with Pester in its default user location.
+Choose a fresh report name. The driver installs into temporary directories
+and builds only the local-feed consumer. It cannot download missing inputs.
+
+```bash
+(
+  set -eu
+  umask 077
+  inputs="$(cd ../inputs && pwd -P)"
+  sha256sum scripts/Invoke-TokenForgeLinuxQualification.py tests/LinuxReleaseInstall.py
+  python3 -IB scripts/Invoke-TokenForgeLinuxQualification.py \
+    --pins "$inputs/pins.json" \
+    --baseline "$inputs/baseline" --candidate "$inputs/candidate" \
+    --pester-manifest "$HOME/.local/share/powershell/Modules/Pester/6.2.0/Pester.psd1" \
+    --report "$inputs/linux-x64-readiness.json"
+)
+```
+
+1. Require exit 0, schema 1, scope `linux-x64-offline`, outcome `passed`
+   and every check `passed`. Compare `toolSha256` with both reviewed script
+   hashes and check `baselinePins`, `candidatePins`, Git trees and all eight
+   digests against the independent record. Keep the report and pins together.
+2. Check both installs for caller-labelled, trusted and tamper-refusal modes
+   across CLI, stdio MCP, module ZIP, installed wheel and local NuGet consumer.
+   A caller-supplied revision alone proves no snapshot integrity.
+3. Compare `manifestSha256` across `activate`, `upgrade` and `rollback` and
+   `nativeSha256` before and after rollback. Packaging changes can leave
+   the executable identical. Check `originals` for tool or package changes.
+4. The driver runs `OfflineCatalog` and `ReleaseReadiness` in fresh processes
+   from the candidate export. Require positive pass counts, zero skips,
+   failures and failed containers. Inspect the first failure, rollback and
+   original-file checks separately. A missing report, `notRun` or a failed
+   check blocks acceptance even if rollback worked.
+
+This rehearses a temporary side-by-side switch on synthetic data. It cannot
+establish build provenance, in-place migration, deployed recovery, live
+authentication, other platforms, hosted CI, signing or publication.
+
+### Focused validation and the #435 preview
+
+**Pending review at this cutoff.** Both PowerShell presets already exist.
+`ReleaseReadiness` checks release guards, recovery planning, workflow policy
+and SQLite snapshots. #435 proposes richer preset failure diagnostics and
+expands `OfflineCatalog` with PowerShell JSON checks, the
+walkthrough, matrix, MCP cache recovery, audit validation, synthetic benchmark
+checks and `CatalogEvidence`.
+
+For a focused run outside the driver, use the matching source checkout,
+Python 3.11+ and the complete verified native extraction in
+`../inputs/extracted`. Verify its executable SHA-256 against the independent
+payload receipt. The example checks the bundled fictional snapshot first.
+Leave the marked Python line out until #435 merges. The installed rehearsal
+already runs both PowerShell presets for its candidate.
+
+```bash
+(
+  set -eu
+  package="$(cd ../inputs/extracted && pwd -P)"
+  TF="$package/tokenforge"
+  "$TF" --version
+  "$TF" catalog check --snapshot "$package/examples/catalog" \
+    --revision 0123456789abcdef0123456789abcdef01234567 \
+    --trusted-manifest "$package/examples/catalog-trusted.json"
+  # Upcoming in #435 only
+  python3 -IB scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Regression
+  for preset in OfflineCatalog ReleaseReadiness; do
+    pwsh -NoProfile -NonInteractive -File scripts/Invoke-TokenForgeLocalValidation.ps1 \
+      -Preset "$preset" -NativeExecutable "$TF"
+  done
+)
+```
+
+Expect `ManifestValidated` and `Succeeded` true and three verified applications.
+The proposed `Regression` covers synthetic worker health, monitoring, backup,
+qualification and disagreement fixtures. It does not run the installed rehearsal.
+To isolate evidence failures after #435, replace the marked command with
+`python3 -IB scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset CatalogEvidence --native "$TF"`.
+Read process exits alongside counts and `failedTests`. Missing counts are
+unknown. See [local validation](local-validation.md) for separate pipeline
+checks using `-NativeExecutable` and `-HealthNativeExecutable`.
+
+## Upgrade and roll back
+
+1. **Freeze and back up.** Stop writers. Record the active package, hashes
+   and saved status. Follow the [state runbook](goal6-operator-runbook.md)
+   for SQLite-aware snapshots to new private destinations. Copying a main
+   file can lose committed WAL data. Preserve frozen inputs, journals,
+   pending intents, budgets and receipts at the same cut. Each store is a
+   separate snapshot. Keep [encrypted maintenance backups](private-maintenance.md),
+   profiles and keys under separate custody.
+2. **Stage and verify.** Check the archive before extracting into a fresh
+   directory keyed by revision or digest. Verify membership and payloads.
+   Keep the old installation intact. In fresh processes check `--version`,
+   import the module by resolved path and run the packaged
+   `Test-TokenForgeOfflinePackage.ps1` with `-NativeExecutable` and a new
+   private `-Workspace`. Check the [fictional catalog](getting-started.md)
+   with its trusted manifest before switching callers to the complete set.
+3. **Observe or revert.** Restart long-lived clients and compare status and
+   saved exports. Stop on unexpected drift, failed validation or uncertain
+   writes. Preserve the failed state. Reselect the entire prior package and
+   restore its compatible pre-upgrade cut into a new private directory.
+   Validate restored stores and repeat the probes before resuming. Never
+   downgrade a newer store in place or reset uncertainty or spent budgets.
+   If the recovery cut is incomplete, keep writers stopped.
+4. **Reconcile interruptions.** For [discovery](discovery.md), distinguish
+   `-ResumePaused` with a renewed same-account session from `-RecoverUnknown`,
+   which requires a reviewed decision and finite budget. Preserve unresolved
+   intents and stop for inspection if recovery fails.
+   For [public health](public-metadata-health.md#private-state-and-recovery),
+   retry the identical pending exchange first. Restore private history before
+   using `-ReplayCatalog`. Public replay cannot reconstruct private origins.
+
+## Monitor and respond
+
+- **Offline inspection.** On a stable authorized copy, use the
+  [worker health reporter](lab-worker-health.md) with saved preflight if
+  available. Missing preflight is unknown. Exit 0 covers only the checks
+  performed. Investigate exit 2 and correct invalid arguments on exit 1.
+  Check job age, failed or partial
+  work, blocked promotions, pending registration, journal and disk even after
+  `NoWork`. Repeat inconsistent observations on a stable copy.
+- **Connected service only.** The monitor's preflight reads the remote Git
+  tip. Keep it outside offline qualification. The documented example polls
+  every 15 minutes, flags jobs older than two hours and alerts above 1 GiB
+  allocated or below 2 GiB free. Have an independent watchdog
+  check every five minutes. Alert on missing, malformed, future or over
+  35-minute-old status, any attention result, exit 1 (monitor failure)
+  or 2 (attention). Allow
+  four minutes for `MonitorIncomplete`. Send codes and times only. Clear
+  after a fresh healthy check. To revert monitoring, pause its schedule,
+  preserve status and resume manual checks.
+- **Blocked work.** Pause dispatch and preserve registration markers,
+  evidence and journals. Follow [publication reconciliation](appid-batch-review.md#resolve-an-uncertain-publication)
+  before retrying. Confirm an exact or descendant readback. Abandon only
+  after proving absence and no pending push. A [legacy empty review](legacy-empty-review.md)
+  requires the exact readback, issue and draft hashes for a failed zero-row
+  lookup. It acknowledges that run for preflight only and grants no promotion.
+- **Storage alerts.** Follow [evidence retention](evidence-retention.md).
+  Back up each changed sealed inventory against an independent snapshot pin.
+  Require exit 0, `destination_verified: true` and matching totals. Verify
+  storage independence separately. Check coverage nightly and restore all
+  rows monthly and after tooling or storage changes. Reverify independently
+  and replay a report. Quarantine incomplete copies and suspend retirement
+  on mismatch.
+
+## Interpret catalog quality before publication
+
+Use the [evidence report](catalog-evidence-quality.md) for freshness and
+coverage and [disagreements](catalog-disagreements.md) for review order.
+Neither selects a winner. The [quality policy](catalog-quality-gates.md)
+makes two different decisions.
+
+- **Strict standalone check.** Require exit 0, a valid report for the exact
+  pins and policy, `passed: true` and empty `findings`. Exit 1 means findings
+  remain. Exit 2 or missing output gives no decision. Review without exceptions
+  first. Only eligible inherited issues can receive explicit digest-bound,
+  justified, expiring reviews.
+- **New publication attempts.** `RegressionOnlyV1` compares the reviewed pair
+  at the candidate committer's UTC day with a 30-day limit. It requires a
+  valid matching report and zero blockers. It supplies no exceptions.
+  Inherited findings stay open even with `noNewBlockers: true`. Existing
+  approval, parent, lease and reconciliation checks still apply. Assess
+  present freshness separately.
+
+At the documented 2026-12-27 09:00 UTC replay, `d897aae` to `afa726d` adds
+three missing discovery claims and three missing audience dates, with
+1,348 inherited findings including 1,318 current contradictions. Comparing
+`afa726d` to itself leaves all 1,354
+unresolved with zero blockers. Both strict checks return 1. Receipt IDs
+alone cannot date the audience. There are no automatic waivers.

@@ -53,6 +53,7 @@ To acquire a token for a specific task, follow the [scope-to-token guide](docs/s
 
 ## Guides
 
+- [Next release notes and Linux x64 upgrade, rollback and monitoring guide](docs/next-release.md)
 - [Roadmap](docs/roadmap.md) and [operator handoff](docs/HANDOFF.md)
 - [Native CLI](docs/native-cli.md): installation, commands, and supported workflows.
 - [Inventory](docs/inventory.md): public sources, tenant inventory, and explicit registration.

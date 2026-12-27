@@ -92,7 +92,12 @@ Describe 'Native immutable maintenance backup' -Skip:(-not $nativeAvailable) {
    LinkedSource {$link=Join-Path $root linked.sealed;$null=New-Item -ItemType SymbolicLink -Path $link -Target $source;$options=@('--snapshot-path',$link,'--backup-directory',$destination)}
    LinkedDestination {$null=New-Item -ItemType SymbolicLink -Path $destination -Target $root}
    SharedSource {[IO.File]::SetUnixFileMode($source,[IO.UnixFileMode]420)}
-   SharedDestination {$null=[IO.Directory]::CreateDirectory($destination,[IO.UnixFileMode]493)}
+   SharedDestination {
+    # Creation applies the caller's umask, which can strip all shared access.
+    $null=[IO.Directory]::CreateDirectory($destination)
+    [IO.File]::SetUnixFileMode($destination,[IO.UnixFileMode]493)
+    [IO.File]::GetUnixFileMode($destination)|Should -Be ([IO.UnixFileMode]493)
+   }
   }
   $null=Complete-Backup (Start-Backup $options) 1
   [IO.File]::ReadAllBytes($source).Length|Should -Be 128

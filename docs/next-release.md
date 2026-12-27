@@ -1,16 +1,12 @@
 # Next release notes and operator guide
 
-**Unreleased · Linux x64 offline only.** These notes cover the first-parent
-merges from #397 (`d568576`) through #434 (`a27f892`). The validation preview
-below is separate. No new version, signature, attestation or publication
-is implied. A local 0.48.0 build is not a signed release. Use the
-[release verification guide](native-releases.md) for
-published assets. Check any signature or provenance against the exact
-asset and source. A local checksum alone cannot authenticate a build.
+**Unreleased · Linux x64 offline only.** These notes cover #397 through #435
+in first-parent order. A local 0.48.0 build is not a signed release. Use the
+[release verification guide](native-releases.md) for published assets. Check
+any signature or provenance against the exact asset and source. A local
+checksum alone cannot authenticate a build.
 
 ## What changes for operators
-
-The groups below follow merge order. In particular, #428 landed before #427.
 
 | Merges | What to watch for |
 | --- | --- |
@@ -24,6 +20,7 @@ The groups below follow merge order. In particular, #428 landed before #427.
 | #424, #426, #427 | Rehearse pinned installs and rollback, validate private audit rows incrementally and exercise the [offline walkthrough](getting-started.md) and generated matrix. |
 | #429–#432 | Empty legacy lookup reviews bind to exact receipts. Disagreement triage separates history from current conflicts. Strict quality checks compare two pins. Malformed UTF-8 anywhere in a private audit now fails validation, even in unused values. |
 | #433–#434 | Worker monitoring adds a watchdog procedure. Evidence backups support restore drills. New split catalog publication attempts enforce a regression check. |
+| #435 | Offline validation expands catalog coverage and adds synthetic regression checks. Linux qualification reports preset exit codes and retains available test counts on failure. |
 
 ### Performance and compatibility
 
@@ -101,7 +98,9 @@ and builds only the local-feed consumer. It cannot download missing inputs.
    the executable identical. Check `originals` for tool or package changes.
 4. The driver runs `OfflineCatalog` and `ReleaseReadiness` in fresh processes
    from the candidate export. Require positive pass counts, zero skips,
-   failures and failed containers. Inspect the first failure, rollback and
+   failures and failed containers. Compare each preset's `exitCode` with its
+   counts. A skipped test blocks qualification even with exit 0. Missing
+   counts are unknown. Inspect the first failure, rollback and
    original-file checks separately. A missing report, `notRun` or a failed
    check blocks acceptance even if rollback worked.
 
@@ -109,21 +108,21 @@ This rehearses a temporary side-by-side switch on synthetic data. It cannot
 establish build provenance, in-place migration, deployed recovery, live
 authentication, other platforms, hosted CI, signing or publication.
 
-### Focused validation and the #435 preview
+### Focused offline validation
 
-**Pending review at this cutoff.** Both PowerShell presets already exist.
-`ReleaseReadiness` checks release guards, recovery planning, workflow policy
-and SQLite snapshots. #435 proposes richer preset failure diagnostics and
-expands `OfflineCatalog` with PowerShell JSON checks, the
-walkthrough, matrix, MCP cache recovery, audit validation, synthetic benchmark
-checks and `CatalogEvidence`.
+- `Regression` runs synthetic worker health, monitoring, backup and restore,
+  qualification and disagreement fixtures. It does not run the installed rehearsal.
+- `OfflineCatalog` checks the CLI, bindings, schemas, PowerShell JSON, walkthrough,
+  interface matrix, MCP cache recovery, audit validation and synthetic benchmark
+  results. It runs `CatalogEvidence` with the selected native executable.
+- `ReleaseReadiness` checks release guards, recovery planning, workflow policy
+  and SQLite snapshots.
 
 For a focused run outside the driver, use the matching source checkout,
 Python 3.11+ and the complete verified native extraction in
 `../inputs/extracted`. Verify its executable SHA-256 against the independent
 payload receipt. The example checks the bundled fictional snapshot first.
-Leave the marked Python line out until #435 merges. The installed rehearsal
-already runs both PowerShell presets for its candidate.
+The installed rehearsal already runs both PowerShell presets for its candidate.
 
 ```bash
 (
@@ -134,7 +133,6 @@ already runs both PowerShell presets for its candidate.
   "$TF" catalog check --snapshot "$package/examples/catalog" \
     --revision 0123456789abcdef0123456789abcdef01234567 \
     --trusted-manifest "$package/examples/catalog-trusted.json"
-  # Upcoming in #435 only
   python3 -IB scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Regression
   for preset in OfflineCatalog ReleaseReadiness; do
     pwsh -NoProfile -NonInteractive -File scripts/Invoke-TokenForgeLocalValidation.ps1 \
@@ -144,12 +142,12 @@ already runs both PowerShell presets for its candidate.
 ```
 
 Expect `ManifestValidated` and `Succeeded` true and three verified applications.
-The proposed `Regression` covers synthetic worker health, monitoring, backup,
-qualification and disagreement fixtures. It does not run the installed rehearsal.
-To isolate evidence failures after #435, replace the marked command with
+Check the process exits and summary counts. Each Python invocation under
+`OfflineCatalog` counts as one check. Use the file and line in `failedTests`
+to locate a failure. To isolate the evidence check, set `TF` to the same
+absolute executable path in your shell and run
 `python3 -IB scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset CatalogEvidence --native "$TF"`.
-Read process exits alongside counts and `failedTests`. Missing counts are
-unknown. See [local validation](local-validation.md) for separate pipeline
+See [local validation](local-validation.md) for separate pipeline
 checks using `-NativeExecutable` and `-HealthNativeExecutable`.
 
 ## Upgrade and roll back

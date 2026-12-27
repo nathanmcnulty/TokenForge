@@ -1,0 +1,65 @@
+{
+  "format": "TokenForgeReviewedAppIdEvidence",
+  "issue": 151,
+  "issuer": "paseo-lab-worker",
+  "records": [
+    {
+      "appId": "877939ce-6d5a-4316-8e99-cf8e5af23aec",
+      "observedOn": "2026-12-18",
+      "outcome": "MicrosoftOwner",
+      "receiptId": "3eb068fa13d21e98d89f6bba735e76eabf3dcdd6b6f73eb788da267b4d3c4ded-0-owner",
+      "receiptSha256": "3eb068fa13d21e98d89f6bba735e76eabf3dcdd6b6f73eb788da267b4d3c4ded",
+      "recordLocator": "readback.json#/rows/0",
+      "source": "ServicePrincipalOwner"
+    },
+    {
+      "appId": "877939ce-6d5a-4316-8e99-cf8e5af23aec",
+      "audience": "AzureADMultipleOrgs",
+      "observedOn": "2026-12-18",
+      "outcome": "Audience",
+      "receiptId": "3eb068fa13d21e98d89f6bba735e76eabf3dcdd6b6f73eb788da267b4d3c4ded-0-audience",
+      "receiptSha256": "3eb068fa13d21e98d89f6bba735e76eabf3dcdd6b6f73eb788da267b4d3c4ded",
+      "recordLocator": "readback.json#/rows/0",
+      "source": "DeclaredAudience"
+    },
+    {
+      "appId": "e6694c91-1590-4e35-9bb7-b865c638b9c1",
+      "observedOn": "2026-12-19",
+      "outcome": "MicrosoftOwner",
+      "receiptId": "15785ea328e3de6492490be57b9c397e472f7bc94b76f733202f2122348cbd74-0-owner",
+      "receiptSha256": "15785ea328e3de6492490be57b9c397e472f7bc94b76f733202f2122348cbd74",
+      "recordLocator": "readback.json#/rows/0",
+      "source": "ServicePrincipalOwner"
+    },
+    {
+      "appId": "e6694c91-1590-4e35-9bb7-b865c638b9c1",
+      "audience": "AzureADMultipleOrgs",
+      "observedOn": "2026-12-19",
+      "outcome": "Audience",
+      "receiptId": "15785ea328e3de6492490be57b9c397e472f7bc94b76f733202f2122348cbd74-0-audience",
+      "receiptSha256": "15785ea328e3de6492490be57b9c397e472f7bc94b76f733202f2122348cbd74",
+      "recordLocator": "readback.json#/rows/0",
+      "source": "DeclaredAudience"
+    },
+    {
+      "appId": "e74a9aae-ce66-426d-b197-ef43a773faa8",
+      "observedOn": "2026-12-19",
+      "outcome": "MicrosoftOwner",
+      "receiptId": "15785ea328e3de6492490be57b9c397e472f7bc94b76f733202f2122348cbd74-2-owner",
+      "receiptSha256": "15785ea328e3de6492490be57b9c397e472f7bc94b76f733202f2122348cbd74",
+      "recordLocator": "readback.json#/rows/2",
+      "source": "ServicePrincipalOwner"
+    },
+    {
+      "appId": "e74a9aae-ce66-426d-b197-ef43a773faa8",
+      "audience": "AzureADMultipleOrgs",
+      "observedOn": "2026-12-19",
+      "outcome": "Audience",
+      "receiptId": "15785ea328e3de6492490be57b9c397e472f7bc94b76f733202f2122348cbd74-2-audience",
+      "receiptSha256": "15785ea328e3de6492490be57b9c397e472f7bc94b76f733202f2122348cbd74",
+      "recordLocator": "readback.json#/rows/2",
+      "source": "DeclaredAudience"
+    }
+  ],
+  "schemaVersion": 1
+}

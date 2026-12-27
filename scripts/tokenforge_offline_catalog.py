@@ -156,6 +156,20 @@ class OfflineCatalog:
         return ids
 
 
+def bound_audience_review(app, evidence):
+    """Legacy receipt IDs can coexist with a review for a displaced value."""
+    review = evidence.get('SignInAudienceReview')
+    if not review:
+        return None
+    ids = evidence.get('AudienceReviewedEvidenceIds')
+    if 'EvidenceIds' not in review:
+        return None if ids else review
+    if (not ids or review['EvidenceIds'] != ids or review.get('AppId') != app
+            or review.get('Value') != evidence.get('SignInAudience')):
+        raise ValueError('Audience review does not match its receipts')
+    return review
+
+
 def claim_ledger(verified, excluded):
     """Extract source claims from the two pinned catalog partitions."""
     OfflineCatalog.app_ids(verified, excluded)

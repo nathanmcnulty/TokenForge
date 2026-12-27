@@ -103,7 +103,8 @@ class CatalogReviewStaging(unittest.TestCase):
             apply_case = runpy.run_path(str(SCRIPTS / 'Stage-TokenForgePublicCatalogUpdate.py'))['apply_case']
         verified, excluded, ledger = (doc['Applications'] for doc in self.snapshot(self.base).values())
         when = datetime(2026, 11, 30, tzinfo=timezone.utc)
-        audience = dict(appId=A, outcome='Audience', source='DeclaredAudience', audience=AUDIENCE)
+        audience = dict(appId=A, outcome='Audience', source='DeclaredAudience', audience=AUDIENCE,
+                        observedOn='2026-11-27')
         owner = dict(appId=A, outcome='MicrosoftOwner', source='SignInOwner', observedOn='2026-11-29')
 
         def apply(state, bindings):
@@ -115,10 +116,18 @@ class CatalogReviewStaging(unittest.TestCase):
         self.assertEqual(ledger[A]['SignInAudience'], AUDIENCE)
         self.assertEqual(ledger[A]['AudienceReviewedEvidenceIds'], ['original-audience'])
         self.assertEqual(ledger[A]['ReviewedEvidenceIds'], ['owner'])
+        self.assertEqual(ledger[A]['SignInAudienceReview']['ObservedOn'], '2026-11-27')
         self.assertEqual(apply('Unresolved', {'replacement-audience': audience}), ({2}, None))
         self.assertEqual(ledger[A]['AudienceReviewedEvidenceIds'], ['replacement-audience'])
+        self.assertEqual(ledger[A]['SignInAudienceReview']['EvidenceIds'], ['replacement-audience'])
         self.assertEqual(apply('Unresolved', {'replacement-audience': audience}),
                          (set(), 'Already matches eligible reviewed findings'))
+
+        combined = {'later': dict(audience, observedOn='2026-11-28'), 'earlier': audience}
+        self.assertEqual(apply('Unresolved', combined), ({2}, None))
+        self.assertEqual(ledger[A]['SignInAudienceReview']['ObservedOn'], '2026-11-28')
+        self.assertEqual(ledger[A]['SignInAudienceReview']['EvidenceIds'], ['earlier', 'later'])
+        self.assertEqual(len(ledger[A]['SignInAudienceReviewHistory']), 2)
 
     def test_end_to_end_and_repository_integrity(self):
         (self.repo / FILES[0]).write_text('dirty catalog working copy')
@@ -162,8 +171,10 @@ class CatalogReviewStaging(unittest.TestCase):
         for app, row, prior in (
                 (B, ledger[B], previous[FILES[2]]['Applications'][B]),
                 (C, excluded[C]['Evidence'], previous[FILES[1]]['Applications'][C]['Evidence'])):
-            self.assertEqual(row, dict(prior, SignInAudience=AUDIENCE,
-                                       AudienceReviewedEvidenceIds=report['cases'][app]['activeEvidenceIds']))
+            ids = report['cases'][app]['activeEvidenceIds']
+            self.assertEqual(row, dict(prior, SignInAudience=AUDIENCE, AudienceReviewedEvidenceIds=ids,
+                                       SignInAudienceReview=dict(AppId=app, Value=AUDIENCE, EvidenceIds=ids,
+                                                                 ObservedOn='2026-11-02')))
         self.assertEqual(excluded[C]['Disposition'], 'CouldntAdd')
         promoted = verified[A]['Records']['Discovery///']
         original = previous[FILES[1]]['Applications'][A]['CatalogRecord']['Records']['Discovery///']

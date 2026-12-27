@@ -16,7 +16,8 @@ MAX_JSON_BYTES = 8 * 1024 * 1024
 INPUT_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError)
 CONFIRMED = ('Published', 'AlreadyPublished', 'PublishedThenAdvanced')
 RESOLUTIONS = {'resolved-confirmed': 'ResolvedConfirmed', 'resolved-abandoned': 'ResolvedAbandoned'}
-RUN_REASONS = ('IncompleteRun', 'InvalidRun', 'UnboundPartial', 'CorruptReceipt', 'CorruptReadback')
+RUN_REASONS = ('IncompleteRun', 'InvalidRun', 'UnboundPartial', 'CorruptReceipt', 'CorruptReadback',
+               'InvalidLegacyEmptyReview')
 BLOCK_REASONS = RUN_REASONS + ('OwnerOutsideRegistry', 'ManagedIdentity', 'OtherPrincipalType',
                                'AudienceConflict', 'CatalogConflict')
 
@@ -60,11 +61,15 @@ def read_json(parent, name):
     with os.fdopen(fd, 'rb') as stream:
         require(os.path.samestat(info, os.fstat(fd)))
         raw = stream.read(MAX_JSON_BYTES + 1)
+    return decode_json(raw), hashlib.sha256(raw).hexdigest()
+
+
+def decode_json(raw):
     require(len(raw) <= MAX_JSON_BYTES)
     doc = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object,
                      parse_constant=reject_number, parse_float=reject_number)
     require(isinstance(doc, dict))
-    return doc, hashlib.sha256(raw).hexdigest()
+    return doc
 
 
 def utc(value):
@@ -138,15 +143,35 @@ def publication(doc, issues):
     return result
 
 
-def preflight(path, issues):
+def preflight(path, issues, from_stdin=False):
+    if from_stdin:
+        return preflight_summary(decode_json(sys.stdin.buffer.read(MAX_JSON_BYTES + 1)), issues)
     if path is None:
         return {'status': 'NotProvided'}
     with directory(path.parent) as parent:
         doc, _ = read_json(parent, path.name)
+    return preflight_summary(doc, issues)
+
+
+def preflight_summary(doc, issues):
     status = doc['status']
     require(status in ('Clear', 'Blocked'))
     for field in ('runs', 'partialRuns', 'transactions'):
         require(isinstance(doc[field], list) and all(isinstance(row, dict) for row in doc[field]))
+    registration = doc.get('registrationPending')
+    if 'registrationPending' in doc:
+        require(type(registration) is bool)
+    acknowledged = doc.get('acknowledgedRuns', [])
+    require(isinstance(acknowledged, list))
+    reviewed = set()
+    for row in acknowledged:
+        require(isinstance(row, dict) and row.keys() == {'run', 'reviewedAt'})
+        name = row['run']
+        require(re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_-]+', name) and name not in reviewed)
+        utc(row['reviewedAt'])
+        reviewed.add(name)
+    for field in ('runs', 'partialRuns'):
+        require(all(row.get('run') not in reviewed for row in doc[field]))
     for row in doc['partialRuns']:
         require(row['failure'] in ('LookupFailed', 'RegistrationUncertain'))
     reasons = Counter()
@@ -172,10 +197,11 @@ def preflight(path, issues):
     if status == 'Blocked':
         issues.append('PreflightBlocked')
     else:
-        require(not (reasons or pending or 'reason' in doc))
+        require(not (reasons or pending or registration or 'reason' in doc))
     return {'status': status, 'runReasons': dict(reasons), 'partialRuns': len(doc['partialRuns']),
             'pendingTransactions': pending, 'transactionReasons': dict(transaction_reasons),
-            'remoteTipUnavailable': unavailable}
+            'remoteTipUnavailable': unavailable, 'registrationPending': registration,
+            'acknowledgedRuns': len(reviewed)}
 
 
 def transaction(work, name):
@@ -321,7 +347,9 @@ class HealthParser(argparse.ArgumentParser):
 def main():
     parser = HealthParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--root', type=Path, required=True, help='Worker directory with logs, state and publication')
-    parser.add_argument('--preflight-json', type=Path, help='Previously captured publisher preflight JSON')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--preflight-stdin', action='store_true', help='Read fresh preflight JSON from stdin')
+    source.add_argument('--preflight-json', type=Path, help='Previously captured publisher preflight JSON')
     parser.add_argument('--now', type=utc, help='UTC reference timestamp for snapshot checks')
     parser.add_argument('--max-age-seconds', type=int, default=7200)
     parser.add_argument('--max-bytes', type=int)
@@ -340,7 +368,7 @@ def main():
     except INPUT_ERRORS:
         issues.append('InvalidRoot')
     try:
-        report['preflight'] = preflight(args.preflight_json, issues)
+        report['preflight'] = preflight(args.preflight_json, issues, args.preflight_stdin)
     except INPUT_ERRORS:
         issues.append('InvalidPreflight')
     report.update(status='Attention' if issues else 'Healthy', issues=issues)

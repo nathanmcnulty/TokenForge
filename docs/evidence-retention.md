@@ -244,3 +244,78 @@ Success emits one JSON object with `snapshot_sha256`, `archive_count`,
 Failure anywhere in the inventory exits nonzero with empty stdout and a
 path-free diagnostic on stderr. Row numbers in diagnostics refer to array
 positions starting at one.
+
+## Back up a frozen inventory
+
+Use Linux with Python 3.10 or later and a private, trusted output parent
+outside the source tree. Use a different storage device for protection
+against loss of the source. Keep all paths and inputs stable throughout the
+operation. Require symlink-free paths and no mount aliases. Choose a new
+generation name each time. Obtain the reviewed snapshot's SHA-256 from an
+independent record before reading the copy.
+
+```bash
+umask 077
+python3 -I -B -S scripts/Backup-TokenForgeEvidence.py "$archive_root" "$fresh_generation" \
+    --snapshot "$snapshot_path" --snapshot-sha256 "$recorded_snapshot_sha256" || exit 1
+```
+
+The generation contains the exact `snapshot.json` and `archives/` with only
+the exact basenames from the snapshot. The source can contain unrelated
+bundles. The backup refuses hard-linked inputs, symlinks, special files and
+existing destinations. Each archive goes through the pinned restore
+primitive. Before a single no-replace rename, the command reopens the copied
+snapshot, checks its external pin and verifies the complete copied inventory
+against its manifests. The same Linux rename requirement as restore applies.
+Copies are read-only (0400 files, 0500 directories). The owner can change
+permissions. Use storage-enforced immutability where required.
+
+Save the JSON receipt and generation locator privately, separately from the
+copy. Compare `snapshot_sha256`, `archive_count`, `file_count` and
+`bytes_verified` with the independent inventory verification. Require exit
+zero and `destination_verified: true`. A true `same_volume` means the output
+shares a filesystem device with the source root, snapshot or listed evidence.
+This can support a restore drill but a single device failure may destroy both
+copies. Different device numbers can still share physical storage or a host.
+`independent_storage_verified` is always false. Confirm separation operationally.
+
+Failures return nonzero with a generic diagnostic and no success receipt.
+Preserve prior generations. The tool cleans up its own failed staging tree
+when possible. After an interruption inspect any private `.tokenforge-backup-*`
+scratch and any generation without a receipt. A final directory may already
+exist if the parent sync failed after rename. Quarantine, investigate and
+retry to a fresh path. Never merge partial trees or trust an unverified copy.
+
+## Retention and restore drills
+
+* Back up after each new seal or inventory change and check coverage nightly.
+  Keep sealed originals, independent pins, provenance, generations and
+  verification receipts for the lifetime of their regression or audit use,
+  subject to applicable evidence holds and approved private-data limits.
+  Review coverage and storage quarterly. No automatic pruning is performed.
+* Keep the latest private [worker health status](lab-worker-health.md) in
+  place. If retaining a history, keep redacted observations and alert events
+  for 30 days. Follow the [worker log policy](appid-batch-review.md#run-the-read-only-lab-worker-on-paseo).
+  Run logrotate daily as the worker account with a private state file,
+  retain seven generations and delay compression for in-flight writes.
+  Preserve the current worker status, journal, registration markers, run
+  receipts, original evidence and review files outside log rotation. Hold
+  relevant records during incidents. Never log raw preflight or child stderr.
+* Monthly and after storage or tooling changes, restore **all** rows to a
+  fresh private location from the backup alone. Use the independently held
+  pin and a trusted checkout. Then run the inventory verifier in a separate
+  process against the restored archives using the independently retained
+  snapshot. Compare totals with the original receipt and replay a representative
+  report. Record date, source pin, storage location and result privately.
+
+```bash
+python3 -I -B -S scripts/Backup-TokenForgeEvidence.py "$generation/archives" "$fresh_restore" \
+    --snapshot "$generation/snapshot.json" --snapshot-sha256 "$recorded_snapshot_sha256" || exit 1
+python3 -B -S scripts/Verify-TokenForgeEvidenceInventory.py "$fresh_restore/archives" \
+    --snapshot "$independent_snapshot" --snapshot-sha256 "$recorded_snapshot_sha256" || exit 1
+```
+
+On any mismatch, retain both trees, alert the evidence owner and investigate
+against the original independent pins. Suspend any planned retirement until
+a clean drill succeeds. The backup and verification commands never expire
+evidence, reports or logs.

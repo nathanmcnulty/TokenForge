@@ -180,6 +180,36 @@ class LabWorkerHealth(unittest.TestCase):
             write(self.saved, doc)
             self.assertEqual(self.invoke('--preflight-json', self.saved, code=2)['issues'], ['InvalidPreflight'])
 
+    def test_legacy_preflight_fields_are_optional_and_aggregated(self):
+        def check(code):
+            write(self.saved, self.preflight)
+            return self.invoke('--preflight-json', self.saved, code=code)['preflight']
+
+        older = check(0)
+        self.assertEqual(older['acknowledgedRuns'], 0)
+        self.assertIsNone(older['registrationPending'])
+        row = {'run': '20261226T010000Z-' + PRIVATE, 'reviewedAt': NOW}
+        self.preflight.update(acknowledgedRuns=[row], registrationPending=False)
+        self.assertEqual(check(0)['acknowledgedRuns'], 1)
+        self.preflight.update(status='Blocked', registrationPending=True,
+                              runs=[{'reason': 'InvalidLegacyEmptyReview'}])
+        summary = check(2)
+        self.assertIs(summary['registrationPending'], True)
+        self.assertEqual(summary['runReasons'], {'InvalidLegacyEmptyReview': 1})
+
+    def test_inconsistent_legacy_reports_fail_closed(self):
+        row = {'run': '20261226T010000Z-' + PRIVATE, 'reviewedAt': NOW}
+        for fields in ([{'registrationPending': value} for value in (True, 0, None, PRIVATE)] +
+                       [{'acknowledgedRuns': value} for value in
+                        (None, {}, [None], [{}], [row, row], [dict(row, note=PRIVATE)],
+                         [dict(row, reviewedAt=PRIVATE)], [dict(row, run='../bad')])] +
+                       [{'acknowledgedRuns': [row], 'partialRuns': [dict(row, failure='LookupFailed')]}]):
+            with self.subTest(fields=fields):
+                write(self.saved, self.preflight | fields)
+                report = self.invoke('--preflight-json', self.saved, code=2)
+                self.assertEqual(report['issues'], ['InvalidPreflight'])
+                self.assertIsNone(report['preflight'])
+
     def test_disk_thresholds_and_exclusions(self):
         state = self.root / 'state'
         auth = state / '.auth-private'

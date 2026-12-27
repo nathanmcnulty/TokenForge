@@ -37,7 +37,8 @@ function Invoke-TokenForgeNativeEvidence {
 function Invoke-TokenForgeNativeJsonProcess {
     param([Diagnostics.ProcessStartInfo]$StartInfo, [string]$Operation, [string]$TimeoutHint,
         [ValidateRange(1, 128MB)][int]$MaximumStdoutBytes = 128MB,
-        [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000)
+        [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000,
+        [switch]$PreparePublishedJson)
 
     $StartInfo.UseShellExecute = $false
     $StartInfo.RedirectStandardOutput = $true
@@ -48,6 +49,8 @@ function Invoke-TokenForgeNativeJsonProcess {
     try {
         $stdout = $process.StandardOutput.BaseStream
         $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, $deadline.Token)
+        # Overlap one-time converter setup with the catalog executable's startup.
+        if ($PreparePublishedJson -and !$script:PublishedJsonConverter) { Initialize-TokenForgePublishedJsonConverter }
         $chunk = [byte[]]::new([Math]::Min(32768L, [long]$MaximumStdoutBytes + 1))
         while ($true) {
             $read = $stdout.ReadAsync($chunk, 0, $chunk.Length, $deadline.Token)
@@ -84,6 +87,82 @@ function Invoke-TokenForgeNativeJsonProcess {
             $outputBuffer.Dispose()
             $deadline.Dispose()
         }
+    }
+}
+
+# Compile the recursive JsonElement -> object projection once. PowerShell calls per
+# field are expensive on large results, and Add-Type adds compiler startup to small queries.
+$script:PublishedJsonConverter = $null
+function Initialize-TokenForgePublishedJsonConverter {
+    $expr = [Linq.Expressions.Expression]
+    $value = $expr::Parameter([Text.Json.JsonElement])
+    $convert = $expr::Variable([Func[Text.Json.JsonElement, object]])
+
+    # Build the same ordered, case-sensitive tables as ConvertFrom-Json -AsHashtable.
+    # Use Add(key, value) directly so keys such as Count, Keys and '' remain data.
+    $fields = $expr::Variable([Management.Automation.OrderedHashtable])
+    $properties = $expr::Variable([Text.Json.JsonElement+ObjectEnumerator])
+    $property = $expr::Property($properties, 'Current')
+    $done = $expr::Label()
+    $readObject = $expr::Block([Linq.Expressions.ParameterExpression[]]@($fields, $properties),
+        $expr::Assign($fields, $expr::Call([Activator], 'CreateInstance', @($fields.Type))),
+        $expr::Assign($properties, $expr::Call($value, 'EnumerateObject', $null)),
+        $expr::Loop($expr::IfThenElse($expr::Call($properties, 'MoveNext', $null),
+            $expr::Call($fields, 'Add', $null, $expr::Property($property, 'Name'),
+                $expr::Invoke($convert, $expr::Property($property, 'Value'))),
+            $expr::Break($done)), $done),
+        $fields)
+
+    # Select(convert).ToArray() preserves nulls and nested empty or singleton arrays.
+    $items = $expr::Convert($expr::Call($value, 'EnumerateArray', $null),
+        [Collections.Generic.IEnumerable[Text.Json.JsonElement]])
+    $readArray = $expr::Call([Linq.Enumerable], 'ToArray', @([object]),
+        $expr::Call([Linq.Enumerable], 'Select', @([Text.Json.JsonElement], [object]), $items, $convert))
+
+    # Only non-Int64 numbers need the original spelling to distinguish 1e0 from a big integer.
+    $token = $expr::Variable([string])
+    $marker = $expr::Call($token, 'IndexOfAny', $null, $expr::Constant([char[]]'.eE'))
+    # Preserve ConvertFrom-Json's 380-character limit (including the sign) on large integers.
+    $bigInteger = $expr::Condition(
+        $expr::GreaterThan($expr::Property($token, 'Length'), $expr::Constant(380)),
+        $expr::Throw($expr::Call([Activator], 'CreateInstance', @([Text.Json.JsonException])), [object]),
+        $expr::Convert($expr::Call([bigint], 'Parse', $null, $token,
+            $expr::Constant([Globalization.CultureInfo]::InvariantCulture)), [object]))
+    $otherNumber = $expr::Block([Linq.Expressions.ParameterExpression[]]@($token),
+        $expr::Assign($token, $expr::Call($value, 'GetRawText', $null)),
+        $expr::Condition($expr::Equal($marker, $expr::Constant(-1)), $bigInteger,
+            $expr::Convert($expr::Call($value, 'GetDouble', $null), [object])))
+    $integer = $expr::Variable([long])
+    $readNumber = $expr::Block([Linq.Expressions.ParameterExpression[]]@($integer),
+        $expr::Condition($expr::Call($value, 'TryGetInt64', $null, $integer),
+            $expr::Convert($integer, [object]), $otherNumber))
+
+    $cases = [Linq.Expressions.SwitchCase[]]@(
+        $expr::SwitchCase($readObject, $expr::Constant([Text.Json.JsonValueKind]::Object))
+        $expr::SwitchCase($readArray, $expr::Constant([Text.Json.JsonValueKind]::Array))
+        $expr::SwitchCase($readNumber, $expr::Constant([Text.Json.JsonValueKind]::Number))
+        $expr::SwitchCase($expr::Call($value, 'GetString', $null), $expr::Constant([Text.Json.JsonValueKind]::String))
+        $expr::SwitchCase($expr::Constant($true, [object]), $expr::Constant([Text.Json.JsonValueKind]::True))
+        $expr::SwitchCase($expr::Constant($false, [object]), $expr::Constant([Text.Json.JsonValueKind]::False))
+    )
+    $body = $expr::Switch([object], $expr::Property($value, 'ValueKind'), $expr::Constant($null), $null, $cases)
+    # Capture the delegate in its own scope so child values use the same switch.
+    $factory = $expr::Block([Linq.Expressions.ParameterExpression[]]@($convert),
+        $expr::Assign($convert, $expr::Lambda($body, $value)))
+    $script:PublishedJsonConverter = $expr::Lambda($factory).Compile().Invoke()
+}
+
+function ConvertFrom-TokenForgePublishedJson {
+    param([string]$Json, [ValidateSet(64, 67)][int]$Depth)
+
+    $options = [Text.Json.JsonDocumentOptions]@{ MaxDepth = $Depth; AllowDuplicateProperties = $false }
+    $document = [Text.Json.JsonDocument]::Parse($Json, $options)
+    try {
+        if ($document.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object) { throw 'Invalid catalog result.' }
+        if (!$script:PublishedJsonConverter) { Initialize-TokenForgePublishedJsonConverter }
+        $script:PublishedJsonConverter.Invoke($document.RootElement)
+    } finally {
+        $document.Dispose()
     }
 }
 
@@ -187,15 +266,12 @@ function Invoke-TokenForgePublishedCatalog {
     $start.FileName = $file.FullName
     foreach ($argument in $ArgumentList) { $start.ArgumentList.Add($argument) }
     try {
-        $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog'
+        $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog' -PreparePublishedJson
         # The batch envelope adds three levels to standalone results.
         $isBatch = $null -ne $BatchAppIds -and $BatchAppIds.Length -gt 0
         $isScopeBatch = $null -ne $BatchScopePairs -and $BatchScopePairs.Length -gt 0
         $depth = if ($isBatch -or $isScopeBatch) { 67 } else { 64 }
-        # Reject duplicate keys at every level before ConvertFrom-Json can collapse them.
-        $options = [Text.Json.JsonDocumentOptions]@{ MaxDepth = $depth; AllowDuplicateProperties = $false }
-        [Text.Json.JsonDocument]::Parse($json, $options).Dispose()
-        $result = ConvertFrom-Json -InputObject $json -AsHashtable -Depth $depth -DateKind String -NoEnumerate -ErrorAction Stop
+        $result = ConvertFrom-TokenForgePublishedJson $json $depth
         if ($result -isnot [Collections.IDictionary] -or
             $result['SchemaVersion'] -isnot [long] -or $result['SchemaVersion'] -ne 1 -or
             ![object]::Equals($result['CatalogRevision'], $CatalogRevision.ToLowerInvariant())) {

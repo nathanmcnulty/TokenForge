@@ -51,5 +51,6 @@ from every public source.
 
 The correction replay checks the exact review SHA-256 for candidate
 `1bd8e76cf9d9d38d63063b9995d859c2d3d55810` against `afa726d`. Only the
-three audience review fields change. The two unrelated pending candidates
-from the updated source are excluded.
+three audience review fields change. The correction excludes all three
+unrelated discoveries. In a separate offline run, the ingestion policy
+staged two and deferred the third.

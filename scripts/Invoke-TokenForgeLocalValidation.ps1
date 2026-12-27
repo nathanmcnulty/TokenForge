@@ -8,7 +8,8 @@ param(
     [string]$AttestationVerifierPath,
     [string]$AttestationReleaseArchive,
     [string]$ReportPath,
-    [string]$HealthNativeExecutable
+    [string]$HealthNativeExecutable,
+    [ValidateNotNullOrWhiteSpace()][string]$PesterManifest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,9 +56,9 @@ function Invoke-PipelineContracts {
 
     # The health runtime verifies its own credential assembly in a fresh process.
     $health = & pwsh -NoProfile -NonInteractive -Command {
-        param($Path)
+        param($Path, $Loader, $PesterPath)
         $ErrorActionPreference = 'Stop'
-        Import-Module Pester -RequiredVersion 6.2.0
+        . $Loader $PesterPath
         $config = New-PesterConfiguration
         $config.Run.Path = $Path
         $config.Run.PassThru = $true
@@ -75,7 +76,7 @@ function Invoke-PipelineContracts {
             exitStatus = [int]$failed
         }
         exit [int]$failed
-    } -args (Join-Path $repo 'tests/PublicHealthSync.Tests.ps1')
+    } -args (Join-Path $repo 'tests/PublicHealthSync.Tests.ps1'), $pesterLoader, $selectedPester
     $healthStatus = $LASTEXITCODE
     if ($health.name -ne 'PublicHealthSync.Tests.ps1') { throw 'Missing health test result.' }
     $suites += $health
@@ -236,7 +237,9 @@ try {
     }
 
     $setupReason = 'PesterSetupFailed'
-    Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop
+    $pesterLoader = Join-Path $PSScriptRoot 'Import-TokenForgeTestPester.ps1'
+    . $pesterLoader $PesterManifest
+    $selectedPester = Join-Path (Get-Module Pester).ModuleBase 'Pester.psd1'
     $summary.pester = (Get-Module Pester).Version.ToString()
     $summary.code = 'Ready'
 } catch {

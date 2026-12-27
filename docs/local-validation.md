@@ -13,6 +13,30 @@ pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Nat
 
 `PipelineContracts` exercises discovery, ingestion, sign-in collection, review, and publication with Python 3.11+ and Pester. Run it from a checkout with the pinned discovery-data history available locally. The JSON summary includes runtime versions, per-suite counts and exit status. Source-only runs report package-dependent tests as skipped. For package checks, use the public-health runtime below. PublicHealthSync runs in its own PowerShell process to isolate credential assemblies. Without a package the child discovers and counts those tests only.
 
+### Using a private Pester installation
+
+If the runner reports `PesterSetupFailed`, check which Pester 6.2.0 is
+installed. A damaged `Pester.ScriptScope.ps1` can leave discovery working
+while every test fails before executing. Both validation scripts check that
+helper against the Gallery build before importing Pester. The helper check
+alone cannot establish trust in the rest of the module.
+
+To leave a shared installation untouched, extract a trusted copy of the
+[Pester 6.2.0 package](https://www.powershellgallery.com/api/v2/package/Pester/6.2.0)
+into a new private directory. Verify the archive first. The Linux qualification
+used SHA-256 `e6ac7418d4f12500269aaca58ae56cf1caafbbf1afa2cec334e289d1cf50a239`.
+Pass the path to the extracted manifest directly, even when a different
+copy comes first on the module search path.
+
+```bash
+pester=.cache/validation-modules/Pester/6.2.0/Pester.psd1
+pwsh -NoProfile -File scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset ReleaseGuards -PesterManifest "$pester"
+pwsh -NoProfile -File scripts/Test-TokenForge.ps1 -SourceOnly -PesterManifest "$pester"
+```
+
+Without `-PesterManifest`, normal module discovery selects the first matching
+version. The pipeline health child receives the parent's resolved manifest.
+
 ### Package inputs for pipeline validation
 
 `PipelineContracts -NativeExecutable` needs a reviewed public-health executable

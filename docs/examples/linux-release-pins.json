@@ -1,0 +1,46 @@
+{
+  "baseline": {
+    "sourceRevision": "ce096c9bce041c70b9b4c12bccc013d899f72f60",
+    "nugetVersion": "0.0.0-local",
+    "artifacts": {
+      "native_archive": {
+        "file": "TokenForge-linux-x64.tar.gz",
+        "sha256": "bf0f9a009d3775886bb27a1e061d39891206008a3551f2f8c2461819f9399c68"
+      },
+      "module_zip": {
+        "file": "TokenForge-0.48.0.zip",
+        "sha256": "63b8d8f6e3f22626081667dd5f84ea29f59f04d10655c5949dbb8aa63a87519f"
+      },
+      "wheel": {
+        "file": "tokenforge_catalog-0.1.0-py3-none-any.whl",
+        "sha256": "f5a7066929b006723cf1ea94e1e6cdf670a55f79478eefbcb762868e3bdb6b59"
+      },
+      "nupkg": {
+        "file": "TokenForge.Catalog.0.0.0-local.nupkg",
+        "sha256": "b7c8ea5e4c022b5a74d58810a224c09e58ad989eebfd3047f49f92ff1ef40db9"
+      }
+    }
+  },
+  "candidate": {
+    "sourceRevision": "0c438591340332abe23592b1c8497d0ce27ebcc9",
+    "nugetVersion": "0.0.0-local",
+    "artifacts": {
+      "native_archive": {
+        "file": "TokenForge-linux-x64.tar.gz",
+        "sha256": "2e6c138f868373b8de88c4218d89b4b8b93c7207772a2b5d15abd14bfa31a0d7"
+      },
+      "module_zip": {
+        "file": "TokenForge-0.48.0.zip",
+        "sha256": "13d9842eea0d97a860f4f986c68c7d615f6eec28a58353574de687ac1c05d2dd"
+      },
+      "wheel": {
+        "file": "tokenforge_catalog-0.1.0-py3-none-any.whl",
+        "sha256": "8446e881e75bbe2ade10237c049d34b3e098bb248ea8141f2402614b2e2d805e"
+      },
+      "nupkg": {
+        "file": "TokenForge.Catalog.0.0.0-local.nupkg",
+        "sha256": "606416fc7ff1828db370c0406bb346db6e40223eb0b1c017db863d358f784216"
+      }
+    }
+  }
+}

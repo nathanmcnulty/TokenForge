@@ -67,6 +67,10 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def tool_digests():
+    return {"driver": digest(Path(__file__)), "helper": digest(HELPER)}
+
+
 def environment(work, pester):
     home = work / "home"
     home.mkdir()
@@ -229,9 +233,13 @@ def check(report, name):
 
 def qualify(args, report, work):
     with check(report, "inputs"):
+        report["toolSha256"] = tool_digests()
         require(platform.system() == "Linux" and platform.machine() == "x86_64", "LinuxX64Required")
         pins = parse_pins(args.pins.read_bytes())
         report["pins"] = pins
+        helper = work / HELPER.name
+        shutil.copyfile(HELPER, helper)
+        require(digest(helper) == report["toolSha256"]["helper"], "QualificationToolChanged")
     with check(report, "isolation"):
         env = environment(work, args.pester_manifest.resolve())
         offline(env, work, "true")
@@ -241,7 +249,7 @@ def qualify(args, report, work):
             expected[role] = stage(env, work / role, getattr(args, role), pins[role], row)
     active = work / "active"
     shared = work / "shared"
-    child = [sys.executable, "-I", "-B", HELPER]
+    child = [sys.executable, "-I", "-B", helper]
 
     def install(role):
         root = work / role
@@ -286,6 +294,7 @@ def qualify(args, report, work):
     finally:
         switch("baseline", "rollback")
     with check(report, "originals"):
+        require(tool_digests() == report["toolSha256"], "QualificationToolChanged")
         for role in ROLES:
             for item in pins[role]["artifacts"].values():
                 require(digest(getattr(args, role) / item["file"]) == item["sha256"], "OriginalChanged")

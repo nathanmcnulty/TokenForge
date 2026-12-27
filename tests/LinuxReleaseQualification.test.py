@@ -1,12 +1,16 @@
 """Offline negative and transition tests with synthetic inputs only."""
+import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +19,90 @@ EXAMPLE = ROOT / "docs/examples/linux-release-pins.json"
 spec = importlib.util.spec_from_file_location("qualification", SCRIPT)
 driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(driver)
+
+
+class Payloads(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.source = root / "source"
+        self.paths = {"native_archive": root / "native.tar.gz", "module_zip": root / "module.zip",
+                      "wheel": root / "catalog.whl", "nupkg": root / "catalog.nupkg"}
+        self.pin = {"sourceRevision": "a" * 40}
+        self.runtime = "src/TokenForge/lib/net10.0/TokenForge.Credentials.dll"
+        self.module = "src/TokenForge/TokenForge.psm1"
+        self.python = "tokenforge_catalog.py"
+        tracked = {"src/TokenForge/TokenForge.psd1": b"manifest", self.module: b"module"}
+        for name, data in {**tracked, f"python/src/{self.python}": b"python"}.items():
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+        # Only the ELF identification and machine fields are read. No fixture is executed.
+        self.exe = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00" + b"payload"
+        shared = {**tracked, self.runtime: b"runtime"}
+        self.members = {
+            "native_archive": {**shared, "tokenforge": self.exe},
+            "module_zip": shared,
+            "wheel": {self.python: b"python"},
+            "nupkg": {"lib/net10.0/TokenForge.Catalog.dll": b"catalog",
+                      "TokenForge.Catalog.nuspec": self.nuspec(self.pin["sourceRevision"])},
+        }
+
+    @staticmethod
+    def nuspec(commit):
+        return (f'<package xmlns="urn:fixture"><metadata><repository type="git" commit="{commit}"/>'
+                '</metadata></package>').encode()
+
+    def read_payloads(self):
+        with tarfile.open(self.paths["native_archive"], "w:gz") as archive:
+            for name, data in self.members["native_archive"].items():
+                entry = tarfile.TarInfo("./" + name)
+                entry.size = len(data)
+                entry.mode = 0o755 if name == "tokenforge" else 0o644
+                archive.addfile(entry, io.BytesIO(data))
+        for key in ("module_zip", "wheel", "nupkg"):
+            with zipfile.ZipFile(self.paths[key], "w") as archive:
+                for name, data in self.members[key].items():
+                    archive.writestr(name, data)
+        return driver.payloads(self.paths, self.source, self.pin)
+
+    def test_installed_paths_and_digests(self):
+        version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        expected = {
+            "native/tokenforge": self.exe,
+            f"native/{self.runtime}": b"runtime",
+            f"module/{self.runtime}": b"runtime",
+            "module/src/TokenForge/TokenForge.psd1": b"manifest",
+            f"module/{self.module}": b"module",
+            f"venv/lib/python{version}/site-packages/{self.python}": b"python",
+            "consumer/bin/Debug/net10.0/TokenForge.Catalog.dll": b"catalog",
+        }
+        self.assertEqual(self.read_payloads(), {k: hashlib.sha256(v).hexdigest() for k, v in expected.items()})
+
+    def test_runtime_mismatch(self):
+        self.members["module_zip"][self.runtime] = b"different runtime"
+        with self.assertRaisesRegex(driver.Rejected, "^RuntimeMismatch$"):
+            self.read_payloads()
+
+    def test_source_mismatches(self):
+        for key, name, reason in (("native_archive", self.module, "NativeSourceMismatch"),
+                                  ("module_zip", self.module, "ModuleSourceMismatch"),
+                                  ("wheel", self.python, "WheelSourceMismatch")):
+            with self.subTest(package=key), patch.dict(self.members[key], {name: b"changed"}):
+                with self.assertRaisesRegex(driver.Rejected, f"^{reason}$"):
+                    self.read_payloads()
+
+    def test_nuget_commit_mismatch(self):
+        self.members["nupkg"]["TokenForge.Catalog.nuspec"] = self.nuspec("b" * 40)
+        with self.assertRaisesRegex(driver.Rejected, "^NuGetSourceMismatch$"):
+            self.read_payloads()
+
+    def test_architecture_mismatch(self):
+        self.members["native_archive"]["tokenforge"] = self.exe[:18] + b"\x00\x00" + self.exe[20:]
+        with self.assertRaisesRegex(driver.Rejected, "^NotLinuxX64$"):
+            self.read_payloads()
 
 
 class Qualification(unittest.TestCase):
@@ -48,6 +136,31 @@ class Qualification(unittest.TestCase):
         self.pins["candidate"]["artifacts"] = self.pins["baseline"]["artifacts"]
         with self.assertRaisesRegex(driver.Rejected, "SamePackages"):
             driver.parse_pins(json.dumps(self.pins))
+
+    def test_packaging_only_change_can_reuse_native_archive(self):
+        baseline = self.pins["baseline"]["artifacts"]
+        candidate = self.pins["candidate"]["artifacts"]
+        self.pins["candidate"]["artifacts"] = baseline | {"module_zip": candidate["module_zip"]}
+        self.assertEqual(driver.parse_pins(json.dumps(self.pins)), self.pins)
+
+    def test_receipt_identifies_tools_even_when_pins_are_invalid(self):
+        self.manifest.write_text("{}")
+        result = subprocess.run([sys.executable, "-I", *self.args], capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        report = json.loads(self.report.read_bytes())
+        self.assertEqual(report["toolSha256"], {
+            "driver": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+            "helper": hashlib.sha256((ROOT / "tests/LinuxReleaseInstall.py").read_bytes()).hexdigest(),
+        })
+
+    def test_changed_helper_copy_stops_before_execution(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        with patch.object(sys, "argv", self.args), patch("builtins.print"), patch.object(driver, "offline") as run, \
+                patch.object(driver.shutil, "copyfile", side_effect=lambda src, dst: dst.write_bytes(b"changed")):
+            self.assertEqual(driver.main(), 1)
+        run.assert_not_called()
+        report = json.loads(self.report.read_bytes())
+        self.assertEqual(report["checks"]["inputs"]["reason"], "QualificationToolChanged")
 
     def test_changed_and_linked_packages(self):
         candidate = self.pins["candidate"]

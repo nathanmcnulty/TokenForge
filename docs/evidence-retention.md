@@ -6,6 +6,13 @@ memory project at `evidence/index.md`. The index records the host or storage
 locator, catalog and tool revisions, input provenance, and manifest digest.
 Git contains the tools, synthetic fixtures, and runbook.
 
+Keep required regression inputs reproducible from a clean checkout. Commit
+small, reviewed, non-sensitive fixtures under `tests/fixtures/` with their
+source and expected hash when byte identity matters. Preserve the original
+receipt and compiled artifacts in durable storage. If a receipt needs
+redaction, label the fixture separately and keep its digest distinct from
+the original. A gitignored worktree cache can disappear with the worktree.
+
 ## Save a bundle
 
 1. Create a private staging directory under the archive root. Use `umask 077`

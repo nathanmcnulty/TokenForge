@@ -71,11 +71,28 @@ include both discovery replays.
   -HealthNativeExecutable /path/to/health/tokenforge
 ```
 
-The separate `PublicHealth` preset also requires `-BasePackage` for the
-[historical refusal test](goal6-offline-readiness.md#exact-checkpoints).
-That directory must contain the original `local-package-manifest.json`
-with SHA-256 `8295f2508bc95d67c1ce61904cd3a4bba5a7ccac0f8d30af8ef34066eff383c9`.
-The public-health archive above contains a different manifest.
+Run the separate `PublicHealth` preset with the reviewed package.
+
+```bash
+/path/to/shell/pwsh -NoProfile -File scripts/Invoke-TokenForgeLocalValidation.ps1 \
+  -Preset PublicHealth -NativeExecutable /path/to/health/tokenforge
+```
+
+The preset always checks the historical input comparison using the exact
+`global.json` from commit `0a1704d057417e58b92fd5eac8c546541d3f7ec2`.
+It also tests receipt substitution and stale build inputs. Two additional
+checks replay original receipts and are reported as skipped when absent.
+
+- Pass `-BasePackage` to run the [Goal 6 refusal test](goal6-offline-readiness.md#exact-checkpoints).
+  Its directory must contain the original `local-package-manifest.json`
+  with SHA-256 `8295f2508bc95d67c1ce61904cd3a4bba5a7ccac0f8d30af8ef34066eff383c9`.
+  An explicit missing or incorrect input fails validation.
+- Set `TOKENFORGE_TEST_ACCEPTED_PACKAGE` to the directory containing the
+  [offline-v1 package manifest](offline-v1-convergence.md) to replay the
+  later accepted-package refusal.
+
+The checked-in build input cannot authorize a package. The packager still
+requires the pinned manifest for each historical path.
 
 When interpreting discovery results, `InventoryHash` hashes application metadata. Changes to `TenantGrants` are tracked separately and can occur without any application metadata drift.
 
@@ -128,8 +145,8 @@ use `/usr/bin/python3 -I`.
 
 Run the separate `PublicHealth`, `OfflineCatalog`, and `Lab` presets for
 the nine package-dependent test files listed by the source runner. Supply
-the reviewed native executable and the historical base package required by
-PublicHealth. A passing source run covers only the selected tests.
+the reviewed native executable for each preset. A passing source run
+covers only the selected tests.
 
 The native and module builders check the Git index and working file bytes
 against HEAD by default. Run release builds from a clean checkout. Use

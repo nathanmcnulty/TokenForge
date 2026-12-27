@@ -48,14 +48,24 @@ static class VaultInspectionChecks
    var expanded=Fixture();var large=Fixture()["Sessions"]!["Lab"]!.DeepClone();
    large["Cookie"]=new string('é',1000000);large["Tokens"]![id]!["AccessToken"]=new string('é',1000000);
    expanded["Sessions"]!["other"]=large;
+   var secondLarge=large.DeepClone();
+   secondLarge["Tokens"]![id]!["AccessToken"]=new string('é',950000);
+   expanded["Sessions"]!["another"]=secondLarge;
    var compact=JsonSerializer.SerializeToUtf8Bytes(expanded,new JsonSerializerOptions{Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping});
    try{using var tx=VaultFileTransaction.Begin(vaultPath,"Update");tx.ReadEnvelope();tx.Commit(VaultEnvelope.Encrypt(compact,password));}finally{Array.Clear(compact);}
-   var boundedBefore=File.ReadAllBytes(vaultPath);SecureString? failurePassword=null;
-   reject(()=>ProfileStore.Logout("lab",root,passwordProvider:()=>failurePassword=password.Copy()));
-   reject(()=>{_ = failurePassword!.Length;});check(File.ReadAllBytes(vaultPath).SequenceEqual(boundedBefore));
-   // Acquiring a new transaction proves failure released both profile and vault locks.
-   using(var tx=VaultFileTransaction.Begin(vaultPath,"Read")){check(tx.ReadEnvelope().SequenceEqual(boundedBefore));}
-   check(ProfileStore.InspectVault("lab",root,password).Sessions.Length==1);
+   SecureString? boundedPassword=null;
+   check(ProfileStore.Logout("lab",root,passwordProvider:()=>boundedPassword=password.Copy()).Removed);
+   reject(()=>{_ = boundedPassword!.Length;});
+   using(var tx=VaultFileTransaction.Begin(vaultPath,"Read"))
+   {
+    var bytes=VaultEnvelope.Decrypt(tx.ReadEnvelope(),password);
+    try
+    {
+     var remainingSessions=JsonNode.Parse(bytes)!["Sessions"]!.AsObject();
+     check(remainingSessions.Count==2 && JsonNode.DeepEquals(remainingSessions["other"],large) && JsonNode.DeepEquals(remainingSessions["another"],secondLarge));
+    }
+    finally{Array.Clear(bytes);}
+   }
    Write(Fixture());var preserved=Fixture()["Sessions"]!["Lab"]!.DeepClone();var multi=Fixture();multi["Sessions"]!["other"]=preserved.DeepClone();Write(multi);
    var profileBefore=File.ReadAllBytes(profilePath);var vaultBefore=File.ReadAllBytes(vaultPath);
    reject(()=>ProfileStore.Logout("lab",root,wrong));check(File.ReadAllBytes(vaultPath).SequenceEqual(vaultBefore));

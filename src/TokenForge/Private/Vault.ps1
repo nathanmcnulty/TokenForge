@@ -1,7 +1,15 @@
+function Resolve-TokenForgeFileSystemPath {
+    param([string]$Path)
+    $provider=$null;$drive=$null
+    $full=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path,[ref]$provider,[ref]$drive)
+    if($provider.Name -ne 'FileSystem'){throw 'Choose a FileSystem path.'}
+    $full
+}
+
 # Shared private-path and exclusive-file policy used by all vault operations.
 function Resolve-TokenForgeVaultPath {
     param([string]$Path,[switch]$CreateDirectory)
-    $full=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $full=Resolve-TokenForgeFileSystemPath $Path
     [TokenForge.Core.V0220.PrivateFiles]::Resolve($full,[bool]$CreateDirectory)
 }
 function Open-TokenForgeVaultFile {
@@ -15,7 +23,7 @@ function Invoke-TokenForgeVaultTransaction {
     try{
         if(-not $Password -or $Password.Length -lt 12 -or $Password.Length -gt 1024){throw 'Vault passphrase must contain 12 to 1024 characters.'}
         if(-not [Security.Cryptography.AesGcm]::IsSupported){throw 'Authenticated vault encryption is unavailable on this platform.'}
-        $full=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        $full=Resolve-TokenForgeFileSystemPath $Path
         $transaction=[TokenForge.Core.V0220.VaultFileTransaction]::Begin($full,$Mode)
         if($Mode -eq 'Create'){
             $document=@{SchemaVersion=1;Sessions=@{}}
@@ -23,7 +31,7 @@ function Invoke-TokenForgeVaultTransaction {
             $bytes=$transaction.ReadEnvelope()
             $plainBytes=[TokenForge.Core.V0190.VaultEnvelope]::Decrypt($bytes,$Password)
             [TokenForge.Core.V0250.VaultRecordPolicy]::Validate($plainBytes)
-            $document=[Text.Encoding]::UTF8.GetString($plainBytes)|ConvertFrom-Json -AsHashtable -Depth 32 -ErrorAction Stop
+            $document=[Text.Encoding]::UTF8.GetString($plainBytes)|ConvertFrom-Json -AsHashtable -DateKind String -Depth 32 -ErrorAction Stop
             [Array]::Clear($plainBytes);$plainBytes=$null
         }
         if($Mode -eq 'Read'){return $document}
@@ -50,7 +58,7 @@ function Save-TokenForgeScopedCredential {
     Invoke-TokenForgeVaultTransaction -Path $Path -Password $Password -Mode Update -Update {
         param($document)
         $old=$document.Sessions[$SessionName]
-        if($ExpectedRevision -and (-not $old -or $old.Revision -ne $ExpectedRevision)){throw 'Saved session changed during token acquisition.'}
+        if(($null -eq $ExpectedRevision -and $old) -or ($null -ne $ExpectedRevision -and (-not $old -or $old.Revision -ne $ExpectedRevision))){throw 'Saved session changed during token acquisition.'}
         if($old -and ($old.TenantFingerprint -ne $claims.TenantFingerprint -or $old.PrincipalFingerprint -ne $claims.PrincipalFingerprint)){throw 'Session name already belongs to another account or tenant.'}
         $retainCookie=$old -and $old.Cookie -and [TokenForge.Core.V0240.TimestampPolicy]::Parse($old.RetainUntil) -gt $now
         $expiry=@($Token.ExpiresAt,$claims.ExpiresAt|Where-Object {$_}|ForEach-Object {[TokenForge.Core.V0240.TimestampPolicy]::Parse($_)}|Sort-Object|Select-Object -First 1)

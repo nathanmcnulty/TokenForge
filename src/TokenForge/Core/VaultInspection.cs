@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Buffers;
 using System.Security;
 using System.Security.Cryptography;
@@ -66,16 +67,7 @@ internal static class VaultInspector
             using var document = JsonDocument.Parse(plaintext);
             var sessions = document.RootElement.GetProperty("Sessions");
             if (!sessions.EnumerateObject().Any(s=>string.Equals(s.Name,sessionName,StringComparison.OrdinalIgnoreCase))) return;
-            rewritten = Serialize(writer =>
-            {
-                writer.WriteStartObject();writer.WriteNumber("SchemaVersion",1);writer.WriteStartObject("Sessions");
-                foreach(var session in sessions.EnumerateObject())
-                {
-                    if(string.Equals(session.Name,sessionName,StringComparison.OrdinalIgnoreCase))continue;
-                    writer.WritePropertyName(session.Name);session.Value.WriteTo(writer);
-                }
-                writer.WriteEndObject();writer.WriteEndObject();
-            });
+            rewritten = CopyRemainingSessions(JsonMarshal.GetRawUtf8Value(sessions), plaintext.Length, sessionName);
             VaultRecordPolicy.Validate(rewritten);
             transaction.Commit(VaultEnvelope.Encrypt(rewritten,password));
         }
@@ -86,6 +78,34 @@ internal static class VaultInspector
             if (rewritten != null) CryptographicOperations.ZeroMemory(rewritten);
         }
     }
+    private static byte[] CopyRemainingSessions(ReadOnlySpan<byte> sessions, int maximumLength, string sessionName)
+    {
+        // Copy validated members verbatim so deletion cannot grow the plaintext by escaping them.
+        var reader = new Utf8JsonReader(sessions);
+        byte[] buffer = new byte[maximumLength];
+        try
+        {
+            using var output = new MemoryStream(buffer);
+            output.SetLength(0);
+            output.Write("{\"SchemaVersion\":1,\"Sessions\":{"u8);
+            long firstMember = output.Position;
+            reader.Read();
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                int start = (int)reader.TokenStartIndex;
+                bool remove = string.Equals(reader.GetString(), sessionName, StringComparison.OrdinalIgnoreCase);
+                reader.Read();
+                reader.Skip();
+                if (remove) continue;
+                if (output.Position != firstMember) output.WriteByte((byte)',');
+                output.Write(sessions[start..(int)reader.BytesConsumed]);
+            }
+            output.Write("}}"u8);
+            return output.ToArray();
+        }
+        finally { CryptographicOperations.ZeroMemory(buffer); }
+    }
+
     internal static byte[] Serialize(Action<Utf8JsonWriter> write)
     {
         byte[] buffer = new byte[VaultEnvelope.MaximumPlaintextBytes];

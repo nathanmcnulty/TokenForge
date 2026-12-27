@@ -65,6 +65,27 @@ namespace TokenForge.Core.V0220
             if (create && !OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
             return new FileStream(path, options);
         }
+        public static void WriteNew(string path, byte[] bytes)
+        {
+            string target = Path.GetFullPath(path);
+            string temporary = Path.Combine(Path.GetDirectoryName(target)!, Guid.NewGuid().ToString("N") + ".tmp");
+            bool created = false;
+            try
+            {
+                using (var output = Open(temporary, true))
+                {
+                    created = true;
+                    output.Write(bytes);
+                    output.Flush(true);
+                }
+                PublishNew(temporary, target);
+            }
+            finally
+            {
+                if (created) File.Delete(temporary);
+            }
+        }
+
         // Caller owns a complete private temporary file and removes it in finally.
         // Unix rename can overwrite a destination created after File.Move's check.
         internal static void PublishNew(string source, string target)

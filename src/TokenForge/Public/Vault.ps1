@@ -14,7 +14,7 @@ function Get-TokenForgeVault {
     $document=Invoke-TokenForgeVaultTransaction -Path $Path -Password $Password
     try{
         $now=[DateTimeOffset]::UtcNow
-        $sessions=foreach($name in @($document.Sessions.Keys|Sort-Object)){
+        $sessions=foreach($name in @($document.Sessions.PSBase.Keys|Sort-Object)){
             $session=$document.Sessions[$name]
             [pscustomobject]@{
                 Name=$name;TenantFingerprint=$session.TenantFingerprint;PrincipalFingerprint=$session.PrincipalFingerprint

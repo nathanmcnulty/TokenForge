@@ -139,7 +139,7 @@ function Find-TokenForgeApplicationEvidence {
     #>
     [CmdletBinding(DefaultParameterSetName='Ledger')]
     param(
-        [Parameter(Mandatory, Position=0, ParameterSetName='Ledger')][string]$Path,
+        [Parameter(Mandatory, Position=0, ParameterSetName='Ledger')][ValidateNotNullOrWhiteSpace()][string]$Path,
         [Parameter(Position=1, ParameterSetName='Ledger')][string[]]$ObservationPath=@(),
         [Parameter(Position=2, ParameterSetName='Ledger')]
         [Parameter(ParameterSetName='PublishedSearch')][string]$Name,
@@ -161,12 +161,12 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
         [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedScopeBatch')]
-        [Parameter(Mandatory, ParameterSetName='PublishedLookup')][string]$NativeExecutablePath,
+        [Parameter(Mandatory, ParameterSetName='PublishedLookup')][ValidateNotNullOrWhiteSpace()][string]$NativeExecutablePath,
         [Parameter(Mandatory, ParameterSetName='PublishedCheck')]
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
         [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
         [Parameter(Mandatory, ParameterSetName='PublishedScopeBatch')]
-        [Parameter(Mandatory, ParameterSetName='PublishedLookup')][string]$SnapshotPath,
+        [Parameter(Mandatory, ParameterSetName='PublishedLookup')][ValidateNotNullOrWhiteSpace()][string]$SnapshotPath,
         [Parameter(Mandatory, ParameterSetName='PublishedCheck')]
         [Parameter(Mandatory, ParameterSetName='PublishedSearch')]
         [Parameter(Mandatory, ParameterSetName='PublishedBatch')]
@@ -178,11 +178,11 @@ function Find-TokenForgeApplicationEvidence {
         [Parameter(Mandatory, ParameterSetName='PublishedScopeBatch')]
         [Parameter(ParameterSetName='PublishedLookup')]
         [Parameter(ParameterSetName='PublishedCheck')]
-        [ValidateNotNullOrEmpty()][string]$TrustedManifestPath,
+        [ValidateNotNullOrWhiteSpace()][string]$TrustedManifestPath,
         [Parameter(ParameterSetName='PublishedCheck')]
-        [Parameter(ParameterSetName='PublishedScopeBatch')][ValidateNotNullOrEmpty()][string]$PublicScopeExportPath,
+        [Parameter(ParameterSetName='PublishedScopeBatch')][ValidateNotNullOrWhiteSpace()][string]$PublicScopeExportPath,
         [Parameter(ParameterSetName='PublishedCheck')]
-        [Parameter(ParameterSetName='PublishedScopeBatch')][ValidateNotNullOrEmpty()][string]$PrivateScopeAuditPath,
+        [Parameter(ParameterSetName='PublishedScopeBatch')][ValidateNotNullOrWhiteSpace()][string]$PrivateScopeAuditPath,
         [Parameter(Mandatory, ParameterSetName='PublishedCheck')][switch]$Check,
         [Parameter(Mandatory, ParameterSetName='PublishedLookup')][switch]$Lookup,
         [Parameter(ParameterSetName='PublishedScopeBatch')]
@@ -240,12 +240,15 @@ function Find-TokenForgeApplicationEvidence {
             $arguments += @('--offset', $Offset.ToString([Globalization.CultureInfo]::InvariantCulture))
             if (!$PageSize) { $PageSize = 25 }
         }
-        $expectedAppId = if ($operation -eq 'get') { $AppId.ToString() }
+        $expectedAppId = if ($PSBoundParameters.ContainsKey('AppId')) { $AppId.ToString() }
         return Invoke-TokenForgePublishedCatalog -NativeExecutablePath $NativeExecutablePath -ArgumentList $arguments `
             -CatalogRevision $CatalogRevision -PageSize $PageSize -Offset $Offset -Projection $Projection `
             -EvidenceSummary:$EvidenceSummary -ManifestExpected:($PSBoundParameters.ContainsKey('TrustedManifestPath')) `
             -Check:($operation -eq 'check') -ScopeEvidenceExpected:$hasScopeInput `
             -ExpectedAppId $expectedAppId -BatchAppIds $AppIds -BatchScopePairs $ScopePairs -PrivateScopeAuditExpected:([bool]$PrivateScopeAuditPath)
+    }
+    foreach ($filePath in $ObservationPath) {
+        if ([string]::IsNullOrWhiteSpace($filePath)) { throw 'Supply a non-blank observation path.' }
     }
     if ($Scope -cmatch '[:/]') {
         throw 'Ledger scope names must match ^[A-Za-z0-9_.-]{1,256}$.'

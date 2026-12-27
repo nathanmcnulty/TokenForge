@@ -73,6 +73,23 @@ class CatalogResultTests(unittest.TestCase):
             with self.assertRaises(CatalogResultError):
                 pinned.check()
 
+    def test_blank_paths_never_launch_native(self):
+        paths = dict(snapshot="snapshot", revision=REVISION, executable="tokenforge", trusted_manifest="pins")
+        pinned = PublishedCatalog(**paths)
+        pair = ("abcdef00-0000-0000-0000-000000000001", "abcdef00-0000-0000-0000-000000000002")
+        with patch("tokenforge_catalog._run_catalog") as run:
+            for blank in ("", " \t\n", b" ", Path("   ")):
+                for field in ("snapshot", "executable", "trusted_manifest"):
+                    with self.subTest(field=field, blank=blank), self.assertRaisesRegex(ValueError, "non-blank"):
+                        PublishedCatalog(**{**paths, field: blank})
+                for field in ("public_scope_export", "private_scope_audit"):
+                    with self.subTest(field=field, blank=blank):
+                        with self.assertRaisesRegex(ValueError, "non-blank"):
+                            pinned.check(**{field: blank})
+                        with self.assertRaisesRegex(ValueError, "non-blank"):
+                            pinned.get_scope_evidence_batch([pair], **{field: blank})
+            run.assert_not_called()
+
     @unittest.skipUnless(os.environ.get("TOKENFORGE_TEST_NATIVE"), "requires local native executable")
     def test_check_native(self):
         executable = os.environ["TOKENFORGE_TEST_NATIVE"]
@@ -122,6 +139,27 @@ class CatalogResultTests(unittest.TestCase):
                 else:
                     with self.assertRaises(CatalogResultError):
                         self.catalog.get_application(app)
+
+    def test_id_search_checks_total_and_identity_even_on_one_row_pages(self):
+        app = "abcdef00-0000-0000-0000-000000000001"
+        options = dict(app_id=f" {app.upper()} ", projection="compact", page_size=1)
+        hit = dict(AppId=app, MatchedNames=[])
+        page = dict(self.envelope, Applications=[hit], PageSize=1, Offset=0, NextOffset=None)
+        self.assertEqual(self.query(json.dumps(page).encode(), **options), page)
+        for change in (
+            dict(Applications=[dict(hit, AppId=app[:-1] + "2")]),
+            dict(Applications=[dict(hit, AppId=[app])]),
+            dict(Applications=[dict(MatchedNames=[])]),
+            dict(Count=2, NextOffset=1),
+            dict(Count=2, Offset=2, Applications=[]),
+        ):
+            invalid = dict(page, **change)
+            with self.subTest(change=change), self.assertRaises(CatalogResultError) as caught:
+                self.query(json.dumps(invalid).encode(), offset=invalid["Offset"], **options)
+            self.assertEqual(caught.exception.code, "OperationFailed")
+        full = dict(AppId=app, MatchingEvidence=[])
+        with self.assertRaises(CatalogResultError):
+            self.query(json.dumps(dict(self.envelope, Count=2, Applications=[full, full])).encode(), app_id=app)
 
     def test_scope_summaries_and_private_audit(self):
         app = "abcdef00-0000-0000-0000-000000000001"
@@ -456,6 +494,9 @@ sys.exit(7)
             self.catalog.search()
         error = caught.exception
         self.assertEqual(error.returncode, 7)
+        self.assertEqual(error.code, "OperationFailed")
+        for marker in (str(self.executable), "problem", "invalid json"):
+            self.assertNotIn(marker, str(error) + repr(error))
         self.assertEqual(error.cmd[:3], [str(self.executable), "catalog", "search"])
         self.assertEqual(error.stdout, b"invalid json")
         self.assertEqual(error.stderr, b"problem".ljust(65536, b"x"))
@@ -475,6 +516,9 @@ time.sleep(10)
                     self.catalog.search()
                 error = caught.exception
                 self.assertEqual(error.timeout, 0.5)
+                self.assertEqual(error.code, "OperationFailed")
+                self.assertNotIn(str(self.executable), str(error) + repr(error))
+                self.assertNotIn("diagnostic", str(error) + repr(error))
                 self.assertEqual(error.stderr, b"diagnostic")
                 with self.assertRaises(ChildProcessError):
                     os.waitpid(int(error.stdout), os.WNOHANG)

@@ -22,6 +22,30 @@ _APP_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 class CatalogResultError(ValueError):
     """The native executable returned an invalid or unsupported result."""
 
+    code = "OperationFailed"
+
+
+class CatalogProcessError(subprocess.CalledProcessError):
+    """Keep subprocess diagnostics available without printing paths or arguments."""
+
+    code = "OperationFailed"
+
+    def __str__(self):
+        return f"Native published catalog query returned non-zero exit status {self.returncode}."
+
+    __repr__ = __str__
+
+
+class CatalogTimeoutError(subprocess.TimeoutExpired):
+    """The native catalog query exceeded its deadline."""
+
+    code = "OperationFailed"
+
+    def __str__(self):
+        return f"Native published catalog query timed out after {self.timeout} seconds."
+
+    __repr__ = __str__
+
 
 if os.name == "nt":
     # Windows selectors only accept sockets. Peek before reading a synchronous
@@ -102,7 +126,7 @@ def _run_catalog(command):
         status = process.wait(timeout=remaining())
         remaining()
     except subprocess.TimeoutExpired:
-        raise subprocess.TimeoutExpired(
+        raise CatalogTimeoutError(
             command, timeout, output=stdout.getvalue() or None, stderr=stderr.getvalue() or None
         ) from None
     finally:
@@ -118,7 +142,7 @@ def _run_catalog(command):
                 process.wait(timeout=_CLEANUP_SECONDS)
 
     if status:
-        raise subprocess.CalledProcessError(status, command, stdout.getvalue(), stderr.getvalue())
+        raise CatalogProcessError(status, command, stdout.getvalue(), stderr.getvalue())
     return stdout.getvalue()
 
 
@@ -135,6 +159,13 @@ def _reject_nonstandard_number(_):
     raise ValueError("Invalid JSON number")
 
 
+def _absolute_path(value):
+    path = os.fspath(value)
+    if not path.strip():
+        raise ValueError("Supply a non-blank catalog path")
+    return os.path.abspath(path)
+
+
 class PublishedCatalog:
     """Query a local snapshot using a trusted executable and optional independently trusted manifest."""
 
@@ -142,18 +173,18 @@ class PublishedCatalog:
         if not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
             raise ValueError("Use the full 40-character catalog revision")
         self._revision = revision.lower()
-        self._snapshot = os.path.abspath(snapshot)
-        self._executable = os.path.abspath(executable)
+        self._snapshot = _absolute_path(snapshot)
+        self._executable = _absolute_path(executable)
         self._trusted_manifest = (
-            os.path.abspath(trusted_manifest) if trusted_manifest is not None else None
+            _absolute_path(trusted_manifest) if trusted_manifest is not None else None
         )
 
     def _scope_options(self, public_scope_export, private_scope_audit):
         if self._trusted_manifest is None or (public_scope_export is None) == (private_scope_audit is None):
             raise ValueError("Supply a trusted manifest and exactly one scope evidence input")
         if private_scope_audit is not None:
-            return ["--private-scope-audit", os.path.abspath(private_scope_audit)]
-        return ["--public-scope-export", os.path.abspath(public_scope_export)]
+            return ["--private-scope-audit", _absolute_path(private_scope_audit)]
+        return ["--public-scope-export", _absolute_path(public_scope_export)]
 
     def check(self, *, public_scope_export=None, private_scope_audit=None):
         """Validate the snapshot and optional pinned scope evidence, returning the native v1 summary."""
@@ -203,7 +234,8 @@ class PublishedCatalog:
             options.extend(("--offset", str(offset)))
         page = None if page_size is None and offset is None else (page_size or 25, offset or 0)
         result = self._read_result("search", options, include_non_verified)
-        self._validate_result(result, page, projection, False)
+        expected_id = os.fsdecode(app_id).strip().lower() if app_id is not None else None
+        self._validate_result(result, page, projection, False, expected_id=expected_id)
         return result
 
     def get_application(self, app_id, *, include_non_verified=False, evidence_summary=False):

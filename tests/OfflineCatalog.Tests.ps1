@@ -52,6 +52,12 @@ Describe 'Offline catalog package smoke' {
         $LASTEXITCODE | Should -Be 0
     }
 
+    It 'agrees on filtered pages and failure semantics across CLI, MCP, Python and PowerShell' {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $python -I -B (Join-Path $PSScriptRoot 'PublishedCatalogBindingContract.test.py') $native | Out-Null
+        $LASTEXITCODE | Should -Be 0
+    }
+
     It 'validates synthetic snapshot inputs and CLI output against the catalog schemas' {
         $PSNativeCommandUseErrorActionPreference = $false
         $snapshot = Join-Path $TestDrive 'snapshot'

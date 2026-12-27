@@ -328,10 +328,13 @@ def check_private_audit(directory, command):
                                "publishedPermissionClaims": [{"scopes": ["Claim.Read"], "source": {}}],
                                "tenantConsentEvidence": consent, "tokenScopeObservations": [token_observation]}]}
 
-    def pin(report):
-        write(audit, report)
+    def pin_bytes(data):
+        audit.write_bytes(data)
         write(manifest, {"SchemaVersion": 3, "CatalogRevision": REVISION, "PrivateAuditSha256": digest(audit),
                          "Files": {name: digest(directory / name) for name in CATALOG["FILES"]}})
+
+    def pin(report):
+        pin_bytes(json.dumps(report).encode())
 
     def run(operation, *arguments, data="", with_manifest=True):
         options = ["--trusted-manifest", manifest] if with_manifest else []
@@ -384,6 +387,51 @@ def check_private_audit(directory, command):
     normalized = dict(original, ObservedAt="2026-10-04T08:00:00.0000000Z")
     v2 = dict(audit_report, schemaVersion=2, additionalSources=[capture],
               coverage=dict(audit_report["coverage"], grantOnlyPairs=0))
+
+    # Put pairs before clients, version and sources. A filtered lookup must still
+    # validate the second client and its grant-only pair after finding a match.
+    grant = dict(consent, observations=[normalized])
+    selected = dict(v2["pairs"][0], tenantConsentEvidence=grant)
+    other_pair = dict(selected, AppId=RESOURCE, tokenScopeObservations=[])
+    other_client = dict(v2["clients"][0], AppId=RESOURCE, after={"extra": [{"key": 1}]})
+    report = dict(v2, pairs=[selected, other_pair], clients=[*v2["clients"], other_client],
+                  coverage=dict(clients=2, pairs=2, observations=1, grantOnlyPairs=1))
+    ordered = {"pairs": report["pairs"], **report}
+    raw = json.dumps(ordered, indent=2).encode().replace(b'"pairs"', br'"p\u0061irs"', 1)
+    pin_bytes(b"\xef\xbb\xbf" + raw)
+    requested = [(APP, RESOURCE), (RESOURCE, RESOURCE), (APP, RESOURCE)]
+    _, batch = check_batch(run, requested)
+    assert batch["Results"][0]["Result"]["Audit"]["Sha256"] == digest(audit)
+    assert batch["Results"][1]["Result"]["Audit"]["TokenScopeObservations"] == []
+    check_mcp_scope_batch(run, requested, batch)
+
+    def rejected_lookup():
+        for args in (("get", *query), ("get-scope-many", "--pair", f"{APP}/{RESOURCE}"), ("check",)):
+            process = run(*args)
+            assert process.returncode == 1 and not process.stdout, process
+            assert json.loads(process.stderr)["Code"] == "OperationFailed"
+
+    for invalid in (dict(report, clients=[*v2["clients"], dict(other_client, after=[])]),
+                    dict(report, pairs=[selected, dict(other_pair, tenantConsentEvidence=consent)]),
+                    dict(report, coverage=dict(report["coverage"], grantOnlyPairs=0)),
+                    dict(report, pairs={}), dict(report, clients=None), dict(report, schemaVersion="2")):
+        pin(invalid)
+        rejected_lookup()
+
+    for invalid in (raw[:-1] + br', "schema\u0056ersion": 2}',
+                    raw.replace(b'"key": 1', br'"key": 1, "k\u0065y": 2'),
+                    raw[:-1] + b', "unused": [{"a": 0, "a": 1}]}', raw + b" {}", raw[:-1]):
+        pin_bytes(invalid)
+        rejected_lookup()
+
+    # The root counts toward the default depth, even for ignored values.
+    for depth in (63, 64):
+        pin_bytes(raw[:-1] + b', "extra": ' + b"[" * depth + b"]" * depth + b"}")
+        assert run("check").returncode == (0 if depth == 63 else 1)
+
+    audit.write_bytes(b"{")
+    error = json.loads(run("check").stderr)
+    assert error["Message"] == "The private scope audit digest does not match the trusted manifest."
 
     def check_grant(report, event, valid):
         pair = dict(report["pairs"][0], tenantConsentEvidence=dict(consent, observations=[event]))

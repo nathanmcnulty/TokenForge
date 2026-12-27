@@ -253,6 +253,12 @@ and pin the audit bytes with `PrivateAuditSha256`. Choose exactly one evidence
 input per invocation. Pass the same manifest and evidence options to
 `catalog check`, single-pair `catalog get`, or `catalog get-scope-many`.
 
+The private audit limit is 64 MiB, including any UTF-8 BOM. The loader hashes
+the complete file once and validates those same bytes. It parses client and
+pair rows one at a time. Even a single-pair lookup rejects duplicate JSON
+properties and invalid evidence anywhere in the audit. MCP retains all
+validated pairs for subsequent requests.
+
 ```sh
 tokenforge catalog get-scope-many --snapshot ./snapshot --revision "$revision" \
   --trusted-manifest /trusted/private.json --private-scope-audit ./audit.json \

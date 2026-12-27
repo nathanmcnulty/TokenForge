@@ -168,6 +168,9 @@
       "required": ["Activity", "ObservedAt", "ScopesBefore", "ScopesAfter", "AddedScopes", "RemovedScopes"],
       "additionalProperties": false,
       "oneOf": [{"required": ["source"]}, {"required": ["sources"]}],
+      "if": {"properties": {"ScopesBefore": {"type": "array"}, "ScopesAfter": {"type": "array"}}},
+      "then": {"properties": {"AddedScopes": {"type": "array"}, "RemovedScopes": {"type": "array"}}},
+      "else": {"properties": {"AddedScopes": {"type": "null"}, "RemovedScopes": {"type": "null"}}},
       "properties": {
         "Activity": {"enum": ["Add delegated permission grant", "Consent to application", "Remove delegated permission grant"]},
         "ObservedAt": {"type": "string", "format": "date-time", "pattern": "Z$"},

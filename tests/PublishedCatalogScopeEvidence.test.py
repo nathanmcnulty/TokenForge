@@ -15,22 +15,29 @@ PUBLIC_FIXTURE = Path(__file__).with_name("fixtures") / "publication/public-cana
 
 
 def check_schema(valid, invalid):
-    # Resolve the sibling catalog-result schema from the schema file, as in OfflineCatalog.Tests.ps1.
+    # PowerShell 7.6.7 disables external references by default. Bundle only
+    # the checked-in sibling and keep the constraints alongside its $ref.
     schema_dir = Path(__file__).resolve().parents[1] / "docs/schemas"
+    schema = json.loads((schema_dir / "catalog-scope-evidence.schema.json").read_bytes())
+    claims = schema["properties"]["PublishedClaims"]
+    assert claims["$ref"] == "catalog-result.schema.json"
+    schema["$defs"]["catalogResult"] = json.loads((schema_dir / "catalog-result.schema.json").read_bytes())
+    claims["$ref"] = "#/$defs/catalogResult"
     script = """
         $ErrorActionPreference = 'Stop'
+        $schema = [Console]::ReadLine()
         while ($null -ne ($line = [Console]::ReadLine())) {
-            Test-Json -Json $line -SchemaFile ./catalog-scope-evidence.schema.json -ErrorAction SilentlyContinue
+            Test-Json -Json $line -Schema $schema -ErrorAction SilentlyContinue
         }
         # The final deliberately invalid row would otherwise set the process exit status.
         exit 0
     """
-    data = "".join(json.dumps(row) + "\n" for row in valid + invalid)
+    data = "".join(json.dumps(row) + "\n" for row in [schema, *valid, *invalid])
     process = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
                              cwd=schema_dir, input=data, capture_output=True, text=True, timeout=30)
     assert process.returncode == 0 and not process.stderr, process
     assert process.stdout.splitlines() == ["True"] * len(valid) + ["False"] * len(invalid), process.stdout
-    print(f"Scope schema v{valid[0]['SchemaVersion']} accepted {len(valid)} native results and rejected {len(invalid)} mutations")
+    print(f"Scope schema v{valid[0]['SchemaVersion']} accepted {len(valid)} results and rejected {len(invalid)} mutations")
 
 
 def digest(path):
@@ -185,6 +192,8 @@ def check(directory, command):
         dict(result, AnonymousObservations=[dict(observations[0], SignatureValidated=True)]),
         dict(result, AnonymousObservations=[dict(observations[0], SourcePath="private")]),
         dict(result, PublishedClaims=dict(result["PublishedClaims"], Count=2)),
+        # Only the sibling schema constrains the nested revision.
+        dict(result, PublishedClaims=dict(result["PublishedClaims"], CatalogRevision="invalid")),
         dict(result, PublishedClaims=dict(result["PublishedClaims"], Applications=[{"MatchingEvidence": []}])),
         dict(result, EvidenceSummary=dict(summarized["EvidenceSummary"], TenantConsentStatus="observed")),
     ])
@@ -353,7 +362,16 @@ def check_private_audit(directory, command):
     pairs = [(APP, OTHER), (RESOURCE, RESOURCE), (APP, RESOURCE), (APP, RESOURCE)]
     batch_args, expected = check_batch(run, pairs, "--evidence-summary")
     summarized = [row["Result"] for row in expected["Results"]]
-    check_schema([result, *summarized[:3]], [
+    original = consent["observations"][0]
+
+    def with_grant(**changes):
+        updated = dict(consent, observations=[dict(original, **changes)])
+        return dict(result, Audit=dict(evidence, TenantConsentEvidence=updated))
+
+    partial = with_grant(ScopesBefore=None, AddedScopes=None, RemovedScopes=None)
+    check_schema([result, *summarized[:3], partial], [
+        with_grant(ScopesBefore=None), with_grant(ScopesAfter=None),
+        with_grant(AddedScopes=None), with_grant(RemovedScopes=None),
         dict(result, PublicScopeExportSha256="a" * 64), dict(result, Audit=None),
         dict(result, Audit=dict(evidence, TokenScopeObservations=result["AnonymousObservations"])),
         dict(result, Audit=dict(evidence, ScopeSourceSha256={"path": "bad"})),
@@ -362,7 +380,6 @@ def check_private_audit(directory, command):
     ])
     check_mcp_scope_batch(run, pairs, expected, "--evidence-summary")
 
-    original = consent["observations"][0]
     capture = original["source"]
     normalized = dict(original, ObservedAt="2026-10-04T08:00:00.0000000Z")
     v2 = dict(audit_report, schemaVersion=2, additionalSources=[capture],

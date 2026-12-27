@@ -8,6 +8,27 @@ function Resolve-TokenForgeProfileRoot {
     $marker=Resolve-TokenForgeVaultPath -Path (Join-Path $Root '.profiles') -CreateDirectory
     Split-Path $marker -Parent
 }
+function Get-TokenForgeProfileInstant { [DateTimeOffset]::UtcNow }
+
+function Assert-TokenForgeEvidenceFresh {
+    param([int]$MaxAgeHours,[object[]]$Timestamps)
+    $now=Get-TokenForgeProfileInstant
+    foreach($stamp in $Timestamps){
+        $date=[TokenForge.Core.V0240.TimestampPolicy]::Parse($stamp)
+        if($date -lt $now.AddHours(-$MaxAgeHours) -or $date -gt $now.AddMinutes(5)){throw 'Request evidence expired or is future-dated.'}
+    }
+}
+
+function Assert-TokenForgeIssuedLifetime {
+    param($Token,$Claims)
+    [TokenForge.Core.V0100.TokenPolicy]::ValidateLifetime($Claims.ExpiresAt,$Token.ExpiresAt,$false,(Get-TokenForgeProfileInstant))
+}
+
+function Read-TokenForgeProfileIdentity {
+    param([securestring]$AccessToken)
+    [TokenForge.Core.ProfileTokenApi]::ReadIdentity($AccessToken,[Threading.CancellationToken]::None)
+}
+
 function Open-TokenForgeProfileOperation {
     param([string]$Directory,[ValidateSet('.operation.lock','.writer.lock','session.tfvault.lock')][string]$Leaf='.operation.lock')
     $path=Resolve-TokenForgeVaultPath -Path (Join-Path $Directory $Leaf)
@@ -27,7 +48,7 @@ function Read-TokenForgeProfile {
         $p=$json|ConvertFrom-Json -AsHashtable -Depth 4
         # Keep the PowerShell configuration projection's historical UTC date strings.
         foreach($key in @('CreatedAt','UpdatedAt')){if($p[$key] -is [datetime]){$p[$key]=$p[$key].ToUniversalTime().ToString('o')}}
-        [pscustomobject]@{Configuration=$p;ConfigurationJson=$json;Path=$path;Directory=(Split-Path $path -Parent);VaultPath=(Join-Path (Split-Path $path -Parent) 'session.tfvault');ContextKey=$path}
+        [pscustomobject]@{Configuration=$p;ConfigurationJson=$json;Root=$rootPath;Path=$path;Directory=(Split-Path $path -Parent);VaultPath=(Join-Path (Split-Path $path -Parent) 'session.tfvault');ContextKey=$path}
     }catch{throw 'Profile cannot be read; check its name, private path, format, and policy. Details suppressed.'}
 }
 function Clear-TokenForgeProfileContext {
@@ -58,12 +79,12 @@ function Assert-TokenForgeProfileToken {
     try{
         $null=[TokenForge.Core.V0100.TokenPolicy]::Validate($claims.TenantFingerprint,$claims.PrincipalFingerprint,$claims.ClientId,$claims.Audience,
             $Profile.ExpectedTenantFingerprint,$Profile.ExpectedPrincipalFingerprint,$ClientId,$ResourceId,[string[]]$claims.Scopes,[string[]]$Scope,
-            $claims.HasDelegatedScopeClaim,$jwtExpiry,$responseExpiry,$MaxAdditionalScopes,$responseExtras,[bool]$AllowExpired,[DateTimeOffset]::UtcNow)
+            $claims.HasDelegatedScopeClaim,$jwtExpiry,$responseExpiry,$MaxAdditionalScopes,$responseExtras,[bool]$AllowExpired,(Get-TokenForgeProfileInstant))
     }catch{throw 'Token does not satisfy the profile identity, client, resource, scope, or lifetime policy.'}
     $claims
 }
 function Request-TokenForgeProfileScope {
-    param($Profile,$Inventory,$Database,[string]$DatabasePath,[guid]$ResourceId,[string[]]$Scope,$Authentication,[int]$MaxCandidates,[int]$MaxRedirects)
+    param($Profile,$Inventory,$Database,[string]$DatabasePath,[guid]$ResourceId,[string[]]$Scope,$Authentication,[int]$MaxCandidates,[int]$MaxRedirects,[Nullable[DateTimeOffset]]$RetainUntil)
     if(-not $Inventory){$Inventory=Get-Content -LiteralPath (Resolve-TokenForgeVaultPath (Join-Path $Profile.StatePath 'inventory.json')) -Raw|ConvertFrom-Json}
     if(-not $DatabasePath){$DatabasePath=Join-Path $Profile.StatePath $(if(Test-Path (Join-Path $Profile.StatePath 'scopes.sqlite')){'scopes.sqlite'}else{'scopes.json'})}
     if(-not $Database){$Database=Get-TokenForgeScopeDatabase -Path (Resolve-TokenForgeVaultPath $DatabasePath) -Latest -TenantFingerprint $Profile.ExpectedTenantFingerprint -PrincipalFingerprint $Profile.ExpectedPrincipalFingerprint -ResourceId $ResourceId}
@@ -72,6 +93,11 @@ function Request-TokenForgeProfileScope {
         $Authentication.Remove('NoConsent')
         $token=Get-TokenForgeScopedToken -Inventory $Inventory -Database $Database -ResourceId $ResourceId -Scope $Scope @Authentication -Tenant $Profile.Tenant -BootstrapClientId $Profile.BootstrapClientId -MaxBootstrapAdditionalScopes $Profile.MaxBootstrapAdditionalScopes -MaxAdditionalScopes $Profile.MaxAdditionalScopes -MaxAgeHours $Profile.MaxAgeHours -MaxCandidates $MaxCandidates -MaxRedirects $MaxRedirects -OfflineAccess
         $token|Add-Member Evidence 'SilentExplicitScopeAcquisition' -Force
+        if($token.Request.PSObject.Properties['ObservedAt'] -and $token.Request.ObservedAt){
+            $captured=[TokenForge.Core.V0240.TimestampPolicy]::Parse($Inventory.CapturedAt)
+            $observed=[TokenForge.Core.V0240.TimestampPolicy]::Parse($token.Request.ObservedAt)
+            $token|Add-Member EvidenceFreshUntil $(if($captured -lt $observed){$captured.AddHours($Profile.MaxAgeHours)}else{$observed.AddHours($Profile.MaxAgeHours)}) -Force
+        }
         return $token
     }
     if($Inventory.TenantFingerprint -ne $Profile.ExpectedTenantFingerprint -or ([DateTimeOffset]$Inventory.CapturedAt) -lt [DateTimeOffset]::UtcNow.AddHours(-$Profile.MaxAgeHours) -or ([DateTimeOffset]$Inventory.CapturedAt) -gt [DateTimeOffset]::UtcNow.AddMinutes(5)){throw 'Inventory must be fresh and match the profile tenant.'}
@@ -83,23 +109,30 @@ function Request-TokenForgeProfileScope {
         $redirect=$request.RedirectUri
         $token=$null;$success=$false
         try{
-            $instant=[DateTimeOffset]::UtcNow;$date=[TokenForge.Core.V0240.TimestampPolicy]::Parse($Inventory.CapturedAt)
-            if($date -lt $instant.AddHours(-$Profile.MaxAgeHours) -or $date -gt $instant.AddMinutes(5)){throw 'Inventory expired during acquisition.'}
+            $date=[TokenForge.Core.V0240.TimestampPolicy]::Parse($Inventory.CapturedAt)
+            Assert-TokenForgeEvidenceFresh $Profile.MaxAgeHours @($date)
             $token=Get-TokenForgeToken -Request $request @Authentication
             $claims=Assert-TokenForgeProfileToken $token $Profile $Scope $request.ClientId $ResourceId.ToString() $Profile.MaxAdditionalScopes
             $token|Add-Member Request $request -Force
             $token|Add-Member TokenClaims $claims -Force
             $token|Add-Member Evidence 'BoundedTargetedSilentExplicitScopeAcquisition' -Force
+            $token|Add-Member EvidenceFreshUntil $date.AddHours($Profile.MaxAgeHours) -Force
             $observation=[pscustomobject]@{ClientId=$request.ClientId;ResourceId=$ResourceId.ToString();Outcome='Succeeded';TenantFingerprint=$claims.TenantFingerprint;PrincipalFingerprint=$claims.PrincipalFingerprint;ObservedAt=[DateTimeOffset]::UtcNow.ToString('o');Protocol='OAuth2V2Pkce';Spa=$false;RedirectFingerprint=(Get-TokenForgeFingerprint $redirect);RequestedScopes=$Scope;ScpScopes=@($claims.Scopes);ClaimsReadable=$true;HasScpClaim=$true;NamespaceVerification='Matched';RequestVerification='Matched';SignatureValidated=$false}
             $stateLock=$null
             try{
                 $stateLock=Open-TokenForgeProfileOperation -Directory (Split-Path $DatabasePath -Parent) -Leaf '.writer.lock'
                 $latest=if($DatabasePath.EndsWith('.sqlite',[StringComparison]::OrdinalIgnoreCase)){$Database}else{Get-TokenForgeScopeDatabase $DatabasePath}
+                Assert-TokenForgeEvidenceFresh $Profile.MaxAgeHours @($Inventory.CapturedAt)
+                Assert-TokenForgeIssuedLifetime $token $claims
+                if($RetainUntil -and $RetainUntil -le (Get-TokenForgeProfileInstant)){throw 'Session retention expired during acquisition.'}
                 $null=Add-TokenForgeScopeObservation -Database $latest -Observation $observation -Path $DatabasePath
             }catch{
                 $failure=[InvalidOperationException]::new('Scope acquisition succeeded but its checkpoint could not be saved; token discarded. Details suppressed.')
                 $failure.Data['TokenForgeCheckpointFailure']=$true;throw $failure
             }finally{if($stateLock){$stateLock.Dispose()};$latest=$null}
+            Assert-TokenForgeEvidenceFresh $Profile.MaxAgeHours @($Inventory.CapturedAt)
+            Assert-TokenForgeIssuedLifetime $token $claims
+            if($RetainUntil -and $RetainUntil -le (Get-TokenForgeProfileInstant)){throw 'Session retention expired during acquisition.'}
             $success=$true
             return $token
         }catch{

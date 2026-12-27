@@ -31,7 +31,7 @@ function Get-TokenForgeProfileToken {
         $password=if($VaultPassword){$VaultPassword}elseif($context){$context.Password}else{$null}
         $token=$null;$returned=$false
         try{
-            $token=Get-TokenForgePersistedProfileToken -Record $record -Name $Name -Root $Root -Password $password -LoginHint $LoginHint -ResourceId $ResourceId -Scope $Scope -MaxCandidates $MaxCandidates -MaxRedirects $MaxRedirects
+            $token=Get-TokenForgePersistedProfileToken -Record $record -Name $Name -Password $password -LoginHint $LoginHint -ResourceId $ResourceId -Scope $Scope -MaxCandidates $MaxCandidates -MaxRedirects $MaxRedirects
             $token|Add-Member ApiCheck $(if($ApiUri){try{Test-TokenForgeTokenAccess -Token $token -Uri $ApiUri}catch{[pscustomobject]@{Status=$null;Accepted=$false;Evidence='TransportFailureDetailsSuppressed'}}}else{$null}) -Force
             $returned=$true;return $token
         }finally{if($token -and -not $returned){$token.AccessToken.Dispose();if($token.RefreshToken){$token.RefreshToken.Dispose()}}}
@@ -70,13 +70,16 @@ function Get-TokenForgeProfileToken {
         }
         if(-not $token){
             $auth=if($ownedCookie){@{EstsAuth=$ownedCookie;CookieName=$cookieName}}else{@{Browser=$true;NoConsent=$true;LoginHint=$LoginHint}}
-            $token=Request-TokenForgeProfileScope -Profile $p -ResourceId $ResourceId -Scope $Scope -Authentication $auth -MaxCandidates $MaxCandidates -MaxRedirects $MaxRedirects
+            $token=Request-TokenForgeProfileScope -Profile $p -ResourceId $ResourceId -Scope $Scope -Authentication $auth -RetainUntil ([DateTimeOffset]$session.RetainUntil) -MaxCandidates $MaxCandidates -MaxRedirects $MaxRedirects
         }
         $token.Request|Add-Member Protocol $token.Protocol -Force
         $claims=Assert-TokenForgeProfileToken $token $p $Scope $token.Request.ClientId $ResourceId.ToString() $p.MaxAdditionalScopes
         $token|Add-Member TokenClaims $claims -Force
+        $token.ExpiresAt=[TokenForge.Core.V0100.TokenPolicy]::EffectiveExpiry($claims.ExpiresAt,$token.ExpiresAt)
         $current=Read-TokenForgeProfile $Name $Root
         if((ConvertTo-Json $current.Configuration -Depth 4 -Compress) -cne (ConvertTo-Json $p -Depth 4 -Compress)){throw 'Profile changed during token acquisition; result discarded.'}
+        $freshlyAcquired=$token.Evidence -in @('SilentExplicitScopeAcquisition','BoundedTargetedSilentExplicitScopeAcquisition')
+        if($freshlyAcquired -and $token.PSObject.Properties['EvidenceFreshUntil'] -and $token.EvidenceFreshUntil -lt (Get-TokenForgeProfileInstant)){throw 'Request evidence expired during acquisition.'}
         if($token.Evidence -ne 'CachedVerifiedContextNotNewIssuance'){
             if(-not [object]::ReferenceEquals($script:ProfileContexts[$record.ContextKey],$context) -or ([DateTimeOffset]$context.Session.RetainUntil) -le [DateTimeOffset]::UtcNow -or $context.Revision -ne $p.Revision -or $context.Session.Revision -ne $sessionRevision){throw 'Session changed during token acquisition.'}
             if($context.Tokens[$key]){foreach($secret in @($context.Tokens[$key].AccessToken,$context.Tokens[$key].RefreshToken)){if($secret){$secret.Dispose()}}}
@@ -84,6 +87,9 @@ function Get-TokenForgeProfileToken {
             $context.Session.Revision=[guid]::NewGuid().ToString()
         }
         $token|Add-Member ApiCheck $(if($ApiUri){try{Test-TokenForgeTokenAccess -Token $token -Uri $ApiUri}catch{[pscustomobject]@{Status=$null;Accepted=$false;Evidence='TransportFailureDetailsSuppressed'}}}else{$null}) -Force
+        Assert-TokenForgeIssuedLifetime $token $claims
+        if($freshlyAcquired -and $token.PSObject.Properties['EvidenceFreshUntil'] -and $token.EvidenceFreshUntil -lt (Get-TokenForgeProfileInstant)){throw 'Request evidence expired during acquisition.'}
+        if(([DateTimeOffset]$session.RetainUntil) -le (Get-TokenForgeProfileInstant)){throw 'Session retention expired during acquisition.'}
         $returned=$true
         $token
     }finally{

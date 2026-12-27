@@ -7,6 +7,17 @@ namespace TokenForge.Core.V0100
     // Credential-free inputs only. OAuth and secret ownership stay outside this policy boundary.
     public static class TokenPolicy
     {
+        public static DateTimeOffset? EffectiveExpiry(DateTimeOffset? jwtExpiry, DateTimeOffset? responseExpiry)
+            => jwtExpiry.HasValue && responseExpiry.HasValue
+                ? (jwtExpiry.Value < responseExpiry.Value ? jwtExpiry : responseExpiry) : null;
+
+        public static void ValidateLifetime(DateTimeOffset? jwtExpiry, DateTimeOffset? responseExpiry, bool allowExpired, DateTimeOffset now)
+        {
+            var expiry = EffectiveExpiry(jwtExpiry, responseExpiry);
+            if (!expiry.HasValue || (!allowExpired && expiry.Value <= now.AddMinutes(2)))
+                throw new InvalidOperationException("Token has unknown or insufficient remaining lifetime.");
+        }
+
         public static int Validate(string tenant, string principal, string client, string audience,
             string expectedTenant, string expectedPrincipal, string expectedClient, string resource,
             string[] issuedScopes, string[] requestedScopes, bool hasDelegatedClaim,
@@ -30,9 +41,7 @@ namespace TokenForge.Core.V0100
             if (requested.Count == 0 || !hasDelegatedClaim || string.IsNullOrEmpty(audience) ||
                 !audiences.Contains(audience.TrimEnd('/')) || !requested.IsSubsetOf(issued))
                 throw new InvalidOperationException("Token resource or delegated scopes do not match the request.");
-            if (!jwtExpiry.HasValue || !responseExpiry.HasValue || (!allowExpired &&
-                (jwtExpiry.Value <= now.AddMinutes(2) || responseExpiry.Value <= now.AddMinutes(2))))
-                throw new InvalidOperationException("Token has unknown or insufficient remaining lifetime.");
+            ValidateLifetime(jwtExpiry, responseExpiry, allowExpired, now);
             issued.ExceptWith(requested);
             issued.ExceptWith(new[] { "openid", "profile", "email", "offline_access" });
             if (responseAdditionalScopeCount < 0 || maximumAdditionalScopes < 0 || issued.Count > maximumAdditionalScopes ||

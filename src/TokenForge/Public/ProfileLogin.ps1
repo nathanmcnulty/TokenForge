@@ -52,14 +52,14 @@ function Connect-TokenForgeProfile {
         if($claims.TenantFingerprint -ne $inventory.TenantFingerprint -or -not $claims.PrincipalFingerprint -or $claims.ClientId -ne $p.BootstrapClientId -or
            $claims.Audience -notin @($request.ResourceId,'https://graph.microsoft.com','https://graph.microsoft.com/') -or -not $claims.HasDelegatedScopeClaim -or $claims.Scopes -cnotcontains 'User.Read'){throw 'Login token context does not match the verified tenant/client/resource.'}
         if(($p.ExpectedTenantFingerprint -and $p.ExpectedTenantFingerprint -ne $claims.TenantFingerprint) -or ($p.ExpectedPrincipalFingerprint -and $p.ExpectedPrincipalFingerprint -ne $claims.PrincipalFingerprint)){throw 'This profile is bound to another account or tenant; use a separate profile.'}
-        if(-not $claims.ExpiresAt -or $claims.ExpiresAt -le [DateTimeOffset]::UtcNow.AddMinutes(2) -or -not $token.ExpiresAt -or $token.ExpiresAt -le [DateTimeOffset]::UtcNow.AddMinutes(2)){throw 'Login token has unknown or insufficient remaining lifetime.'}
+        Assert-TokenForgeIssuedLifetime $token $claims
         $tid=[guid]::Empty;$oid=[guid]::Empty
         if(-not [guid]::TryParse([string]$payload['tid'],[ref]$tid) -or -not [guid]::TryParse([string]$payload['oid'],[ref]$oid)){throw 'Login requires readable tenant and account IDs.'}
         $extra=@($claims.Scopes|Where-Object {$_ -cnotin @('User.Read','openid','profile','email','offline_access')})
         if($extra.Count -gt $p.MaxBootstrapAdditionalScopes -or @($token.AdditionalScopes).Count -gt $p.MaxBootstrapAdditionalScopes){throw 'Login token exceeds the bootstrap scope policy; choose a narrower bootstrap client or explicitly create a broader policy profile.'}
-        $me=Invoke-TokenForgeGraph -AccessToken $token.AccessToken -Uri 'https://graph.microsoft.com/v1.0/me?$select=id'
-        if(-not $payload['oid'] -or [string]$me['id'] -ine [string]$payload['oid']){throw 'Graph identity does not match the login token.'}
-        $current=Read-TokenForgeProfile $Name $Root
+        $me=Read-TokenForgeProfileIdentity $token.AccessToken
+        if(-not $payload['oid'] -or $me -ine [string]$payload['oid']){throw 'Graph identity does not match the login token.'}
+        $current=Read-TokenForgeProfile $Name $record.Root
         if((Get-TokenForgeFingerprint (ConvertTo-Json $current.Configuration -Depth 4 -Compress)) -ne (Get-TokenForgeFingerprint (ConvertTo-Json $p -Depth 4 -Compress))){throw 'Profile changed during login; retry with its current configuration.'}
         $p.Tenant=$tid.ToString();$p.ExpectedTenantFingerprint=$claims.TenantFingerprint;$p.ExpectedPrincipalFingerprint=$claims.PrincipalFingerprint
         $p.Revision=[guid]::NewGuid().ToString();$p.UpdatedAt=[DateTimeOffset]::UtcNow.ToString('o')
@@ -68,6 +68,8 @@ function Connect-TokenForgeProfile {
         $token|Add-Member ConsentEvidence 'ProfileLoginGraphIdentityConfirmed' -Force
         $token|Add-Member ObservedAdditionalScopeCount $extra.Count -Force
         $session=@{TenantFingerprint=$claims.TenantFingerprint;PrincipalFingerprint=$claims.PrincipalFingerprint;RetainUntil=$now.AddHours($p.SessionRetentionHours).ToString('o');LastConfirmedAt=$now.ToString('o');Tokens=@{};Revision=[guid]::NewGuid().ToString()}
+        Assert-TokenForgeEvidenceFresh $p.MaxAgeHours @($inventory.CapturedAt)
+        Assert-TokenForgeIssuedLifetime $token $claims
         if($p.Storage -ne 'Memory'){
             if(-not (Test-Path $record.VaultPath)){$null=New-TokenForgeVault $record.VaultPath $VaultPassword}
             # Explicit login renews local retention. Existing different identities still cannot replace this name.
@@ -85,7 +87,18 @@ function Connect-TokenForgeProfile {
             }
             if($p.Storage -eq 'Passphrase'){$passwordCopy=$VaultPassword.Copy()}
         }
-        Save-TokenForgeDocument -Document $p -Path $record.Path
+        try{
+            Assert-TokenForgeEvidenceFresh $p.MaxAgeHours @($inventory.CapturedAt)
+            Assert-TokenForgeIssuedLifetime $token $claims
+            if([DateTimeOffset]$session.RetainUntil -le (Get-TokenForgeProfileInstant)){throw 'Session retention expired during login.'}
+            Save-TokenForgeDocument -Document $p -Path $record.Path -ErrorAction Stop
+            if((Read-TokenForgeProfile $Name $record.Root).Configuration.Revision -ne $p.Revision){
+                throw 'Published profile revision does not match the login revision.'
+            }
+        }catch{
+            if($p.Storage -ne 'Memory'){throw 'Profile publication failed after the local session was saved. Retry login with the same account. Details suppressed.'}
+            throw 'Profile publication failed. Retry login. Details suppressed.'
+        }
         if($p.Storage -eq 'OperatingSystem' -and $cookie){$cookie.Dispose();$cookie=$null}
         Clear-TokenForgeProfileContext $record.ContextKey
         $script:ProfileContexts[$record.ContextKey]=@{Cookie=$cookie;Password=$passwordCopy;Session=@{TenantFingerprint=$session.TenantFingerprint;PrincipalFingerprint=$session.PrincipalFingerprint;RetainUntil=$session.RetainUntil;LastConfirmedAt=$session.LastConfirmedAt;Revision=$session.Revision;Tokens=@{}};Tokens=@{};CookieName=$CookieName;Revision=$p.Revision;Browser=$useBrowser}

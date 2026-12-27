@@ -63,6 +63,19 @@ static class OAuthTransportTests
             try{OAuthTransport.Send(client,new Uri("https://login.microsoftonline.com/token"),null,null);throw new Exception("Expected failure");}catch(InvalidOperationException e){check(!e.Message.Contains("private-url") && e.InnerException==null);}
             reject(()=>OAuthTransport.Send(client,new Uri("http://login.microsoftonline.com/token"),null,null));
         }
+        using(var cancel=new CancellationTokenSource())
+        using(var client=new HttpClient(new FakeHandler((_,token)=>{cancel.Cancel();return Task.FromCanceled<HttpResponseMessage>(token);})))
+        {
+            try{OAuthTransport.Send(client,new Uri("https://login.microsoftonline.com/token"),null,null,cancel.Token);throw new Exception("Expected caller cancellation.");}
+            catch(OperationCanceledException e){check(e.CancellationToken==cancel.Token);}
+        }
+        using(var cancel=new CancellationTokenSource())
+        {
+            try{OAuthTransport.AcquireForAdapter(Plan(),"Cookie",secret,null,null,"ESTSAUTH",(_,_,_,_)=>{cancel.Cancel();throw new OperationCanceledException();},cancel.Token);throw new Exception("Expected caller cancellation.");}
+            catch(OperationCanceledException e){check(e.CancellationToken==cancel.Token);}
+        }
+        try{OAuthTransport.AcquireForAdapter(Plan(),"Cookie",secret,null,null,"ESTSAUTH",(_,_,_,_)=>throw new OperationCanceledException("Synthetic deadline."));throw new Exception("Expected sanitized timeout.");}
+        catch(InvalidOperationException e){check(e.Message.Contains("timed out") && e.InnerException==null);}
         using var opaque=Secret("opaque");check(!TokenClaims.Read(opaque).Readable);
         using var jwt=Secret(Jwt());check(TokenClaims.Read(jwt).ExpiresAt>DateTimeOffset.UtcNow);
     }

@@ -1,13 +1,14 @@
 # Bridge the existing planner to the shared in-process credential lifecycle.
 function Get-TokenForgePersistedProfileToken {
- param($Record,[string]$Name,[string]$Root,[securestring]$Password,[string]$LoginHint,[guid]$ResourceId,[string[]]$Scope,[int]$MaxCandidates,[int]$MaxRedirects)
+ param($Record,[string]$Name,[securestring]$Password,[string]$LoginHint,[guid]$ResourceId,[string[]]$Scope,[int]$MaxCandidates,[int]$MaxRedirects)
  $p=$Record.Configuration
  $copyResult={param($token,$request,$evidence)
   $plan=[TokenForge.Core.V0180.OAuthRequest]::new()
   foreach($field in @('ClientId','ResourceId','Tenant','RedirectUri')){$plan.$field=[string]$request.$field}
   $plan.ResourceUri=$plan.ResourceId;$plan.Scopes=[string[]]@($request.Scopes);$plan.OAuthScopes=[string[]]@($request.OAuthScopes);$plan.Spa=[bool]$request.Spa;$plan.Protocol='OAuth2V2Pkce'
   $extras=if($token.PSObject.Properties['AdditionalScopes']){@($token.AdditionalScopes).Count}else{0}
-  [TokenForge.Core.ProfileCredentialToken]::new($plan,$token.AccessToken,$token.RefreshToken,[Nullable[DateTimeOffset]]$token.ExpiresAt,$extras,$evidence)
+  $freshUntil=if($token.PSObject.Properties['EvidenceFreshUntil']){[Nullable[DateTimeOffset]]$token.EvidenceFreshUntil}else{$null}
+  [TokenForge.Core.ProfileCredentialToken]::new($plan,$token.AccessToken,$token.RefreshToken,[Nullable[DateTimeOffset]]$token.ExpiresAt,$extras,$evidence,$freshUntil)
  }
  $fresh=[Func[TokenForge.Core.ProfileFreshRequest,TokenForge.Core.ProfileCredentialToken]] {
   param($inputRequest)
@@ -24,7 +25,7 @@ function Get-TokenForgePersistedProfileToken {
     try{$issued=Get-TokenForgeToken -Request $request -EstsAuth $inputRequest.Cookie -CookieName $inputRequest.CookieName;& $copyResult $issued $request 'SilentExplicitScopeAcquisition'}
     finally{if($issued){$issued.AccessToken.Dispose();if($issued.RefreshToken){$issued.RefreshToken.Dispose()}}}
    }
-   $identity=[Func[securestring,string]] {param($token) [string](Invoke-TokenForgeGraph -AccessToken $token -Uri 'https://graph.microsoft.com/v1.0/me?$select=id').id}
+   $identity=[Func[securestring,string]] {param($token) Read-TokenForgeProfileIdentity $token}
    $checkpoint=[Action[string]] {
     param($json)
     $observation=$json|ConvertFrom-Json
@@ -42,12 +43,12 @@ function Get-TokenForgePersistedProfileToken {
      }else{$null=Add-TokenForgeScopeObservation -Database $latest -Observation $observation -Path $databasePath}
     }finally{if($stateLock){$stateLock.Dispose()}}
    }
-   return [TokenForge.Core.ProfileScopeAcquisition]::Acquire($Name,$Record.ConfigurationJson,(ConvertTo-TokenForgePlanningInventory $inventory),(ConvertTo-TokenForgePlanningDatabase $database),
-     $ResourceId.ToString(),[string[]]$Scope,$inputRequest.Cookie,$inputRequest.CookieName,$MaxCandidates,$MaxRedirects,$execute,$identity,$checkpoint,[Threading.CancellationToken]::None)
+   return [TokenForge.Core.ProfileScopeAcquisition]::AcquireWithDeadline($Name,$Record.ConfigurationJson,(ConvertTo-TokenForgePlanningInventory $inventory),(ConvertTo-TokenForgePlanningDatabase $database),
+     $ResourceId.ToString(),[string[]]$Scope,$inputRequest.Cookie,$inputRequest.CookieName,$MaxCandidates,$MaxRedirects,$execute,$identity,$checkpoint,[Threading.CancellationToken]::None,$false,$false,$inputRequest.RetainUntil)
   }
   $issued=$null
   try {
-   $issued=Request-TokenForgeProfileScope -Profile $p -ResourceId $ResourceId -Scope $Scope -Authentication @{Browser=$true;NoConsent=$true;LoginHint=$LoginHint} -MaxCandidates $MaxCandidates -MaxRedirects $MaxRedirects
+   $issued=Request-TokenForgeProfileScope -Profile $p -ResourceId $ResourceId -Scope $Scope -Authentication @{Browser=$true;NoConsent=$true;LoginHint=$LoginHint} -RetainUntil $inputRequest.RetainUntil -MaxCandidates $MaxCandidates -MaxRedirects $MaxRedirects
    & $copyResult $issued $issued.Request $issued.Evidence
   }finally{if($issued){$issued.AccessToken.Dispose();if($issued.RefreshToken){$issued.RefreshToken.Dispose()}}}
  }
@@ -59,7 +60,7 @@ function Get-TokenForgePersistedProfileToken {
  }
  $native=$null;$access=$null;$refresh=$null
  try {
-  $native=[TokenForge.Core.ProfileTokenLifecycle]::Acquire($Name,$Root,$ResourceId.ToString(),[string[]]$Scope,$Password,$fresh,$renew,[Threading.CancellationToken]::None,$Record.ConfigurationJson)
+  $native=[TokenForge.Core.ProfileTokenLifecycle]::Acquire($Name,$Record.Root,$ResourceId.ToString(),[string[]]$Scope,$Password,$fresh,$renew,[Threading.CancellationToken]::None,$Record.ConfigurationJson)
   $access=$native.AccessToken.Copy();if($native.RefreshToken){$refresh=$native.RefreshToken.Copy()}
   $claims=$native.TokenClaims
   $result=[pscustomobject]@{PSTypeName='TokenForge.Token';AccessToken=$access;RefreshToken=$refresh;Request=$native.Request;ClientId=$native.Request.ClientId;ResourceId=$native.Request.ResourceId;RequestedScopes=@($native.Request.Scopes);GrantedScopes=@($claims.Scopes);AdditionalScopes=@($claims.Scopes|Where-Object {$_ -cnotin $native.Request.Scopes -and $_ -cnotin @('openid','profile','email','offline_access')});ScopeEvidence='JwtPayloadUnverified';ExpiresAt=$native.ExpiresAt;Protocol=$native.Request.Protocol;Evidence=$native.Evidence;TokenClaims=$claims}

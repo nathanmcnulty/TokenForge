@@ -7,6 +7,16 @@ using TokenForge.Core.V0220;
 var count=0;
 void Check(bool condition){if(!condition) throw new Exception("Check failed.");count++;}
 void Reject(Action action){try{action();}catch{count++;return;}throw new Exception("Expected rejection.");}
+if (args is ["--profile-reliability-only"])
+{
+    OAuthTransportTests.Run(Check,Reject);
+    ProfileScopeAcquisitionChecks.Run(Check,Reject);
+    ProfileTokenLifecycleChecks.Run(Check,Reject);
+    ProfileTokenLifecycleChecks.RunMemory(Check,Reject);
+    ProfileLoginChecks.Run(Check,Reject);
+    Console.WriteLine($"{count} profile reliability checks passed.");
+    return 0;
+}
 if (args.Length == 1 && args[0] == "--evidence-only")
 {
     count = ScopeHistoryTests.Run() + ResearchCohortTests.Run();

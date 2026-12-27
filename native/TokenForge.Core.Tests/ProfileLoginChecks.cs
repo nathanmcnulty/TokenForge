@@ -71,7 +71,12 @@ static class ProfileLoginChecks
     check(clocks==4);check(ProfileStore.Read(name,root)==before);if(ciphertext!=null)check(File.ReadAllBytes(vault).SequenceEqual(ciphertext));
     clocks=0;
     reject(()=>core.Invoke(null,new object?[]{name,root,Inventory(),(Func<OAuthRequest,ProfileCredentialToken>)(request=>Token(request,instant.AddHours(12))),storage=="Passphrase"?password:null,(Func<SecureString,string>)(_=>Principal),CancellationToken.None,(Func<DateTimeOffset>)(()=>++clocks>=4?instant.AddHours(9):instant),null}));
-    check(clocks==5);check(ProfileStore.Read(name,root)==before);if(ciphertext!=null)check(File.ReadAllBytes(vault).SequenceEqual(ciphertext));
+    check(clocks==4);check(ProfileStore.Read(name,root)==before);if(ciphertext!=null)check(File.ReadAllBytes(vault).SequenceEqual(ciphertext));
+    var dated=JsonNode.Parse(Inventory())!.AsObject();
+    dated["CapturedAt"]=instant.AddHours(-23).AddMinutes(-59).ToString("o");
+    clocks=0;
+    reject(()=>core.Invoke(null,new object?[]{name,root,dated.ToJsonString(),(Func<OAuthRequest,ProfileCredentialToken>)(request=>Token(request,instant.AddHours(1))),storage=="Passphrase"?password:null,(Func<SecureString,string>)(_=>Principal),CancellationToken.None,(Func<DateTimeOffset>)(()=>++clocks>=4?instant.AddMinutes(2):instant),null}));
+    check(clocks==4 && ProfileStore.Read(name,root)==before);if(ciphertext!=null)check(File.ReadAllBytes(vault).SequenceEqual(ciphertext));
     reject(()=>ProfileLogin.Login(name,root,Inventory(),request=>{request.Scopes[0]="Mail.Read";return Token(request,DateTimeOffset.UtcNow.AddHours(1));},storage=="Passphrase"?password:null,_=>Principal));
     check(ProfileStore.Read(name,root)==before);if(ciphertext!=null)check(File.ReadAllBytes(vault).SequenceEqual(ciphertext));
     using var canceled=new CancellationTokenSource();
@@ -82,7 +87,7 @@ static class ProfileLoginChecks
      clocks=0;string profilePath=Path.Combine(root,name,"profile.json");
      var concurrent=JsonNode.Parse(before)!.AsObject();concurrent["Revision"]=Guid.NewGuid().ToString();string replacement=concurrent.ToJsonString();
      reject(()=>core.Invoke(null,new object?[]{name,root,Inventory(),(Func<OAuthRequest,ProfileCredentialToken>)(request=>Token(request,instant.AddHours(1))),null,(Func<SecureString,string>)(_=>Principal),CancellationToken.None,(Func<DateTimeOffset>)(()=>{if(++clocks==4)File.WriteAllText(profilePath,replacement);return instant;}),null}));
-     check(clocks==5 && ProfileStore.Read(name,root)==replacement);
+     check(clocks==4 && ProfileStore.Read(name,root)==replacement);
     }
     check(!Directory.EnumerateFiles(Path.Combine(root,name),".login-*.tmp").Any());
    }

@@ -96,7 +96,12 @@ public static class ProfileLogin
                 if(ProfileStore.Read(name,root)!=initial)throw new InvalidOperationException();
                 var captured=TimestampPolicy.Parse(inventory.RootElement.GetProperty("CapturedAt").GetString());
                 var now=clock();
-                if(captured<now.AddHours(-profile.GetProperty("MaxAgeHours").GetInt32()) || captured>now.AddMinutes(5))throw new InvalidOperationException();
+                int maxAge=profile.GetProperty("MaxAgeHours").GetInt32();
+                void CheckInventory(DateTimeOffset at)
+                {
+                    if(captured<at.AddHours(-maxAge) || captured>at.AddMinutes(5))throw new InvalidOperationException();
+                }
+                CheckInventory(now);
                 var claims=token.TokenClaims;string tenant=claims.TenantIdentity() ?? throw new InvalidOperationException();
                 int extras=claims.Scopes.Count(s=>s!="User.Read" && s is not ("openid" or "profile" or "email" or "offline_access"));
                 string retained=now.AddHours(profile.GetProperty("SessionRetentionHours").GetInt32()).ToString("o");
@@ -145,15 +150,19 @@ public static class ProfileLogin
                         finally{CryptographicOperations.ZeroMemory(current);}
                     }
                     if(ProfileStore.Read(name,root)!=initial)throw new InvalidOperationException();
-                    Validate(token,request,profile,expectedTenant,clock());
-                    if(TimestampPolicy.Parse(retained)<=clock())throw new InvalidOperationException();
+                    var commitTime=clock();
+                    Validate(token,request,profile,expectedTenant,commitTime);
+                    CheckInventory(commitTime);
+                    if(TimestampPolicy.Parse(retained)<=commitTime)throw new InvalidOperationException();
                     commit.Commit(envelope);
                 }
                 else
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    Validate(token,request,profile,expectedTenant,clock());
-                    if(TimestampPolicy.Parse(retained)<=clock())throw new InvalidOperationException();
+                    var commitTime=clock();
+                    Validate(token,request,profile,expectedTenant,commitTime);
+                    CheckInventory(commitTime);
+                    if(TimestampPolicy.Parse(retained)<=commitTime)throw new InvalidOperationException();
                     if(ProfileStore.Read(name,root)!=initial)throw new InvalidOperationException();
                 }
                 // Complete the two local writes without introducing a cancellation gap.
@@ -163,7 +172,7 @@ public static class ProfileLogin
                 return new ProfileLoginResult(name,tenant,storage,storage=="Memory"?"NotPersisted":"Available",retained,request.ClientId,extras,CookieSaved:storage!="Memory" && cookie!=null);
             }
         }
-        catch(OperationCanceledException){throw;}
+        catch(OperationCanceledException) when(cancellation.IsCancellationRequested){throw;}
         catch{throw new InvalidOperationException("Profile login failed. Details suppressed.");}
         finally
         {

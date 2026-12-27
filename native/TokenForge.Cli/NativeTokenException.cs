@@ -9,7 +9,7 @@ internal sealed class NativeTokenException : Exception
     public NativeTokenException(string code, string diagnostic)
     {
         Code = code;
-        Reason = code == "TokenPolicyRejected" ? diagnostic switch
+        Reason = code == "OperationCanceled" ? "CallerCancellation" : code == "TokenPolicyRejected" ? diagnostic switch
         {
             "Token identity or client does not match the profile." => "IdentityOrClientMismatch",
             "Token resource or delegated scopes do not match the request." => "ScopeOrResourceMismatch",

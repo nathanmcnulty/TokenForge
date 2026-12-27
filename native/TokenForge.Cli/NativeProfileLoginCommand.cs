@@ -36,6 +36,8 @@ internal static class NativeProfileLoginCommand
    },password,cancellation:cancellation.Token);
    Console.WriteLine(JsonSerializer.Serialize(new{SchemaVersion=1,Result=result}));return 0;
   }
+  catch(OperationCanceledException) when(cancellation.IsCancellationRequested)
+  {throw new NativeTokenException("OperationCanceled","Profile operation canceled.");}
   finally{Console.CancelKeyPress-=cancel;}
  }
 }

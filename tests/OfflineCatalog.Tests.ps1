@@ -44,6 +44,38 @@ Describe 'Offline catalog package smoke' {
         $python = (Get-Command python3 -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
         $native = $env:TOKENFORGE_TEST_NATIVE
         if (-not $native) { throw 'Offline catalog smoke requires TOKENFORGE_TEST_NATIVE.' }
+
+        function Assert-CatalogScript([string]$Script, [string[]]$Arguments) {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $python -I -B (Join-Path $PSScriptRoot $Script) @Arguments *> $null
+            $LASTEXITCODE | Should -Be 0 -Because "$Script must complete"
+        }
+    }
+
+    It 'consumes synthetic evidence histories with the selected native executable and no skips' {
+        Assert-CatalogScript '../scripts/Invoke-TokenForgeOfflineReviewValidation.py' @(
+            '--preset', 'CatalogEvidence', '--native', $native
+        )
+    }
+
+    It 'replays the source walkthrough without installing a wheel' {
+        Assert-CatalogScript 'CatalogGuide.test.py' @($native)
+    }
+
+    It 'checks the committed interface matrix against the bindings without rewriting it' {
+        Assert-CatalogScript '../scripts/Generate-CatalogCapabilities.py' @($native, '--check')
+    }
+
+    It 'checks MCP ID filtering and recovery after cache fill errors' {
+        Assert-CatalogScript 'PublishedCatalogMcpIdSearch.test.py' @($native)
+    }
+
+    It 'checks synthetic benchmark samples and comparison logic without a speed threshold' {
+        Assert-CatalogScript 'CatalogRegression.test.py' @($native)
+    }
+
+    It 'checks streaming scope evidence, malformed audit bytes and dated observations' {
+        Assert-CatalogScript 'PublishedCatalogScopeEvidence.test.py' @($native)
     }
 
     It 'matches the synthetic catalog query contract through the CLI' {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the offline review or handoff source fixtures on Linux."""
+"""Run the offline review, handoff and regression fixtures on Linux."""
 
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
@@ -15,6 +15,9 @@ import unittest
 PRESETS = {
     "Review": ("OfflineCatalogReview.test.py", "CatalogMetadataCoverage.test.py"),
     "Handoff": ("OfflineReviewKit.test.py", "EvidenceArchiveVerification.test.py"),
+    "Regression": ("LabWorkerHealth.test.py", "LinuxReleaseQualification.test.py",
+                   "CatalogDisagreements.test.py"),
+    "CatalogEvidence": ("CatalogEvidenceQuality.test.py",),
 }
 TESTS = Path(__file__).resolve().parents[1] / "tests"
 
@@ -72,13 +75,21 @@ def collect_tests(files):
     return suite
 
 
-def validate(preset):
+def validate(preset, native=None):
     files = PRESETS[preset]
     summary = dict(preset=preset, files=files, status="setup_error", tests_run=0,
                    passed=0, failures=0, errors=0, skipped=0,
                    expected_failures=0, unexpected_successes=0)
     try:
         configure_environment()
+        if preset == "CatalogEvidence":
+            if not native or not native.is_file() or not os.access(native, os.X_OK):
+                raise RuntimeError("CatalogEvidence requires --native with a trusted Linux executable")
+            os.environ["TOKENFORGE_TEST_NATIVE"] = str(native.resolve(strict=True))
+        elif native is not None:
+            raise RuntimeError("--native is only supported for CatalogEvidence")
+        if preset == "Regression" and sys.version_info < (3, 11):
+            raise RuntimeError("Regression requires Python 3.11 or later")
         summary["status"] = "collection_error"
         suite = collect_tests(files)
         summary["status"] = "runner_error"
@@ -89,6 +100,8 @@ def validate(preset):
 
     if not result.wasSuccessful():
         status = "failed"
+    elif preset in ("Regression", "CatalogEvidence") and result.skipped:
+        status = "incomplete"
     elif not result.testsRun or not (result.passed or result.expectedFailures):
         status = "no_completed_tests"
     else:
@@ -105,12 +118,13 @@ def validate(preset):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--preset", required=True, choices=PRESETS)
+    parser.add_argument("--native", type=Path, help="trusted executable for CatalogEvidence")
     args = parser.parse_args()
     # Preserve stdout for the summary and send fixture output, including child output, to stderr.
     sys.stdout.flush()
     with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as output:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-        summary = validate(args.preset)
+        summary = validate(args.preset, args.native)
         print(json.dumps(summary), file=output)
     return 0 if summary["status"] == "passed" else 1
 

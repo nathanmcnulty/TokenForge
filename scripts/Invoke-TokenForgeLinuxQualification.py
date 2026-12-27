@@ -21,7 +21,14 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {"driver": Path(__file__).resolve(), "helper": ROOT / "tests/LinuxReleaseInstall.py"}
 ROLES = ("baseline", "candidate")
 FORMATS = {"native_archive": ".tar.gz", "module_zip": ".zip", "wheel": ".whl", "nupkg": ".nupkg"}
-PRESETS = ("OfflineCatalog", "ReleaseReadiness")
+# Only these source locations can appear in diagnostics from each preset.
+PRESETS = {
+    "OfflineCatalog": ("OfflineCatalog.Tests.ps1", "PublishedCatalogJson.Tests.ps1",
+                       "PublishedCatalogEnvelope.Tests.ps1"),
+    "ReleaseReadiness": ("ReleaseSource.Tests.ps1", "ReleaseAssets.Tests.ps1",
+                         "PublicationRecovery.Tests.ps1", "ReleaseReadinessPolicy.Tests.ps1",
+                         "NativeStorage.Tests.ps1"),
+}
 STEPS = ("inputs", "isolation", "baselinePins", "candidatePins", "baselineInstall", "activate",
          "candidateInstall", "upgrade", *PRESETS, "rollback", "originals")
 
@@ -87,7 +94,8 @@ def environment(work, pester):
 
 def offline(env, cwd, *command, data=b"", output=subprocess.PIPE):
     # A PID namespace also reaps descendants on timeout, including any SDK servers.
-    return subprocess.run(["unshare", "-Ucn", "--pid", "--fork", "--kill-child", *command],
+    # Mount procfs for that namespace so child PIDs resolve in /proc/<pid>/status.
+    return subprocess.run(["unshare", "-Ucn", "--pid", "--fork", "--kill-child", "--mount-proc", *command],
                           cwd=cwd, env=env, input=data, stdout=output, stderr=subprocess.PIPE,
                           timeout=600, check=True).stdout
 
@@ -199,14 +207,61 @@ def installed_modes(output):
     return modes
 
 
-def preset_summary(output, name):
-    row = json.loads(output, object_pairs_hook=unique)
-    counts = {key: row[key] for key in ("passed", "failed", "skipped", "containersfailed")}
-    require(row["preset"] == name and row["platform"] == "linux" and row["code"] == "Success"
-            and row["pester"] == "6.2.0" and all(type(n) is int for n in counts.values())
-            and counts["passed"] > 0 and all(counts[k] == 0 for k in counts if k != "passed"),
-            "IncompletePreset")
-    return counts
+PRESET_COUNTS = ("passed", "failed", "skipped", "containersfailed")
+PRESET_FAILURES = ("SetupFailed", "TestsFailed", "NoTestsExecuted", "ReportWriteFailed")
+SETUP_REASONS = (
+    "AttestationEnvironmentSetupFailed", "GitEnvironmentSetupFailed", "PythonUnavailable",
+    "NativeExecutableRequired", "NativeExecutableInvalid", "NativeExecutableUnavailable",
+    "NativeExecutablePermissionInvalid", "PackagedManifestInvalid", "PackagedVersionMismatch",
+    "PackagedModuleSetupFailed", "TestPathsInvalid", "PesterSetupFailed",
+)
+
+
+def preset_summary(output, name, row):
+    """Keep safe evidence before deciding whether the preset completed."""
+    def reject_constant(_):
+        raise Rejected("InvalidPresetReport")
+
+    require(output and output.strip(), "MissingPresetReport")
+    try:
+        summary = json.loads(output, object_pairs_hook=unique, parse_constant=reject_constant)
+    except (ValueError, Rejected, RecursionError):
+        raise Rejected("InvalidPresetReport") from None
+    require(isinstance(summary, dict), "InvalidPresetReport")
+    # Never attribute a different run's diagnostics to this preset.
+    require(summary.get("preset", name) == name and summary.get("platform", "linux") == "linux",
+            "PresetIdentityMismatch")
+    invalid = []
+    for key in PRESET_COUNTS:
+        value = summary.get(key)
+        if type(value) is int and value >= 0:
+            row[key] = value
+        else:
+            invalid.append(key)
+    locations = summary.get("failedTests", [])
+    if isinstance(locations, list) and locations:
+        row["failedTests"] = [
+            {"file": item["file"], "line": item["line"]} for item in locations[:32]
+            if isinstance(item, dict) and item.get("file") in PRESETS[name]
+            and type(item.get("line")) is int and item["line"] > 0
+        ]
+    code = summary.get("code")
+    if code == "SetupFailed" and summary.get("reason") in SETUP_REASONS:
+        row["setupReason"] = summary["reason"]
+    if code in PRESET_FAILURES:
+        raise Rejected(code)
+    invalid.extend(key for key in ("preset", "platform") if key not in summary)
+    if code != "Success":
+        invalid.append("code")
+    if summary.get("pester") != "6.2.0":
+        invalid.append("pester")
+    if not isinstance(locations, list):
+        invalid.append("failedTests")
+    if invalid:
+        row["invalidFields"] = invalid
+        raise Rejected("InvalidPresetReport")
+    require(row["passed"] > 0 and not row["failed"] and not row["skipped"]
+            and not row["containersfailed"] and not locations, "IncompletePreset")
 
 
 @contextmanager
@@ -221,22 +276,11 @@ def check(report, name):
             row["exitCode"] = exc.returncode
             if name in PRESETS:
                 try:
-                    summary = json.loads(exc.stdout)
-                    for key in ("passed", "failed", "skipped", "containersfailed"):
-                        if type(summary.get(key)) is int:
-                            row[key] = summary[key]
-                    if summary.get("code") in ("SetupFailed", "TestsFailed", "NoTestsExecuted"):
-                        row["reason"] = summary["code"]
-                    locations = summary.get("failedTests")
-                    if isinstance(locations, list):
-                        row["failedTests"] = [
-                            {"file": item["file"], "line": item["line"]} for item in locations[:32]
-                            if isinstance(item, dict) and isinstance(item.get("file"), str)
-                            and re.fullmatch(r"[A-Za-z0-9_.-]+\.Tests\.ps1", item["file"])
-                            and type(item.get("line")) is int and item["line"] > 0
-                        ]
-                except (ValueError, AttributeError, TypeError):
-                    pass
+                    preset_summary(exc.stdout, name, row)
+                except Rejected as failure:
+                    row["reason"] = str(failure)
+                else:
+                    row["reason"] = "PresetProcessFailed"
         raise
     row["status"] = "passed"
 
@@ -333,7 +377,8 @@ def qualify(args, report, work):
                     output = offline(env, work / "candidate/source", "pwsh", "-NoProfile", "-NonInteractive",
                                      "-File", "scripts/Invoke-TokenForgeLocalValidation.ps1", "-Preset", name,
                                      "-NativeExecutable", active.resolve(strict=True) / "native/tokenforge")
-                    row.update(preset_summary(output, name))
+                    row["exitCode"] = 0
+                    preset_summary(output, name, row)
 
 
 def main():

@@ -198,6 +198,18 @@ class Qualification(unittest.TestCase):
         with self.assertRaisesRegex(driver.Rejected, "InvalidPackage"):
             driver.copy_packages(self.work, directory, candidate, {})
 
+    def test_offline_mounts_proc_for_child_pid_namespace(self):
+        env = {"PATH": "/usr/bin"}
+        with patch.object(driver.subprocess, "run") as run:
+            run.return_value.stdout = b"result"
+            result = driver.offline(env, self.work, "pwsh", "-NoProfile", data=b"input")
+        run.assert_called_once_with(
+            ["unshare", "-Ucn", "--pid", "--fork", "--kill-child", "--mount-proc", "pwsh", "-NoProfile"],
+            cwd=self.work, env=env, input=b"input", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=600, check=True,
+        )
+        self.assertEqual(result, b"result")
+
     def test_isolation_failure_never_falls_back(self):
         self.addCleanup(os.umask, os.umask(0o077))
         with patch.object(sys, "argv", self.args), patch.object(driver, "environment", return_value={}), \
@@ -238,9 +250,10 @@ class Qualification(unittest.TestCase):
         for changes in ({"passed": 0}, {"passed": True}, {"failed": 1}, {"skipped": 1},
                         {"containersfailed": 1}, {"preset": "Weekly"}, {"code": "SetupFailed"}):
             with self.assertRaises(driver.Rejected):
-                driver.preset_summary(json.dumps(row | changes), "OfflineCatalog")
+                driver.preset_summary(json.dumps(row | changes), "OfflineCatalog", {})
 
-    def failed_rehearsal(self, failure, *, fail_rollback=False, change_originals=False):
+    def failed_rehearsal(self, failure, *, preset_output=None, exit_code=0,
+                         fail_rollback=False, change_originals=False):
         probes = []
 
         def stage(env, root, directory, pin, row):
@@ -270,11 +283,10 @@ class Qualification(unittest.TestCase):
             if "-Preset" in command:
                 name = command[command.index("-Preset") + 1]
                 if failure == name:
-                    summary = {"code": "TestsFailed", "failed": 2, "failedTests": [
-                        {"file": "NativeStorage.Tests.ps1", "line": 27, "extra": "omit"},
-                        {"file": "/absolute/Private.Tests.ps1", "line": 1},
-                    ]}
-                    raise subprocess.CalledProcessError(9, command, output=json.dumps(summary))
+                    if exit_code:
+                        raise subprocess.CalledProcessError(exit_code, command, output=preset_output,
+                                                            stderr=b"synthetic-private-marker")
+                    return preset_output
                 return json.dumps(dict(preset=name, platform="linux", code="Success", pester="6.2.0",
                                        passed=1, failed=0, skipped=0, containersfailed=0))
             self.assertEqual(command, ("true",))
@@ -286,6 +298,8 @@ class Qualification(unittest.TestCase):
             self.assertEqual(driver.main(), 1)
         report = json.loads(self.report.read_bytes())
         self.assertEqual(report["outcome"], "failed")
+        self.assertNotIn("synthetic-private-marker", self.report.read_text())
+        self.assertNotIn(str(self.work), self.report.read_text())
         return report, probes
 
     def test_failed_upgrade_probes_original_installation_again(self):
@@ -296,7 +310,6 @@ class Qualification(unittest.TestCase):
         self.assertEqual(checks["rollback"]["status"], "passed")
         self.assertEqual(checks["originals"]["status"], "passed")
         self.assertEqual(checks["OfflineCatalog"]["status"], "notRun")
-        self.assertNotIn("synthetic-private-marker", self.report.read_text())
 
     def test_failed_candidate_install_still_rechecks_originals(self):
         report, probes = self.failed_rehearsal("candidateInstall")
@@ -321,10 +334,79 @@ class Qualification(unittest.TestCase):
         self.assertCountEqual(report["checks"]["originals"]["mismatches"],
                               ["driver", "helper", "baseline.native_archive", "candidate.nupkg"])
 
+    def test_zero_exit_with_skips_keeps_counts_and_rolls_back(self):
+        counts = dict(passed=23, skipped=1, failed=0, containersfailed=0)
+        summary = dict(preset="OfflineCatalog", platform="linux", code="Success", pester="6.2.0", **counts)
+        report, probes = self.failed_rehearsal("OfflineCatalog", preset_output=json.dumps(summary))
+        self.assertEqual(probes, ["baseline", "candidate", "baseline"])
+        checks = report["checks"]
+        self.assertEqual(checks["OfflineCatalog"], {
+            "status": "failed", "reason": "IncompletePreset", "exitCode": 0, **counts,
+        })
+        self.assertEqual(checks["ReleaseReadiness"]["status"], "notRun")
+        self.assertEqual(checks["rollback"]["status"], "passed")
+        self.assertEqual(checks["originals"]["status"], "passed")
+
+    def test_zero_exit_invalid_fields_only_retains_valid_counts(self):
+        summary = dict(preset="OfflineCatalog", platform="linux", code="synthetic-private-marker",
+                       pester="6.2.0", passed=22, failed=True, skipped=-1, containersfailed=0)
+        report, _ = self.failed_rehearsal("OfflineCatalog", preset_output=json.dumps(summary))
+        self.assertEqual(report["checks"]["OfflineCatalog"], {
+            "status": "failed", "reason": "InvalidPresetReport", "exitCode": 0,
+            "invalidFields": ["failed", "skipped", "code"], "passed": 22, "containersfailed": 0,
+        })
+
+    def test_zero_exit_with_failures_retains_scoped_locations(self):
+        counts = dict(passed=0, failed=2, skipped=0, containersfailed=1)
+        location = {"file": "PublishedCatalogEnvelope.Tests.ps1", "line": 15}
+        summary = dict(preset="OfflineCatalog", platform="linux", code="Success", pester="6.2.0",
+                       failedTests=[location, {"file": "ReleaseSource.Tests.ps1", "line": 1}], **counts)
+        report, _ = self.failed_rehearsal("OfflineCatalog", preset_output=json.dumps(summary))
+        self.assertEqual(report["checks"]["OfflineCatalog"], {
+            "status": "failed", "reason": "IncompletePreset", "exitCode": 0, "failedTests": [location], **counts,
+        })
+
+    def test_missing_invalid_and_inconsistent_process_reports(self):
+        valid = dict(preset="OfflineCatalog", platform="linux", code="Success", pester="6.2.0",
+                     passed=1, failed=0, skipped=0, containersfailed=0)
+        for output, reason in (
+            (None, "MissingPresetReport"), (b" \n", "MissingPresetReport"),
+            (b"synthetic-private-marker", "InvalidPresetReport"), (b"[]", "InvalidPresetReport"),
+            (b'{"passed":1,"passed":2}', "InvalidPresetReport"),
+            (b'{"passed":NaN}', "InvalidPresetReport"),
+            (json.dumps(valid | {"preset": "ReleaseReadiness"}), "PresetIdentityMismatch"),
+            (json.dumps(valid), "PresetProcessFailed"),
+        ):
+            with self.subTest(reason=reason, output=output):
+                report = {"checks": {"OfflineCatalog": {}}}
+                with self.assertRaises(subprocess.CalledProcessError), driver.check(report, "OfflineCatalog"):
+                    raise subprocess.CalledProcessError(7, [], output=output, stderr=b"synthetic-private-marker")
+                row = report["checks"]["OfflineCatalog"]
+                self.assertEqual(row["reason"], reason)
+                self.assertEqual(row["exitCode"], 7)
+                self.assertEqual("passed" in row, reason == "PresetProcessFailed")
+                self.assertNotIn("synthetic-private-marker", json.dumps(report))
+
+    def test_setup_reasons_are_allowlisted(self):
+        for reason in ("PesterSetupFailed", "/private/path"):
+            row = {}
+            with self.assertRaisesRegex(driver.Rejected, "^SetupFailed$"):
+                driver.preset_summary(json.dumps(dict(code="SetupFailed", reason=reason)), "OfflineCatalog", row)
+            self.assertEqual(row, {"setupReason": reason} if reason == "PesterSetupFailed" else {})
+
     def test_preset_rollback_and_original_failures_remain_independent(self):
-        report, _ = self.failed_rehearsal("ReleaseReadiness", fail_rollback=True, change_originals=True)
+        summary = {"code": "TestsFailed", "failed": 2, "failedTests": [
+            {"file": "NativeStorage.Tests.ps1", "line": 27, "extra": "omit"},
+            {"file": "/absolute/Private.Tests.ps1", "line": 1},
+            {"file": "OfflineCatalog.Tests.ps1", "line": 2},
+            {"file": "NativeStorage.Tests.ps1", "line": True},
+        ]}
+        report, _ = self.failed_rehearsal("ReleaseReadiness", preset_output=json.dumps(summary),
+                                          exit_code=9, fail_rollback=True, change_originals=True)
         self.assertEqual(report["error"], "CalledProcessError")
         checks = report["checks"]
+        self.assertEqual(checks["OfflineCatalog"]["status"], "passed")
+        self.assertEqual(checks["OfflineCatalog"]["passed"], 1)
         self.assertEqual(checks["ReleaseReadiness"], {
             "status": "failed", "exitCode": 9, "reason": "TestsFailed", "failed": 2,
             "failedTests": [{"file": "NativeStorage.Tests.ps1", "line": 27}],

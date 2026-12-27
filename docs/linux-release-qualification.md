@@ -11,8 +11,11 @@ persistent output is a new JSON report. It does not update a deployment.
   executes code from both commits. Network isolation does not sandbox local
   filesystem access.
 - Put Python 3.12+ with venv and ensurepip, PowerShell 7.6+, Git, util-linux
-  `unshare` with user, PID and network namespaces enabled, and the SDKs pinned
-  by the commits' `global.json` files on PATH. The example needs SDK 10.0.401.
+  `unshare` with user, PID, mount and network namespaces enabled, and the SDKs
+  pinned by the commits' `global.json` files on PATH. The example needs SDK 10.0.401.
+  The host must allow `unshare --mount-proc` to mount procfs for the child
+  PID namespace. The catalog benchmark reads peak memory (`VmHWM`) from
+  `/proc/<pid>/status` using the child's PID.
   Use a trusted Pester 6.2.0 installation under
   `~/.local/share/powershell/Modules/Pester/6.2.0/` or pass
   `--pester-manifest /path/to/Modules/Pester/6.2.0/Pester.psd1`. Use a
@@ -50,8 +53,20 @@ Require exit status 0, a complete schema version 1 report, scope
 A missing, partial or failed report gives no clearance. A successful rollback
 after an error still leaves the run failed. Check `checks` for the first
 failure and any subsequent rollback failure. Unreached checks say `notRun`.
-Failed presets retain test filenames and line numbers when available.
-Child logs and absolute input paths are excluded.
+For each attempted preset, compare the process `exitCode` with the test
+counts. Even a zero exit fails qualification if any test was skipped.
+The driver retains nonnegative integer counts from the preset report,
+including those from failed or incomplete runs. A missing count is unknown.
+Child output, exception messages and absolute input paths are excluded.
+
+| Preset reason | What to check |
+| --- | --- |
+| `IncompletePreset` | Check for zero passes, skips, failures, failed containers or reported failure locations despite a success code. |
+| `TestsFailed`, `NoTestsExecuted` | Inspect counts and `failedTests`. At most 32 locations are considered, restricted to that preset's test basenames and positive line numbers. |
+| `SetupFailed`, `ReportWriteFailed` | Check the runner prerequisites and output location. A recognized `setupReason` identifies the setup stage. |
+| `MissingPresetReport`, `InvalidPresetReport` | Check for empty stdout, malformed JSON, duplicate keys or missing or invalid fields. When available, `invalidFields` lists field names only. |
+| `PresetIdentityMismatch` | Check the selected preset and Linux platform. Counts from another run are discarded. |
+| `PresetProcessFailed` | A passing summary accompanied a nonzero exit. Inspect the local runner and its exit status. |
 
 Compare `toolSha256.driver` and `toolSha256.helper` against the reviewed
 qualification checkout, independently of the two artifact revisions. In
@@ -86,9 +101,12 @@ even when both runs use identical packages.
    Both example builds report 0.48.0. PowerShell receives
    resolved paths because its runtime loader refuses linked directories.
 4. While the candidate is selected, fresh PowerShell processes run
-   `OfflineCatalog` and `ReleaseReadiness`. The latter includes the release
-   guard tests. Skips, zero passes, failed containers and missing harness
-   results fail qualification.
+   `OfflineCatalog` and `ReleaseReadiness`. The former passes the resolved
+   native executable to the source walkthrough and matrix check in the
+   candidate Git export. It needs Bash, GNU coreutils and Linux `/proc`.
+   Wheel installation belongs to the installed harness. The latter preset
+   includes the release guard tests. Skips, zero passes, failed containers
+   and missing harness results fail qualification.
 5. Once both package sets are staged, `originals` checks both scripts and
    all eight packages even if installation, a probe, a preset or rollback
    fails. It runs after any rollback attempt. Missing, unreadable or changed
@@ -104,4 +122,6 @@ Run `python3 -I -B tests/LinuxReleaseQualification.test.py` without package
 inputs. Small generated archives exercise installed digest mappings and
 runtime, source, NuGet commit and architecture mismatches. The tests also
 check tool identifiers on failed receipts, refusal of a changed helper copy
-and acceptance of packaging-only changes.
+and acceptance of packaging-only changes. Synthetic preset reports cover
+zero-exit skips, missing or invalid output, redaction and independent
+rollback and original-file checks after failure.

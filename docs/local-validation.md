@@ -108,17 +108,57 @@ The `Changes` preset runs the synthetic typed change-report fixtures and native/
 
 The `Admin` preset runs the Goal 3 strict-policy, synthetic acquisition, evidence conversion, named-tool health, private packet, and native consumer parity checks. It needs a matching Linux package and Pester 6.2.0. Run `pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Admin -NativeExecutable /path/to/linux-x64/tokenforge`. All fixtures are offline; see [administrator workflows](goal3-admin-workflows.md).
 
-### Offline review and handoff source fixtures
+### Offline catalog package checks
+
+Use a matching, trusted Linux x64 package with its module and credential
+DLL intact. Run from the source tree with Python 3.11+, Git, Bash, GNU
+coreutils, Linux `/proc` and an executable temporary directory.
+
+```bash
+pwsh -NoProfile -NonInteractive -File scripts/Invoke-TokenForgeLocalValidation.ps1 \
+  -Preset OfflineCatalog -NativeExecutable /path/to/linux-x64/tokenforge
+```
+
+`OfflineCatalog` runs the PowerShell JSON projection and response envelope
+tests alongside the CLI, MCP, schema and binding checks. It also runs
+
+- `CatalogGuide.test.py` with the executable and source bindings, plus
+  `Generate-CatalogCapabilities.py --check` against the committed matrix.
+  Neither step needs a wheel or rewrites the guide.
+- `PublishedCatalogMcpIdSearch.test.py` for filtered cache recovery and
+  `PublishedCatalogScopeEvidence.test.py` for streaming audit validation,
+  malformed UTF-8 and scope evidence.
+- `CatalogRegression.test.py` for synthetic samples, result parity and
+  comparison logic. No measured speed or memory target gates the run.
+- The Python `CatalogEvidence` preset for `CatalogEvidenceQuality.test.py`,
+  including native consumption of generated Git histories. To diagnose
+  that check alone, run
+  `python3 -IB scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset CatalogEvidence --native /path/to/linux-x64/tokenforge`.
+
+The summary counts Pester tests. Each Python invocation above counts as
+one check. A missing or empty container, skipped test or failed script
+fails the preset. To locate a failing invocation, use the source filename
+and line in `failedTests`. Child shells use the runner's PowerShell.
+
+### Offline review, handoff and regression source fixtures
 
 Use Linux with Python 3.10 or later, local Git, and GNU coreutils (`sha256sum`). The runner uses the Python standard library and local fixtures. It requires no installed TokenForge package, native TokenForge executable, PowerShell, network access, dependency installation, or build. The commands below assume the checkout root. From another working directory, pass the script's absolute path.
 
 ```bash
 python3 scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Review
 python3 scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Handoff
+python3 -IB scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Regression
 ```
 
 - `Review` runs `tests/OfflineCatalogReview.test.py` and `tests/CatalogMetadataCoverage.test.py`.
 - `Handoff` runs `tests/OfflineReviewKit.test.py` and `tests/EvidenceArchiveVerification.test.py`.
+- `Regression` requires Python 3.11+ and runs `LabWorkerHealth.test.py`,
+  `LabHealthMonitor.test.py`, `EvidenceBackup.test.py`,
+  `LinuxReleaseQualification.test.py` and `CatalogDisagreements.test.py`.
+  It checks worker monitoring, evidence backup and restore, package
+  qualification and catalog disagreements using synthetic fixtures.
+  It never launches the installed qualification rehearsal. Both
+  `Regression` and `CatalogEvidence` fail on any unittest skip.
 
 The runner clears caller Git overrides, disables Git system and global config, templates, transports, and terminal prompts, and leaves fixtures free to set their own Git environment for deliberate probes. It also clears `TOKENFORGE_REVIEW_TEST_BINARY` and `TOKENFORGE_REVIEW_TEST_MODULE`. For the optional installed integration checks, invoke `tests/OfflineCatalogReview.test.py` directly with the applicable installed paths. The PowerShell `OfflineCatalog` preset validates an installed native package.
 

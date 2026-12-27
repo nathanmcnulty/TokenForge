@@ -142,13 +142,19 @@ try {
             $cursor = if ($cursor.Parent) { Get-Item -LiteralPath $cursor.Parent.FullName -Force } else { $null }
         }
     }
-    if ($Preset -eq 'PipelineContracts') {
+    if ($Preset -in 'OfflineCatalog', 'PipelineContracts') {
         $setupReason = 'GitEnvironmentSetupFailed'
         $previousGit = @(Get-ChildItem Env:GIT_*)
         Remove-Item Env:GIT_*
         $env:GIT_CONFIG_NOSYSTEM = '1'
         $env:GIT_CONFIG_GLOBAL = '/dev/null'
         $env:GIT_TERMINAL_PROMPT = '0'
+        if ($Preset -eq 'OfflineCatalog') {
+            $env:GIT_ALLOW_PROTOCOL = ''
+            $env:GIT_TEMPLATE_DIR = ''
+            # The walkthrough, matrix and scope fixtures start child shells by name.
+            $env:PATH = $PSHOME + [IO.Path]::PathSeparator + $previousPath
+        }
         if ($PSBoundParameters.ContainsKey('NativeExecutable') -and [string]::IsNullOrWhiteSpace($NativeExecutable)) {
             $setupReason = 'NativeExecutableInvalid'
             throw 'Supply a nonblank NativeExecutable path or omit the parameter.'
@@ -222,7 +228,10 @@ try {
         'Changes' { @('./tests/ChangeReports.Tests.ps1', './tests/NativeChangeReports.Tests.ps1') }
         'Collector' { @('./tests/VmCycle.Tests.ps1', './tests/CollectorSafety.Tests.ps1', './tests/CollectorNativeSafety.Tests.ps1', './tests/OperationBudget.Tests.ps1', './tests/DiscoveryCandidate.Tests.ps1', './tests/DiscoveryCandidateNative.Tests.ps1', './tests/CollectorKill.Tests.ps1') }
         'Discovery' { @('./tests/DiscoveryRun.Tests.ps1', './tests/DiscoveryStatus.Tests.ps1', './tests/DiscoveryReport.Tests.ps1', './tests/DiscoveryBootstrap.Tests.ps1', './tests/InventoryCheckpoint.Tests.ps1', './tests/InventoryShape.Tests.ps1', './tests/ProbeReadBounds.Tests.ps1', './tests/RoleOrigin.Tests.ps1', './tests/ResearchCohort.Tests.ps1', './tests/ResearchChunkPending.Tests.ps1', './tests/PublicPermissions.Tests.ps1', './tests/PermissionIdentifiers.Tests.ps1', './tests/RegistrationResume.Tests.ps1') }
-        'OfflineCatalog' { @('./tests/OfflineCatalog.Tests.ps1') }
+        'OfflineCatalog' {
+            @('./tests/OfflineCatalog.Tests.ps1', './tests/PublishedCatalogJson.Tests.ps1',
+              './tests/PublishedCatalogEnvelope.Tests.ps1')
+        }
         'Native' {
             $workflow = Get-Content -LiteralPath (Join-Path $repo '.github/workflows/native.yml') -Raw
             $match = [regex]::Match($workflow, '(?m)^\s*\$result\s*=\s*Invoke-Pester\s+(.+?)\s+-PassThru\b')
@@ -279,10 +288,15 @@ try {
         }
     }
     $summary.failedTests = @($locations.ToArray())
+    $catalogIncomplete = $Preset -eq 'OfflineCatalog' -and (
+        $result.Result -ne 'Passed' -or $result.PassedCount -ne $result.TotalCount -or
+        $result.Containers.Count -ne $absoluteTestPaths.Count -or
+        $result.Containers.Where({ !$_.PassedCount })
+    )
     if (($summary.passed + $summary.failed + $summary.skipped) -eq 0) {
         $summary.code = 'NoTestsExecuted'
         $summary.failed = 1
-    } elseif ($summary.failed -gt 0 -or $summary.containersfailed -gt 0 -or $summary.passed -eq 0) {
+    } elseif ($catalogIncomplete -or $summary.failed -gt 0 -or $summary.containersfailed -gt 0 -or $summary.passed -eq 0) {
         $summary.code = 'TestsFailed'
     } else {
         $summary.code = 'Success'

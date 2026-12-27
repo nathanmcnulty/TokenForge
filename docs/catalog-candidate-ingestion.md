@@ -45,7 +45,9 @@ or projection gap produces `comparison.json` and an `Incomplete` result with
 `coverageGaps`, exits 2 and stops before staging. Invocation and internal
 failures exit 1.
 
-The default prepares a local candidate. After enabling a local runner with
+The default prepares a local candidate. Both preparation and publication
+require the [publication quality policy](catalog-quality-gates.md#publication-policy).
+After enabling a local runner with
 authorized Git access to the catalog data branch, add `--publish` to apply
 the policy and publish one exact candidate without per-entry review. Use a
 fresh output directory for retries. The publisher verifies the generated diff
@@ -99,7 +101,8 @@ the operator's GitHub authority are established outside the helper.
 
 The authorized operator passes that independently approved digest to publish.
 The helper regenerates the report, checks the digest, confirms the current
-remote parent and pushes the exact candidate with an expected-parent lease.
+remote parent, applies the [publication quality policy](catalog-quality-gates.md#publication-policy)
+and pushes the exact candidate with an expected-parent lease.
 Use a checkout whose Git configuration preserves the reviewed HTTPS URL.
 The helper refuses URL rewrites and HTTP redirects. It checks the public ref
 after the attempt. A matching commit ID confirms the
@@ -113,8 +116,8 @@ python3 -B scripts/Publish-TokenForgePublicCatalog.py \
 
 Keep the candidate, report and approval. On an uncertain result, invoke the
 same command with the same inputs. It reads the remote ref first, returns
-`AlreadyPublished` if the exact commit is present, and refuses a different
-parent. If the ref still points to the reviewed parent, this invocation can
+`AlreadyPublished` at the exact commit or `PublishedThenAdvanced` at a
+descendant, and refuses an unrelated parent. If the ref still points to the reviewed parent, this invocation can
 retry the same commit. Publication and retry use retained Git objects and
 review, without recollecting evidence.
 

@@ -14,7 +14,7 @@ SUITES = (
     'CatalogCandidateImport', 'AppIdBatchReview', 'PublicIngestionContracts',
     'PrivateSignInGapIntake', 'LabAppIdReview', 'PublicCatalogPublication',
     'CatalogReviewStaging', 'VerifiedCoverage', 'SignInCatalogGapAssembly',
-    'EntraCsvAssembly', 'DiscoveryCoverage',
+    'EntraCsvAssembly', 'DiscoveryCoverage', 'CatalogQualityGates',
 )
 
 

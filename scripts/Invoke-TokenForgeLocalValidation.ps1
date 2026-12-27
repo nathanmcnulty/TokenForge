@@ -89,7 +89,7 @@ function Invoke-PipelineContracts {
     foreach ($key in 'passed', 'failed', 'skipped') {
         $Summary[$key] = [int]($suites | Measure-Object -Property $key -Sum).Sum
     }
-    if ($healthStatus -or $pythonStatus -or $suites.Count -ne 17 -or $suites.Where({ $_.exitStatus -ne 0 })) {
+    if ($healthStatus -or $pythonStatus -or $suites.Count -ne 18 -or $suites.Where({ $_.exitStatus -ne 0 })) {
         $Summary.code = 'TestsFailed'
     }
 }

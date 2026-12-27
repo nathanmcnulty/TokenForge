@@ -1,5 +1,6 @@
 """Exercise the publication gate against a disposable local Git remote."""
 
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 from io import StringIO
@@ -12,7 +13,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
@@ -37,11 +38,41 @@ def excluded(app_id=APP_ID, disposition='Pending'):
     return {'CatalogRecord': application(app_id), 'Disposition': disposition}
 
 
+def pending(app_id):
+    when = '2026-01-05T00:00:00Z'
+    claim = dict(Name='Fixture', SourceName='Fixture', Location='https://example.test/source', Evidence='Fixture')
+    row = excluded(app_id)
+    row['Evidence'] = dict(EvidenceSource='Fixture', ObservedAtUtc=when)
+    record = row['CatalogRecord']
+    record['LastSeenAt'] = when
+    record['Records']['Discovery///'].update(
+        Kind='Discovery', LastSeenAt=when, CurrentVersionFirstSeenAt=when, PreviousVersions=[],
+        Attributes={'SourceClaims': [claim]}, Sources=['Fixture'], ContentSha256='c'*64)
+    return row
+
+
+@contextmanager
+def interrupted_push():
+    # Fail at transport, after the real gate and durable dispatch intent.
+    run = subprocess.run
+    push = Mock(side_effect=OSError)
+
+    def dispatch(command, **kwargs):
+        if 'push' in command:
+            return push(command)
+        return run(command, **kwargs)
+
+    with patch.object(subprocess, 'run', side_effect=dispatch):
+        yield push
+
+
 class LegacyEmptyReview(unittest.TestCase):
     """Only synthetic files. No repository, signing key or live worker is needed."""
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items()
+                                                 if not k.startswith('GIT_')}, clear=True))
         self.state = root / 'state'
         self.journal = root / 'journal'
         self.run_dir = self.state / '20260101T000000Z-empty'
@@ -276,6 +307,11 @@ class PublicCatalogPublication(unittest.TestCase):
             'TokenForgeVerifiedApplicationEvidence',
         ), (2, 1, 1)):
             self.write(path, {'Format': format_name, 'SchemaVersion': version, 'Applications': {}})
+        ingest = auto_publisher.load_tool('Invoke-TokenForgePublicCatalogIngestion.py')
+        stamps = [dict(source=name, url=f'https://raw.githubusercontent.com/{repo}/{branch}/{path}',
+                       revision='1'*40, sha256='a'*64, currentIdCount=0)
+                  for name, (repo, branch, path) in ingest.SOURCES.items()]
+        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: pending(APP_ID)}, Upstream=stamps)
         self.parent = self.commit('Reviewed baseline')
         self.git('push', self.remote, f'{self.parent}:{publisher.DATA_REF}')
 
@@ -300,8 +336,9 @@ class PublicCatalogPublication(unittest.TestCase):
         return self.git('rev-parse', 'HEAD')
 
     def candidate(self):
-        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: excluded(disposition='Unverified')})
-        commit = self.commit('Add a public candidate')
+        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: pending(APP_ID), OTHER_APP_ID: pending(OTHER_APP_ID)})
+        with patch.dict(os.environ, GIT_COMMITTER_DATE='2026-01-07T01:00:00+03:00'):
+            commit = self.commit('Add a public candidate')
         receipt = publisher.review(self.repo, self.parent, commit)
         return commit, receipt
 
@@ -311,12 +348,46 @@ class PublicCatalogPublication(unittest.TestCase):
         path = publisher.CATALOG_FILES[1]
         self.assertEqual(parsed['candidate'], candidate)
         self.assertEqual(parsed['expectedParent'], self.parent)
-        self.assertTrue(parsed['changes'][path]['applications'][APP_ID]['added'])
+        self.assertTrue(parsed['changes'][path]['applications'][OTHER_APP_ID]['added'])
         self.assertEqual(parsed['sha256'][path], hashlib.sha256((Path(self.repo) / path).read_bytes()).hexdigest())
         digest = hashlib.sha256(receipt).hexdigest()
         self.assertEqual(publisher.publish(self.repo, self.parent, candidate, digest)['status'], 'Published')
         self.assertEqual(publisher.publish(self.repo, self.parent, candidate, digest)['status'], 'AlreadyPublished')
         self.assertEqual(publisher.remote_tip(self.repo), candidate)
+
+    def test_exact_quality_policy_and_inconsistent_reports(self):
+        candidate, receipt = self.candidate()
+        review = json.loads(receipt)
+        gate = publisher.import_module('Test-TokenForgeCatalogQuality')
+        report = gate.evaluate(self.repo, self.parent, candidate, '2026-01-06')
+        self.assertIs(report['passed'], False)
+        self.assertEqual(publisher.publication_quality(self.repo, review), {
+            'policy': 'RegressionOnlyV1', 'maxAgeDays': 30, 'asOf': '2026-01-06T23:59:59.9999999Z',
+            'blocking': {}, 'unresolvedInherited': {'MissingDate': 3}})
+        for override in ({'noNewBlockers': 1}, {'passed': True}, {'blocking': {'Future': 1}},
+                         {'candidate': self.parent}, {'baseline': candidate}, {'exceptionsSha256': 'a'*64},
+                         {'maxAgeDays': 31}, {'asOf': '2026-01-07'}, {'findings': []},
+                         {'snapshots': [report['snapshots'][0], dict(report['snapshots'][1], sha256={})]}):
+            with (self.subTest(fields=list(override)), patch.object(gate, 'evaluate', return_value=report | override),
+                  self.assertRaises(publisher.QualityRefused)):
+                publisher.publication_quality(self.repo, review)
+
+    def test_stale_addition_refused_but_historical_observation_survives(self):
+        self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: pending(APP_ID), OTHER_APP_ID: pending(OTHER_APP_ID)})
+        with patch.dict(os.environ, GIT_COMMITTER_DATE='2026-03-01T00:00:00Z'):
+            candidate = self.commit('Stale observation')
+        receipt = publisher.review(self.repo, self.parent, candidate)
+        digest = hashlib.sha256(receipt).hexdigest()
+        with interrupted_push() as push, self.assertRaisesRegex(publisher.QualityRefused, 'NewStale'):
+            publisher.publish(self.repo, self.parent, candidate, digest)
+        push.assert_not_called()
+        self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+        self.assertEqual(receipt, publisher.review(self.repo, self.parent, candidate))
+        self.update(publisher.CATALOG_FILES[1], UpdatedAt='2026-03-02')
+        child = self.commit('Later catalog')
+        for tip, status in ((candidate, 'AlreadyPublished'), (child, 'PublishedThenAdvanced')):
+            self.git('push', self.remote, f'{tip}:{publisher.DATA_REF}')
+            self.assertEqual(publisher.publish(self.repo, self.parent, candidate, digest)['status'], status)
 
     def automatic(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -366,6 +437,33 @@ class PublicCatalogPublication(unittest.TestCase):
         self.enterContext(patch.object(auto_publisher.lab, 'load_config', return_value=config))
         self.enterContext(patch.object(auto_publisher.lab, 'read_queue', return_value=snapshot))
         return args, checked, run
+
+    def assert_quality_refusal(self, app, audience, reason):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': app, 'outcome': 'MicrosoftOwner', 'audience': audience}])
+        for args.publish in (False, True):
+            with (self.subTest(publish=args.publish), interrupted_push() as push,
+                  patch.object(auto_publisher.tempfile, 'mkdtemp', side_effect=AssertionError('opened journal')),
+                  self.assertRaisesRegex(auto_publisher.publisher.QualityRefused, reason)):
+                auto_publisher.publish_ready(args)
+            push.assert_not_called()
+            self.assertEqual(list(args.journal.iterdir()), [])
+            self.assertEqual(publisher.remote_tip(self.repo), self.parent)
+
+    def test_new_owner_without_prior_discovery_has_no_claims(self):
+        self.assert_quality_refusal(OTHER_APP_ID, None, '"blocking": {"MissingProvenance": 1}')
+
+    def test_audience_receipt_without_bound_date_blocks_supported_promotion(self):
+        self.assert_quality_refusal(APP_ID, 'AzureADMultipleOrgs', '"blocking": {"MissingDate": 1}')
+
+    def test_prior_without_upstream_ledger_cannot_authorize(self):
+        path = publisher.CATALOG_FILES[1]
+        doc = json.loads((Path(self.repo) / path).read_bytes())
+        del doc['Upstream']
+        self.write(path, doc)
+        self.parent = self.commit('Missing upstream ledger')
+        self.git('push', self.remote, f'{self.parent}:{publisher.DATA_REF}')
+        self.assert_quality_refusal(APP_ID, None, 'Invalid catalog quality')
 
     def test_index_reuses_only_complete_runs_and_retains_contradictions(self):
         args, checked, run = self.automatic()
@@ -471,7 +569,7 @@ class PublicCatalogPublication(unittest.TestCase):
         args, checked, run = self.automatic()
         row = {'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}
         run(checked, [row])
-        with patch.object(auto_publisher.publisher, 'publish', side_effect=OSError()), self.assertRaises(OSError):
+        with interrupted_push(), self.assertRaises(OSError):
             auto_publisher.publish_ready(args)
         work, = args.journal.glob('review-*')
         candidate = json.loads((work / 'authorization.json').read_bytes())['candidate']
@@ -579,7 +677,7 @@ class PublicCatalogPublication(unittest.TestCase):
     def test_paseo_publication_promotes_only_unambiguous_matching_readbacks(self):
         args, checked, run = self.automatic()
         journal = args.journal
-        run(checked, [{'appId': app, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}
+        run(checked, [{'appId': app, 'outcome': 'MicrosoftOwner', 'audience': None}
                       for app in (APP_ID, OTHER_APP_ID)], failure='LookupFailed')
         run(checked + timedelta(minutes=1), [{'appId': OTHER_APP_ID, 'outcome': 'ManagedIdentity', 'audience': None}])
         draft = args.state / (checked.strftime('%Y%m%dT%H%M%SZ') + '-fixture') / 'reviewed-draft.json'
@@ -599,7 +697,11 @@ class PublicCatalogPublication(unittest.TestCase):
                          ('Blocked', 1, {'ManagedIdentity': 1}))
         published = auto_publisher.publisher.PublicCatalogReview(self.repo, result['commit']).snapshot()[0]
         self.assertEqual(set(published[0]['Applications']), {APP_ID})
-        self.assertEqual(published[2]['Applications'][APP_ID]['SignInAudience'], 'AzureADMultipleOrgs')
+        self.assertNotIn('SignInAudience', published[2]['Applications'][APP_ID])
+        self.assertEqual(result['quality']['blocking'], {})
+        self.assertEqual(result['quality']['unresolvedInherited'], {'MissingDate': 3})
+        auth = json.loads((journal / result['receipt'] / 'authorization.json').read_bytes())
+        self.assertEqual(auth['quality'], result['quality'])
         self.assertTrue((journal / result['receipt'] / 'reviewed.json.sig').is_file())
 
     def test_contradiction_has_actionable_summary(self):
@@ -667,8 +769,8 @@ class PublicCatalogPublication(unittest.TestCase):
         run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}], legacy=True)
         publish = auto_publisher.publisher.publish
 
-        def crash(*params):
-            publish(*params)
+        def crash(*params, **options):
+            publish(*params, **options)
             raise SystemExit()
 
         with patch.object(auto_publisher.publisher, 'publish', side_effect=crash), self.assertRaises(SystemExit):
@@ -685,7 +787,7 @@ class PublicCatalogPublication(unittest.TestCase):
     def test_unconfirmed_attempt_blocks_redispatch(self):
         args, checked, run = self.automatic()
         run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}], legacy=True)
-        with patch.object(auto_publisher.publisher, 'publish', side_effect=OSError()) as push:
+        with interrupted_push() as push:
             with self.assertRaises(OSError):
                 auto_publisher.publish_ready(args)
             for _ in range(2):
@@ -697,7 +799,7 @@ class PublicCatalogPublication(unittest.TestCase):
     def interrupted_publication(self):
         args, checked, run = self.automatic()
         run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
-        with patch.object(auto_publisher.publisher, 'publish', side_effect=OSError), self.assertRaises(OSError):
+        with interrupted_push(), self.assertRaises(OSError):
             auto_publisher.publish_ready(args)
         work, = args.journal.glob('review-*')
         args.resolve_reconciliation = work.name
@@ -853,7 +955,7 @@ class PublicCatalogPublication(unittest.TestCase):
     def test_missing_attempt_cannot_downgrade_uncertain_outcome(self):
         args, checked, run = self.automatic()
         run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': None}])
-        with patch.object(auto_publisher.publisher, 'publish', side_effect=OSError()) as push:
+        with interrupted_push() as push:
             with self.assertRaises(OSError):
                 auto_publisher.publish_ready(args)
             work, = args.journal.glob('review-*')
@@ -972,6 +1074,7 @@ class PublicCatalogPublication(unittest.TestCase):
             publisher.review(self.repo, candidate, descendant)
 
     def test_rejects_verified_application_without_evidence(self):
+        self.update(publisher.CATALOG_FILES[1], Applications={})
         self.update(publisher.CATALOG_FILES[0], Applications={APP_ID: {'AppId': APP_ID}})
         with self.assertRaisesRegex(ValueError, 'exactly match verified evidence'):
             publisher.review(self.repo, self.parent, self.commit('Unverified promotion'))
@@ -1004,6 +1107,7 @@ class PublicCatalogPublication(unittest.TestCase):
                     publisher.review(self.repo, self.parent, self.commit('Invalid application'))
 
     def test_rejects_incomplete_verified_evidence(self):
+        self.update(publisher.CATALOG_FILES[1], Applications={})
         self.update(publisher.CATALOG_FILES[0], Applications={APP_ID: application()})
         self.update(publisher.CATALOG_FILES[2], Applications={APP_ID: {'EvidenceSource': 'fixture'}})
         with self.assertRaisesRegex(ValueError, 'requires nonempty ObservedAtUtc'):

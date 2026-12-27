@@ -332,6 +332,28 @@ def compare(before, after, old_stamps, new_stamps, policy, approvals):
     return findings, reviewed
 
 
+def evaluate(repo, baseline, candidate, as_of, max_age_days=30, exceptions_path=None):
+    """Return the strict offline report. Invalid input raises without a decision."""
+    as_of = quality.observation(as_of)
+    if len(as_of) == 10:
+        as_of += 'T23:59:59.9999999Z'
+    if max_age_days < 0:
+        raise ValueError('Invalid policy')
+    policy = {'schemaVersion': VERSION, 'baseline': baseline, 'candidate': candidate, 'asOf': as_of,
+              'maxAgeDays': max_age_days}
+    approvals, pin = exceptions(exceptions_path, policy)
+    before, baseline_summary, old_stamps = snapshot(repo, baseline, as_of, max_age_days)
+    after, candidate_summary, new_stamps = snapshot(repo, candidate, as_of, max_age_days)
+    findings, reviewed = compare(before, after, old_stamps, new_stamps, policy, approvals)
+    blocking = Counter(f['code'] for f in findings if not f['inherited'])
+    report = {'format': FORMAT, **policy, 'exceptionsSha256': pin,
+              'snapshots': [baseline_summary, candidate_summary], 'passed': not findings,
+              'noNewBlockers': not blocking, 'blocking': blocking,
+              'needsReview': Counter(f['code'] for f in findings if f['inherited']),
+              'findings': findings, 'reviewed': reviewed}
+    return report
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2, 'error: invalid arguments, see --help\n')
@@ -350,25 +372,10 @@ def main():
         parser.error('Duplicate option')
     args = parser.parse_args()
     try:
-        as_of = quality.observation(args.as_of)
-        if len(as_of) == 10:
-            as_of += 'T23:59:59.9999999Z'
-        if args.max_age_days < 0:
-            raise ValueError('Invalid policy')
-        policy = {'schemaVersion': VERSION, 'baseline': args.baseline, 'candidate': args.candidate, 'asOf': as_of,
-                  'maxAgeDays': args.max_age_days}
-        approvals, pin = exceptions(args.exceptions, policy)
-        before, baseline, old_stamps = snapshot(args.catalog_repo, args.baseline, as_of, args.max_age_days)
-        after, candidate, new_stamps = snapshot(args.catalog_repo, args.candidate, as_of, args.max_age_days)
-        findings, reviewed = compare(before, after, old_stamps, new_stamps, policy, approvals)
-        blocking = Counter(f['code'] for f in findings if not f['inherited'])
-        report = {'format': FORMAT, **policy, 'exceptionsSha256': pin,
-                  'snapshots': [baseline, candidate], 'passed': not findings,
-                  'noNewBlockers': not blocking, 'blocking': blocking,
-                  'needsReview': Counter(f['code'] for f in findings if f['inherited']),
-                  'findings': findings, 'reviewed': reviewed}
+        report = evaluate(args.catalog_repo, args.baseline, args.candidate, args.as_of,
+                          args.max_age_days, args.exceptions)
         print(json.dumps(report, sort_keys=True, indent=2, allow_nan=False))
-        return int(bool(findings))
+        return int(not report['passed'])
     except (ValueError, KeyError, AttributeError, TypeError, OSError, RecursionError, subprocess.TimeoutExpired):
         parser.exit(2, 'error: invalid policy, exceptions or local public catalog\n')
 

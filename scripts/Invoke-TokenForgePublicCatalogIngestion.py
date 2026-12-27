@@ -252,12 +252,17 @@ def run(args):
              for app_id, row in accepted.items()}
             or set(metadata) - {'Summary', 'UpdatedAt', 'PublicAdditions'}):
         raise ValueError('Candidate exceeds the additive publication policy')
-    write_json(args.output / 'review.json', review)
     review_pin = hashlib.sha256(publisher.canonical_json(review)).hexdigest()
-    report.update(candidate=candidate, reviewSha256=review_pin, status='CandidatePrepared')
-    write_json(args.output / 'candidate.json', report)
+
+    def prepare(decision):
+        write_json(args.output / 'review.json', review)
+        report.update(candidate=candidate, reviewSha256=review_pin, status='CandidatePrepared', quality=decision)
+        write_json(args.output / 'candidate.json', report)
+
     if args.publish:
-        report.update(publisher.publish(args.repo, parent, candidate, review_pin))
+        report.update(publisher.publish(args.repo, parent, candidate, review_pin, before_push=prepare))
+    else:
+        prepare(publisher.publication_quality(args.repo, review))
     write_json(args.output / 'result.json', report)
     return report
 
@@ -280,6 +285,8 @@ def main():
         print(json.dumps(report, sort_keys=True))
         if report['status'] == 'Incomplete':
             sys.exit(2)
+    except publisher.QualityRefused as error:
+        parser.exit(1, f'{error}\n')
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'Public catalog ingestion stopped ({type(exc).__name__}); inspect private receipts\n')
 

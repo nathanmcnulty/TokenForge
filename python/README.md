@@ -50,6 +50,10 @@ when unused.
 | Python | Catch `subprocess.CalledProcessError` for nonzero exit, `subprocess.TimeoutExpired` for a timeout, or `tokenforge_catalog.CatalogResultError` for invalid output. The binding's exceptions expose `.code == "OperationFailed"`. Local option validation can raise `ValueError` or `TypeError` before launch. |
 | PowerShell | A native query or result validation failure terminates without emitting a result. In a `catch` block, read `$_.Exception.Data['Code']` for `OperationFailed`. Parameter binding errors retain their PowerShell diagnostics. |
 
+Executable discovery and launch failures can bypass `OperationFailed`.
+Python may raise an `OSError` such as `FileNotFoundError` or `PermissionError`.
+PowerShell can report a separate error if it cannot find the executable.
+
 Python's `CatalogProcessError` and `CatalogTimeoutError` subclass the two
 subprocess exceptions above. Their displayed messages omit the command and
 captured output. Treat the exception fields, including `cmd`, `args`, `stdout`

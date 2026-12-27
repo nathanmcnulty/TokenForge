@@ -78,7 +78,7 @@ class CatalogResultTests(unittest.TestCase):
         pinned = PublishedCatalog(**paths)
         pair = ("abcdef00-0000-0000-0000-000000000001", "abcdef00-0000-0000-0000-000000000002")
         with patch("tokenforge_catalog._run_catalog") as run:
-            for blank in ("", " \t\n", b" ", Path("   ")):
+            for blank in ("", " \t\n", b" ", os.fsencode("\u2003"), Path("   ")):
                 for field in ("snapshot", "executable", "trusted_manifest"):
                     with self.subTest(field=field, blank=blank), self.assertRaisesRegex(ValueError, "non-blank"):
                         PublishedCatalog(**{**paths, field: blank})

@@ -161,7 +161,7 @@ def _reject_nonstandard_number(_):
 
 def _absolute_path(value):
     path = os.fspath(value)
-    if not path.strip():
+    if not os.fsdecode(path).strip():
         raise ValueError("Supply a non-blank catalog path")
     return os.path.abspath(path)
 

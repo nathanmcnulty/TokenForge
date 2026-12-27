@@ -14,7 +14,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from tokenforge_catalog_candidate import candidate_commit, compact_json, git_write
-from tokenforge_offline_catalog import app_id_is_canonical
+from tokenforge_offline_catalog import app_id_is_canonical, bound_audience_review
 
 
 def load_tool(filename):
@@ -71,6 +71,9 @@ def promote(app_id, previous, receipts, when):
         if previous_evidence.get('SignInAudience') and previous_evidence.get('AudienceReviewedEvidenceIds'):
             evidence.update(SignInAudience=previous_evidence['SignInAudience'],
                             AudienceReviewedEvidenceIds=previous_evidence['AudienceReviewedEvidenceIds'])
+            for key in ('SignInAudienceReview', 'SignInAudienceReviewHistory'):
+                if key in previous_evidence:
+                    evidence[key] = previous_evidence[key]
     return record, evidence
 
 
@@ -122,9 +125,15 @@ def apply_case(app_id, case, bindings, verified, excluded, ledger, when):
             evidence = excluded[app_id].get('Evidence') or {}
             index = 1
         audience_ids = sorted(audiences)
-        if (evidence.get('SignInAudience') != audience or
-                evidence.get('AudienceReviewedEvidenceIds') != audience_ids):
-            evidence.update(SignInAudience=audience, AudienceReviewedEvidenceIds=audience_ids)
+        prior = bound_audience_review(app_id, evidence)
+        review = dict(AppId=app_id, Value=audience, EvidenceIds=audience_ids,
+                      ObservedOn=max(active[key]['observedOn'] for key in audience_ids))
+        if prior != review:
+            if prior:
+                evidence.setdefault('SignInAudienceReviewHistory', []).append(
+                    {'Value': evidence['SignInAudience'], 'Review': prior})
+            evidence.update(SignInAudience=audience, AudienceReviewedEvidenceIds=audience_ids,
+                            SignInAudienceReview=review)
             if index == 1:
                 excluded[app_id]['Evidence'] = evidence
             changed.add(index)

@@ -52,10 +52,10 @@ intent. No-change and no-work results require no candidate comparison.
 
 A pending discovery with usable claims can retain them through promotion.
 `promote(previous=None)` starts with an empty claim list and causes
-`MissingProvenance`. Audience receipt IDs written by `apply_case` carry
-no bound review date and cause `MissingDate` for a new audience, even
-when primary evidence has a date. Resolve these dependencies with actual
-attributed discovery and dated audience evidence before publication.
+`MissingProvenance`. Staging now records a [bound audience observation](catalog-evidence-quality.md)
+from the active receipts. An owner date or receipt IDs alone still cannot
+date the audience. See the [offline recovery example](https://github.com/nathanmcnulty/TokenForge/tree/main/evidence/catalog/afa726d)
+for the three historical records.
 
 ## Strict standalone contract
 

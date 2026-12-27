@@ -166,21 +166,22 @@ class CatalogEvidenceQuality(unittest.TestCase):
             self.assertEqual(result, ({2}, None))
             row = doc['Applications'][REVIEWED]
             self.assertEqual(row['SignInAudience'], 'PersonalMicrosoftAccount')
-            self.assertEqual(row['SignInAudienceReview']['ObservedOn'], '2026-01-05')
+            self.assertEqual(row['SignInAudienceReview']['ObservedOn'], '2026-01-07')
+            self.assertEqual(row['SignInAudienceReviewHistory'][-1]['Review']['ObservedOn'], '2026-01-05')
 
         pin = self.change('applications.verified-evidence.json', replace)
         report = json.loads(self.report(self.pins['promoted'], pin, as_of='2026-01-07'))
         self.assertNotIn('SignInAudience', report['history']['conflictsByField'])
         timeline, = [t for t in report['history']['differingFacts'] if t['field'] == 'SignInAudience']
-        self.assertEqual([e['observedAt'] for e in timeline['events']], [None, '2025-12-15', '2026-01-05'])
-        replacement = timeline['events'][0]
-        self.assertEqual(replacement['freshness'], 'Unknown')
+        self.assertEqual([e['observedAt'] for e in timeline['events']], ['2025-12-15', '2026-01-05', '2026-01-07'])
+        replacement = timeline['events'][-1]
+        self.assertEqual(replacement['freshness'], 'Fresh')
         self.assertEqual(replacement['observations'][0]['origins'],
-                         [{'version': pin + '/audience', 'source': 'Evidence'}])
+                         [{'version': pin + '/audience', 'source': 'AudienceReview'}])
         snapshot, = [s for s in report['snapshots'] if s['commit'] == pin]
         verified = snapshot['partitions']['Verified']
         self.assertEqual(verified['withExplicitField']['SignInAudience'], 1)
-        self.assertEqual(verified['freshness']['audienceReview']['Unknown'], 2)
+        self.assertEqual(verified['freshness']['audienceReview']['Unknown'], 1)
 
     def test_empty_index_and_incomplete_source_coverage(self):
         def edit(doc):

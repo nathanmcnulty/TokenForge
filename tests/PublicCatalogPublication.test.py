@@ -453,8 +453,16 @@ class PublicCatalogPublication(unittest.TestCase):
     def test_new_owner_without_prior_discovery_has_no_claims(self):
         self.assert_quality_refusal(OTHER_APP_ID, None, '"blocking": {"MissingProvenance": 1}')
 
-    def test_audience_receipt_without_bound_date_blocks_supported_promotion(self):
-        self.assert_quality_refusal(APP_ID, 'AzureADMultipleOrgs', '"blocking": {"MissingDate": 1}')
+    def test_signed_audience_date_allows_supported_promotion(self):
+        args, checked, run = self.automatic()
+        run(checked, [{'appId': APP_ID, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}])
+        result = auto_publisher.publish_ready(args)
+        self.assertEqual(result['status'], 'Published')
+        tip = publisher.remote_tip(self.repo)
+        docs, _ = publisher.PublicCatalogReview(self.repo, tip).snapshot()
+        row = docs[2]['Applications'][APP_ID]
+        self.assertEqual(row['SignInAudienceReview']['ObservedOn'], checked.date().isoformat())
+        self.assertEqual(row['SignInAudienceReview']['EvidenceIds'], row['AudienceReviewedEvidenceIds'])
 
     def test_prior_without_upstream_ledger_cannot_authorize(self):
         path = publisher.CATALOG_FILES[1]

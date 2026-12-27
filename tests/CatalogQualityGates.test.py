@@ -127,6 +127,19 @@ class CatalogQuality(unittest.TestCase):
         self.evidence[fixture.UNKNOWN] = self.evidence.pop(APP)
         self.assertIn((APP, 'Removed', 'Application'), self.findings(self.commit()))
 
+    def test_receipt_review_must_match_current_application_value_and_ids(self):
+        row = self.evidence[APP]
+        ids = ['b' * 64]
+        row['AudienceReviewedEvidenceIds'] = ids
+        bound = dict(AppId=APP, Value=row['SignInAudience'], EvidenceIds=ids, ObservedOn='2026-01-05')
+        for field, wrong in [('AppId', OTHER), ('Value', 'PersonalMicrosoftAccount'), ('EvidenceIds', ['a' * 64])]:
+            with self.subTest(field=field):
+                row['SignInAudienceReview'] = {**bound, field: wrong}
+                self.gate(self.commit(), expected=2)
+        row['SignInAudienceReview'] = bound
+        del row['AudienceReviewedEvidenceIds']
+        self.gate(self.commit(), expected=2)
+
     def test_new_record_without_claims_or_audience_date(self):
         self.docs[EXCLUDED]['Applications'][fixture.UNKNOWN] = self.unknown
         self.unknown['CatalogRecord']['Records']['Discovery///']['LastSeenAt'] = '2025-01-01'

@@ -45,12 +45,13 @@ source check. Compare `retainedBaselineIds` with `publishedBaselineIds` for
 each source. An absent published count yields `countsMatch: null`. Matching
 counts leave source membership and upstream completeness unverified.
 
-Batch staging can replace `SignInAudience` and `AudienceReviewedEvidenceIds`
-while retaining a previous `SignInAudienceReview`. When the evidence IDs are
-nonempty, the catalog cannot tie that review date to the current audience.
-The report counts the current value with `Unknown` freshness. Earlier snapshots
-with a bound review and value/date pairs in `SignInAudienceReviewHistory`
-keep their dates.
+Batch staging records the latest signed observation day for the same audience
+in `SignInAudienceReview.ObservedOn`. The review carries the exact `AppId`,
+`Value` and sorted `EvidenceIds`. A mismatch invalidates the report. The
+quality report checks these links. Signature verification happens during
+receipt intake. Older rows with receipt IDs but no such binding still have
+`Unknown` freshness, even when an older review remains on the row. Replacing
+a bound review preserves its value and date in `SignInAudienceReviewHistory`.
 
 ## Follow a disagreement
 

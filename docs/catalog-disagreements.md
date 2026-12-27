@@ -8,20 +8,20 @@ are needed.
 
 ## Replay the three public snapshots
 
-Set `catalog_repo` to the repository containing the objects and `archive` to
-the verified qualification directory containing `quality.json`. From the
-tool checkout, run the following in a shell.
+Run from a full clone with the `discovery-data` history. The reference
+digest below lets you replay the comparison without the original host.
 
 ```sh
 set -eu
 umask 077
+catalog_repo=${catalog_repo:-.}
 out=$(mktemp -d)
 set -- --catalog-repo "$catalog_repo" --as-of 2026-12-27T09:00:00Z --max-age-days 30 \
   --catalog-commit ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62 \
   --catalog-commit d897aaee88f294969514a137b374a8b9f281eae4 \
   --catalog-commit afa726d53db76b551ceb9a2ad87e7e4b0b19c9d4
 python3 -B scripts/Report-TokenForgeCatalogEvidenceQuality.py "$@" > "$out/quality.json"
-cmp "$out/quality.json" "$archive/quality.json"
+echo "0cc9a971c44926907785b12a4127b5ab8cfc99970be1bdba7a127cb727e1788a  $out/quality.json" | sha256sum -c -
 python3 -B scripts/Report-TokenForgeCatalogDisagreements.py "$@" > "$out/report.json"
 python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["summary"], indent=2))' "$out/report.json"
 echo "$out"

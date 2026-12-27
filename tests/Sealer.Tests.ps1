@@ -40,6 +40,23 @@ Describe 'Trusted original-ZIP sealing subject' {
   ([int][IO.File]::GetUnixFileMode($r.SubjectPath) -band 511)|Should -Be 256
   @(Get-ChildItem $options.OutputDirectory -Force).Count|Should -Be 2
  }
+ It 'accepts reordered artifact and nested run metadata during final revalidation' {
+  $f.OnFetch={param($fixture,$Phase)
+   if($Phase -ne 'Bytes'){return}
+   $artifactUrl=$fixture.Api+'/actions/artifacts/30'
+   $artifact=$fixture.Server[$artifactUrl]
+   $reordered=[ordered]@{}
+   [string[]]$keys=@($artifact.Keys);[Array]::Reverse($keys)
+   foreach($key in $keys){$reordered[$key]=$artifact[$key]}
+   $fixture.Server[$artifactUrl]=$reordered
+   $run=$fixture.Server[$fixture.Api+'/actions/runs/10']
+   $repository=[ordered]@{}
+   [string[]]$keys=@($run.head_repository.Keys);[Array]::Reverse($keys)
+   foreach($key in $keys){$repository[$key]=$run.head_repository[$key]}
+   $run.head_repository=$repository
+  }
+  (Get-TokenForgeSealingSubject @options).StructuralValidation|Should -BeTrue
+ }
  It 'does not turn Synthetic false into live execution' {
   $options.Synthetic=$false
   (Get-TokenForgeSealingSubject @options).Synthetic|Should -BeTrue

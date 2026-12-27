@@ -36,19 +36,47 @@ function Get-TokenForgePublicHealthStatus {
  if(([IO.FileInfo]$index).Length -gt 32768){throw 'Health status receipt exceeds limit.'}
  $state=Get-Content -LiteralPath $index -Raw|ConvertFrom-Json -DateKind String -AsHashtable
  }
- $state.stale=($null -eq $state.lastCompleteAt -or ($Now-[DateTimeOffset]::Parse($state.lastCompleteAt)).TotalHours -gt 48)
- $transfer=Join-Path $root 'public-health-transfer.json'
- if([IO.File]::Exists($transfer)){
-  $transfer=Resolve-TokenForgeHealthPrivateFile $transfer
-  if(([IO.FileInfo]$transfer).Length -gt 4096){throw 'Transfer receipt exceeds limit.'}
-  $saved=Get-Content -LiteralPath $transfer -Raw|ConvertFrom-Json -DateKind String -AsHashtable
-  $state.transfer=$saved.state
+ if(-not $state.Contains('lastCompleteStats')){
+  $state.latestExchangeCandidateCount=$state['candidateCount']
+  $state.latestExchangeConflictCount=$state['conflictCount']
+  $state.lastCompleteStats=$null
+  # Legacy incomplete receipts did not bind their counts to the complete date.
+  if($state.collection -ceq 'Complete' -and $state.lastCompleteAt -ceq $state.lastCollectedAt){
+   $state.lastCompleteStats=[ordered]@{exchangeId=$state['exchangeId'];metadataSha256=$null;candidateCount=$state['candidateCount'];conflictCount=$state['conflictCount']}
+  }else{
+   $state.candidateCount=$null
+   $state.conflictCount=$null
+  }
  }
+ $state.stale=($null -eq $state.lastCompleteAt -or ($Now-[DateTimeOffset]::Parse($state.lastCompleteAt)).TotalHours -gt 48)
+ # Remote attempts are ordered by start time so an older in-flight failure
+ # cannot overwrite the outcome of a later successful import.
+ $success=Read-TokenForgeHealthTransferReceipt (Join-Path $root 'public-health-import-transfer.json')
+ $remote=Read-TokenForgeHealthTransferReceipt (Join-Path $root 'public-health-transfer.json')
+ if($success -and (-not $remote -or -not $remote['startedAt'] -or
+    [DateTimeOffset]$success.completedAt -ge [DateTimeOffset]$remote.startedAt)){
+  $state.transfer=$success.state
+  $state.transferExchangeId=$success.exchangeId
+ }elseif($remote){$state.transfer=$remote.state}
  $pending=Join-Path $root 'public-health-pending.json'
  if([IO.File]::Exists($pending)){$state.import='RecoveryRequired'}
  if(-not $state.Contains('sources')){$state.sources=@()}
  $state.catalog=if([IO.File]::Exists((Join-Path $root applications.sqlite))){'Present_NotVerified'}else{'Missing'}
  return $state
+}
+function Read-TokenForgeHealthTransferReceipt {
+ param([string]$Path)
+ if(-not [IO.File]::Exists($Path)){return}
+ $path=Resolve-TokenForgeHealthPrivateFile $Path
+ if(([IO.FileInfo]$path).Length -gt 4096){throw 'Transfer receipt exceeds limit.'}
+ Get-Content -LiteralPath $path -Raw|ConvertFrom-Json -DateKind String -AsHashtable
+}
+function Write-TokenForgeHealthImportTransfer {
+ param([string]$Root,[string]$ExchangeId,[string]$RunId)
+ $source=if($RunId){'GitHub'}else{'SavedExchange'}
+ Write-TokenForgeHealthPrivateJson (Join-Path $Root 'public-health-import-transfer.json') @{
+  schemaVersion=1;state='Complete';source=$source;exchangeId=$ExchangeId;runId=$RunId;completedAt=[DateTimeOffset]::UtcNow.ToString('o')
+ }
 }
 function Find-TokenForgePublicHealthApplication {
  [CmdletBinding()]
@@ -72,22 +100,33 @@ function Find-TokenForgePublicHealthApplication {
   $matches.Add([pscustomobject]@{AppId=$app.AppId;Name=$label;PresentInLatestSource=$record.PresentInLatestRun;
    LastSeenAt=$record.LastSeenAt;PublicClient=$(if($attributes.Contains('PublicClient')){$attributes.PublicClient}else{$null});
    Foci=$(if($attributes.Contains('Foci')){$attributes.Foci}else{$null});
-   MetadataScopeHints=$(if($attributes.Contains('Grants')){@($attributes.Grants)}else{@()});Evidence='SavedDiscoveryMetadata';TokenAvailability='Unverified'})
+   MetadataScopeHints=@(if($attributes.Contains('Grants')){$attributes.Grants});Evidence='SavedDiscoveryMetadata';TokenAvailability='Unverified'})
  }
  [pscustomobject]@{Kind='TokenForgePublicHealthLookup';DataClassification='PrivateWorkstationOutput';PublicHealthProvenanceEstablished=$false;Matches=$matches.ToArray();Count=$matches.Count;Limit=$Limit;Truncated=$truncated}
 }
 function Import-TokenForgePublicHealthExchange {
  [CmdletBinding()]
- param([Parameter(Mandatory)][string]$ExchangePath,[Parameter(Mandatory)][string]$StatePath,[Parameter(Mandatory)][string]$NativeExecutablePath)
+ param([Parameter(Mandatory)][string]$ExchangePath,[Parameter(Mandatory)][string]$StatePath,[Parameter(Mandatory)][string]$NativeExecutablePath,
+  [switch]$ReplayCatalog,[string]$TransferRunId)
  Initialize-TokenForgeHealthSyncModule $NativeExecutablePath
  # Validate before any private-state mutation. Revalidate immutable staging before import.
- $validated=Read-TokenForgeHealthExchange -Path $ExchangePath
+ $null=Read-TokenForgeHealthExchange -Path $ExchangePath
  $root=Split-Path (Resolve-TokenForgeHealthPrivateFile (Join-Path $StatePath '.state') -CreateDirectory) -Parent
  $lockPath=Resolve-TokenForgeHealthPrivateFile (Join-Path $root '.writer.lock')
  $lock=$null
  try{
   try{$lock=[TokenForge.Core.V0220.PrivateFiles]::Open($lockPath,(-not [IO.File]::Exists($lockPath)))}catch{throw 'Workstation state is in use by another writer.'}
   $pendingPath=Join-Path $root 'public-health-pending.json'
+  $catalog=Join-Path $root applications.sqlite
+  if(-not [IO.File]::Exists($catalog)){
+   $hasHistory=[IO.File]::Exists((Join-Path $root 'public-health-status.json'))
+   if($hasHistory -and -not $ReplayCatalog){
+    throw 'Workstation catalog is missing. Restore the private catalog backup, or explicitly use -ReplayCatalog to rebuild public metadata from the selected exchange.'
+   }
+   foreach($suffix in @('-wal','-shm','-journal')){
+    if([IO.File]::Exists($catalog+$suffix)){throw 'Catalog recovery requires restoring or resolving the existing SQLite sidecars first.'}
+   }
+  }
   # Pending evidence is authoritative after interruption: finish it before accepting new input.
   if([IO.File]::Exists($pendingPath)){
    $pendingPath=Resolve-TokenForgeHealthPrivateFile $pendingPath
@@ -100,7 +139,13 @@ function Import-TokenForgePublicHealthExchange {
   $stage=Join-Path $root ('public-health-receipts/'+$id+'/exchange')
   $receipt=Join-Path (Split-Path $stage -Parent) 'import.json'
   if([IO.File]::Exists($receipt)){
-   Write-TokenForgeHealthPrivateJson (Join-Path $root 'public-health-transfer.json') @{schemaVersion=1;state='Complete';source='SavedExchange'}
+   if($ReplayCatalog){
+    Write-TokenForgeHealthPrivateJson $pendingPath @{schemaVersion=1;exchangeId=$id} -Immutable
+    Complete-TokenForgeHealthPending -Root $root -ExchangeId $id -NativeExecutablePath $NativeExecutablePath
+   }elseif(-not [IO.File]::Exists($catalog)){
+    throw 'Workstation catalog is missing. Restore the private catalog backup or use -ReplayCatalog.'
+   }
+   Write-TokenForgeHealthImportTransfer $root $id $TransferRunId
    return Get-TokenForgePublicHealthStatus $root
   }
   New-TokenForgeHealthSyncPrivateDirectory $stage
@@ -121,6 +166,7 @@ function Import-TokenForgePublicHealthExchange {
   $null=Read-TokenForgeHealthExchange -Path $stage
   Write-TokenForgeHealthPrivateJson $pendingPath @{schemaVersion=1;exchangeId=$id} -Immutable
   Complete-TokenForgeHealthPending -Root $root -ExchangeId $id -NativeExecutablePath $NativeExecutablePath
+  Write-TokenForgeHealthImportTransfer $root $id $TransferRunId
   Get-TokenForgePublicHealthStatus $root
  }finally{if($lock){$lock.Dispose()}}
 }
@@ -143,21 +189,56 @@ function Complete-TokenForgeHealthPending {
  $isLatest=($null -eq $old.lastCollectedAt -or $date -ge [DateTimeOffset]::Parse($old.lastCollectedAt))
  $complete=$old.lastCompleteAt
  $gap=[bool]$old.collectionHistoryGap
- if($health.lastCompleteAt -and ($null -eq $complete -or [DateTimeOffset]::Parse($health.lastCompleteAt) -gt [DateTimeOffset]::Parse($complete))){
-  if($complete -and ([DateTimeOffset]::Parse($health.lastCompleteAt)-[DateTimeOffset]::Parse($complete)).TotalDays -gt 14){$gap=$true}
-  $complete=$health.lastCompleteAt
+ $metadataHash=$exchange.Manifest.files['metadata.json'].sha256
+ $completeStats=$old['lastCompleteStats']
+ if($health.lastCompleteAt){
+  $completeDate=[DateTimeOffset]::Parse($health.lastCompleteAt)
+  if(-not $complete -or $completeDate -gt [DateTimeOffset]::Parse($complete)){
+   if($complete -and ($completeDate-[DateTimeOffset]::Parse($complete)).TotalDays -gt 14){$gap=$true}
+   $complete=$health.lastCompleteAt
+   $completeStats=$null
+  }
+  if($completeDate -eq [DateTimeOffset]::Parse($complete) -and (($null -eq $completeStats) -or $health.complete)){
+   $completeStats=[ordered]@{exchangeId=$ExchangeId;metadataSha256=$metadataHash;candidateCount=$health.candidateCount;conflictCount=$health.conflictCount}
+  }
  }
  $receipt=[ordered]@{schemaVersion=1;exchangeId=$ExchangeId;collectedAt=$health.collectedAt;importedAt=[DateTimeOffset]::UtcNow.ToString('o');complete=$health.complete;importedRuns=$result.ImportedRuns}
  $receiptPath=Join-Path (Split-Path $stage -Parent) import.json
  if(-not [IO.File]::Exists($receiptPath)){Write-TokenForgeHealthPrivateJson $receiptPath $receipt -Immutable}
  if($isLatest){
-  $status=[ordered]@{schemaVersion=1;transfer='Complete';import='Complete';collection=$(if($health.complete){'Complete'}else{'Incomplete'});lastCollectedAt=$health.collectedAt;lastCompleteAt=$complete;stale=$false;collectionHistoryGap=$gap;candidateCount=$health.candidateCount;conflictCount=$health.conflictCount;pendingDeepWork='Unassessed_ExistingPlansPreserved';publication='NotRequested';exchangeId=$ExchangeId;sources=@($health.sources)}
-  Write-TokenForgeHealthPrivateJson (Join-Path $Root public-health-status.json) $status
- }elseif($complete -cne $old.lastCompleteAt -or $gap -ne $old.collectionHistoryGap){
-  $old.lastCompleteAt=$complete;$old.collectionHistoryGap=$gap;$old.import='Complete'
-  Write-TokenForgeHealthPrivateJson (Join-Path $Root public-health-status.json) $old
+  $status=[ordered]@{schemaVersion=1;transfer='Complete';collection=$(if($health.complete){'Complete'}else{'Incomplete'});lastCollectedAt=$health.collectedAt;latestExchangeCandidateCount=$health.candidateCount;latestExchangeConflictCount=$health.conflictCount;pendingDeepWork='Unassessed_ExistingPlansPreserved';publication='NotRequested';exchangeId=$ExchangeId;sources=@($health.sources)}
+ }else{
+  $status=$old
+  foreach($field in @('catalog','transferExchangeId')){$null=$status.Remove($field)}
  }
+ $status.lastCompleteAt=$complete
+ $status.lastCompleteStats=$completeStats
+ $status.candidateCount=if($completeStats){$completeStats.candidateCount}else{$null}
+ $status.conflictCount=if($completeStats){$completeStats.conflictCount}else{$null}
+ $status.collectionHistoryGap=$gap
+ $status.transfer='Complete'
+ $status.import='Complete'
+ Write-TokenForgeHealthPrivateJson (Join-Path $Root public-health-status.json) $status
  [IO.File]::Delete((Join-Path $Root public-health-pending.json))
+}
+function Clear-TokenForgeHealthTransferWorkspace([string]$Path) {
+ if(-not [IO.Directory]::Exists($Path)){return}
+ Assert-TokenForgeHealthPath $Path -Directory
+ $exchange=Join-Path $Path exchange
+ if([IO.Directory]::Exists($exchange)){Assert-TokenForgeHealthPath $exchange -Directory}
+ # Refuse unrelated content before removing any known staging files.
+ $files=@(Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Stop)
+ foreach($item in $files){
+  $relative=[IO.Path]::GetRelativePath($Path,$item.FullName)
+  if($item.PSIsContainer -and $relative -ceq 'exchange'){continue}
+  if($item.PSIsContainer -or $relative -cnotin @('archive.zip','exchange/manifest.json','exchange/metadata.json','exchange/health.json')){
+   throw 'Unexpected transfer workspace content. Review the directory before retrying.'
+  }
+  Assert-TokenForgeHealthPath $item.FullName
+ }
+ foreach($item in $files){if(-not $item.PSIsContainer){[IO.File]::Delete($item.FullName)}}
+ if([IO.Directory]::Exists($exchange)){[IO.Directory]::Delete($exchange)}
+ [IO.Directory]::Delete($Path)
 }
 function Receive-TokenForgePublicHealthRun {
  [CmdletBinding()]
@@ -171,14 +252,21 @@ function Receive-TokenForgePublicHealthRun {
   [securestring]$GitHubToken)
  Initialize-TokenForgeHealthSyncModule $NativeExecutablePath
  $root=Split-Path (Resolve-TokenForgeHealthPrivateFile (Join-Path $StatePath '.state') -CreateDirectory) -Parent
- $temporary=Join-Path $root ('public-health-transfer-'+[guid]::NewGuid().ToString('N'))
- $null=Resolve-TokenForgeHealthPrivateFile (Join-Path $temporary 'archive.zip') -CreateDirectory
- $budget=New-TokenForgeHealthBudget -MaxSeconds 180 -MaxRequests 4
- $failureCode='RunArtifactOrExchangeValidationFailed';$transferComplete=$false
- Write-TokenForgeHealthPrivateJson (Join-Path $root 'public-health-transfer.json') @{schemaVersion=1;state='InterruptedOrInProgress';runId=$RunId}
+ # Serialize named transfers and reuse one workspace so even abrupt process
+ # termination leaves at most one workspace for the next transfer to reclaim.
+ $lockPath=Resolve-TokenForgeHealthPrivateFile (Join-Path $root '.health-transfer.lock')
+ try{$transferLock=[TokenForge.Core.V0220.PrivateFiles]::Open($lockPath,(-not [IO.File]::Exists($lockPath)))}catch{throw 'Another named health transfer is in progress.'}
+ $temporary=Join-Path $root 'public-health-transfer-workspace'
+ $transferPath=Join-Path $root 'public-health-transfer.json'
+ $attempt=@{schemaVersion=1;state='InterruptedOrInProgress';runId=$RunId;startedAt=[DateTimeOffset]::UtcNow.ToString('o')}
+ $failureCode='RunArtifactOrExchangeValidationFailed'
  $headers=@{'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
- if($GitHubToken){$headers.Authorization='Bearer '+[Net.NetworkCredential]::new('',$GitHubToken).Password}
  try{
+  Clear-TokenForgeHealthTransferWorkspace $temporary
+  $null=Resolve-TokenForgeHealthPrivateFile (Join-Path $temporary 'archive.zip') -CreateDirectory
+  $budget=New-TokenForgeHealthBudget -MaxSeconds 180 -MaxRequests 4
+  Write-TokenForgeHealthPrivateJson $transferPath $attempt
+  if($GitHubToken){$headers.Authorization='Bearer '+[Net.NetworkCredential]::new('',$GitHubToken).Password}
   $base='https://api.github.com/repos/'+$Repository
   $runResponse=Invoke-TokenForgeHealthGet -Uri "$base/actions/runs/$RunId" -MaxBytes 262144 -TimeoutSeconds 30 -Headers $headers -Budget $budget -AllowedHosts @('api.github.com')
   if($runResponse.StatusCode -in @(401,403)){$failureCode='ExplicitReadAuthorizationRequired';throw 'GitHub public health transfer requires separately supplied explicit read authorization.'}
@@ -235,17 +323,17 @@ function Receive-TokenForgePublicHealthRun {
   Assert-TokenForgeHealthBudget $budget
   $context=$validated.Manifest.context
   if($null -eq $context -or $context.repository -cne $Repository -or [string]$context.repositoryId -cne $RepositoryId -or [string]$context.workflowId -cne $WorkflowId -or [string]$context.runId -cne $RunId -or $context.attempt -ne 1 -or $context.event -cne $run.event -or $context.headSha -cne $SourceRevision -or $context.headBranch -cne $SourceBranch -or $validated.Manifest.sourceRevision -cne $SourceRevision){throw 'Exchange manifest does not match independently verified GitHub run.'}
-  $result=Import-TokenForgePublicHealthExchange -ExchangePath $exchange -StatePath $root -NativeExecutablePath $NativeExecutablePath
-  $transferComplete=$true
-  Write-TokenForgeHealthPrivateJson (Join-Path $root 'public-health-transfer.json') @{schemaVersion=1;state='Complete';runId=$RunId}
-  $result.transfer='Complete';$result
+  Import-TokenForgePublicHealthExchange -ExchangePath $exchange -StatePath $root -NativeExecutablePath $NativeExecutablePath -TransferRunId $RunId
  }catch{
-  # No provider error body, redirect capability or Authorization value in diagnostics.
-  Write-TokenForgeHealthPrivateJson (Join-Path $root 'public-health-transfer.json') @{schemaVersion=1;state='RefusedOrInterrupted';runId=$RunId;reason=$failureCode}
-  throw ('Public health transfer refused: '+$failureCode+'. Existing evidence is preserved.')
+  # Keep only the most recent diagnostic receipt.
+  $attempt.state='RefusedOrInterrupted'
+  $attempt.reason=$failureCode
+  Write-TokenForgeHealthPrivateJson $transferPath $attempt
+  throw ('Public health transfer refused: '+$failureCode+'. Existing import evidence is preserved.')
  }finally{
   $null=$headers.Remove('Authorization')
-  # Keep bounded downloaded bytes private for diagnosis/retry; never execute them or
-  # promote transfer leftovers into an immutable successful-import receipt.
+  try{
+   Clear-TokenForgeHealthTransferWorkspace $temporary
+  }finally{$transferLock.Dispose()}
  }
 }

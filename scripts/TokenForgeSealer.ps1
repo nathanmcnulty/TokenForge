@@ -68,6 +68,29 @@ function Save-TfSealerOriginalArchive($Context,[string]$ArtifactId,[string]$Path
  try{$file.Write($response.Bytes,0,$response.Bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
 }
 
+function Test-TfSealerMetadataEqual($Left,$Right) {
+ if($Left -is [Collections.IDictionary] -or $Right -is [Collections.IDictionary]){
+  if($Left -isnot [Collections.IDictionary] -or $Right -isnot [Collections.IDictionary] -or $Left.Count -ne $Right.Count){return $false}
+  [string[]]$leftKeys=@($Left.Keys)
+  [string[]]$rightKeys=@($Right.Keys)
+  [Array]::Sort($leftKeys,[StringComparer]::Ordinal)
+  [Array]::Sort($rightKeys,[StringComparer]::Ordinal)
+  for($i=0;$i -lt $leftKeys.Count;$i++){
+   $key=$leftKeys[$i]
+   if($key -cne $rightKeys[$i] -or -not (Test-TfSealerMetadataEqual $Left[$key] $Right[$key])){return $false}
+  }
+  return $true
+ }
+ if($Left -is [array] -or $Right -is [array]){
+  if($Left -isnot [array] -or $Right -isnot [array] -or $Left.Length -ne $Right.Length){return $false}
+  for($i=0;$i -lt $Left.Length;$i++){
+   if(-not (Test-TfSealerMetadataEqual $Left[$i] $Right[$i])){return $false}
+  }
+  return $true
+ }
+ return (ConvertTo-Json -InputObject $Left -Compress) -ceq (ConvertTo-Json -InputObject $Right -Compress)
+}
+
 function Get-TokenForgeSealingSubject {
  <# .SYNOPSIS
  Independently bind and validate the original seven-file artifact ZIP. Does not sign.
@@ -122,9 +145,9 @@ function Get-TokenForgeSealingSubject {
   $finalRun=Invoke-TfPublicationHttp $context ($context.Api+'/actions/runs/'+$Invocation.RunId)
   $finalMain=Invoke-TfPublicationHttp $context ($context.Api+'/branches/main')
   foreach($key in @('id','run_attempt','workflow_id','head_sha','head_branch','event','path','actor','triggering_actor','repository','head_repository')){
-   if((Get-TfCandidateHash $finalRun[$key]) -cne (Get-TfCandidateHash $run[$key])){throw 'Caller changed during validation.'}
+   if(-not (Test-TfSealerMetadataEqual $finalRun[$key] $run[$key])){throw 'Caller changed during validation.'}
   }
-  if((Get-TfCandidateHash $finalArtifact) -cne (Get-TfCandidateHash $artifact) -or $finalRun.status -cnotin @('in_progress','completed') -or ($finalRun.status -ceq 'completed' -and $finalRun.conclusion -cne 'success') -or $finalMain.commit.sha -cne $Invocation.SourceCommit -or $finalMain.protected -isnot [bool] -or -not $finalMain.protected -or [DateTimeOffset]::UtcNow -ge [DateTimeOffset]::Parse($artifact.expires_at)){throw 'Origin changed or artifact expired.'}
+  if(-not (Test-TfSealerMetadataEqual $finalArtifact $artifact) -or $finalRun.status -cnotin @('in_progress','completed') -or ($finalRun.status -ceq 'completed' -and $finalRun.conclusion -cne 'success') -or $finalMain.commit.sha -cne $Invocation.SourceCommit -or $finalMain.protected -isnot [bool] -or -not $finalMain.protected -or [DateTimeOffset]::UtcNow -ge [DateTimeOffset]::Parse($artifact.expires_at)){throw 'Origin changed or artifact expired.'}
   Test-TfPublicationBudget $context
   Remove-Item -LiteralPath $extracted -Recurse -Force
   [IO.File]::SetUnixFileMode($archive,[IO.UnixFileMode]256)

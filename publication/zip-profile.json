@@ -1,6 +1,6 @@
 {
   "SchemaVersion": 1,
   "Profile": "CanonicalStoredOriginalZipV1",
-  "SealerSha256": "21dacd39e5b24eb8432f2af1e2653b782aa39b28a07f674d8a5288192e594ece",
+  "SealerSha256": "97afac40bf6a8a30de4fd2e30d817a05698531f9c7a86473a2ec1e5c7340a788",
   "ZipHelperSha256": "301912c0cbde14e73652c632048034dd96fddcfcc6ab7266f44b2fbf33839148"
 }

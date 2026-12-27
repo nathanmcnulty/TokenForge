@@ -105,8 +105,15 @@ try {
     }
     if ($Preset -eq 'PublicHealth') {
         $setupReason = 'BasePackageUnavailable'
-        if (-not $BasePackage -or -not (Test-Path (Join-Path $BasePackage local-package-manifest.json) -PathType Leaf)) { throw 'PublicHealth requires the existing reviewed BasePackage for provenance refusal tests.' }
-        $env:TOKENFORGE_TEST_BASE_PACKAGE=(Resolve-Path $BasePackage).Path
+        if ($PSBoundParameters.ContainsKey('BasePackage')) {
+            if ([string]::IsNullOrWhiteSpace($BasePackage) -or
+                !(Test-Path -LiteralPath (Join-Path $BasePackage local-package-manifest.json) -PathType Leaf)) {
+                throw 'BasePackage requires the original historical manifest.'
+            }
+            $env:TOKENFORGE_TEST_BASE_PACKAGE=(Resolve-Path -LiteralPath $BasePackage).Path
+        } else {
+            Remove-Item Env:TOKENFORGE_TEST_BASE_PACKAGE -ErrorAction SilentlyContinue
+        }
     }
     if ($Preset -eq 'Attestation') {
         $setupReason = 'AttestationInputUnavailable'

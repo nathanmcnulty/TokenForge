@@ -114,9 +114,20 @@ Describe 'Rebuilt public health package source custody' {
         {Invoke-PackageFixture $f}|Should -Throw '*Linked*'
         Test-Path $f.Output|Should -BeFalse
     }
-    It 'refuses the historical baseline once native compilation inputs changed' {
+    It 'compares historical build inputs and rejects drift without the retired package' {
+        # Real global.json from 0a1704d. Never substitute this input for a package receipt.
+        $fixture=Join-Path $PSScriptRoot fixtures/public-health-history
+        $root=New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString('N')))
+        $inputPath=Join-Path $root.FullName global.json
+        Copy-Item -LiteralPath (Join-Path $fixture global.json) -Destination $inputPath
+        $inputs=@{'global.json'='a0dcc4ee0c1b8044f9498734741bd764d5c2585f4d0d8e31e27e26e9662f751f'}
+        $check=Join-Path $repo scripts/Test-TokenForgeHistoricalPackageInputs.ps1
+        {& $check -SourceRoot $root.FullName -NativeInputs $inputs}|Should -Not -Throw
+        [IO.File]::AppendAllText($inputPath, ' ')
+        {& $check -SourceRoot $root.FullName -NativeInputs $inputs}|Should -Throw '*rebuild and review required*'
+    }
+    It 'refuses the historical baseline once native compilation inputs changed' -Skip:(-not $env:TOKENFORGE_TEST_BASE_PACKAGE) {
         $base=$env:TOKENFORGE_TEST_BASE_PACKAGE
-        if(-not $base){throw 'Package provenance tests require the historical accepted baseline.'}
         $out=Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         {& "$repo/scripts/New-TokenForgePublicHealthPackage.ps1" -BasePackagePath $base -OutputPath $out -SourceRevision $head}|Should -Throw '*rebuild and review required*'
         Test-Path $out|Should -BeFalse

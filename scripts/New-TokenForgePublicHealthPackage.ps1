@@ -75,8 +75,6 @@ foreach($relative in $sourcePaths){
     $actual=(& git -C $repo hash-object --no-filters -- (Join-Path $repo $relative)).Trim()
     if($LASTEXITCODE -or $actual -cne $expected){throw 'Package source differs from the declared Git revision.'}
 }
-$packagingDriverSha256='475ce7f727c264b021acdcc00baeca1a459be0e2c687fddc2fceeb22be7c94b5'
-$packagingCopySha256='ddab6812fb9853c0d057131fb785dad5f2bd14436d66dd67fbb08a621a29a4c8'
 if($accepted){
     # Complete compilation and payload equivalence was checked above. No build.
 }elseif($rebuilt){
@@ -117,12 +115,7 @@ if($accepted){
     # The reviewed fixed binary pins are independent of a caller-provided receipt.
     Initialize-TokenForgeHealthRuntime (Join-Path $base tokenforge)
 }else{
-    foreach($entry in $baseline.nativeInputs.GetEnumerator()){
-        $actual=(Get-FileHash (Join-Path $repo $entry.Key)).Hash.ToLowerInvariant()
-        # Historical overlay is valid only for these exact packaging-only deltas.
-        $expected=if($entry.Key -ceq 'scripts/Build-TokenForgeNative.ps1'){$packagingDriverSha256}elseif($entry.Key -ceq 'scripts/Copy-TokenForgePackageSource.ps1'){$packagingCopySha256}else{$entry.Value}
-        if($actual -cne $expected){throw 'Native compilation inputs changed; rebuild and review required.'}
-    }
+    $overlay=& "$PSScriptRoot/Test-TokenForgeHistoricalPackageInputs.ps1" -SourceRoot $repo -NativeInputs $baseline.nativeInputs
     Initialize-TokenForgeHealthRuntime (Join-Path $base tokenforge)
 }
 $root=New-TokenForgeHealthPrivateDirectory $OutputPath
@@ -157,7 +150,7 @@ foreach($item in Get-ChildItem $stage -Recurse -Force){
 $provenance=[ordered]@{nativeSource=$baseline.sourceRevision;nativeInputsVerified=$baseline.nativeInputs.Count}
 if($accepted){$provenance.nativeSource=$baseline.compiledSource;$provenance.credentialCompiledSource=$baseline.credentialCompiledSource;$provenance.acceptedPackageSource=$acceptedSource;$provenance.acceptedManifestSha256='093fb116ad5c10575f27105e447419b1a13fb67c144f6b085a3b9a1b07e3189c';$provenance.nativeBuild='ReusedAcceptedInputs';$provenance.credentialInputsVerified=$baseline.credentialInputs.Count}
 elseif($rebuilt){$provenance.buildReceiptSha256=$receiptSha;$provenance.nativeBuild='RebuiltExactSource';$provenance.sdk=$baseline.sdk}
-else{$provenance.unchangedBaselineInputs=$baseline.nativeInputs.Count-2;$provenance.reviewedPackagingDriverSha256=$packagingDriverSha256;$provenance.reviewedPackagingCopySha256=$packagingCopySha256}
+else{$provenance.unchangedBaselineInputs=$baseline.nativeInputs.Count-2;$provenance.reviewedPackagingDriverSha256=$overlay.Driver;$provenance.reviewedPackagingCopySha256=$overlay.Copy}
 $manifest=[ordered]@{schemaVersion=1;kind='TokenForgePublicHealthLinuxPackage';sourceRevision=$SourceRevision;files=$files;operationalPublication=$false}
 foreach($key in $provenance.Keys){$manifest[$key]=$provenance[$key]}
 [IO.File]::WriteAllText((Join-Path $stage public-health-package.json), ($manifest|ConvertTo-Json -Depth 20)+"`n", [Text.UTF8Encoding]::new($false))

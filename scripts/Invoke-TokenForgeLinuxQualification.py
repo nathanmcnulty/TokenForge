@@ -94,7 +94,8 @@ def environment(work, pester):
 
 def offline(env, cwd, *command, data=b"", output=subprocess.PIPE):
     # A PID namespace also reaps descendants on timeout, including any SDK servers.
-    return subprocess.run(["unshare", "-Ucn", "--pid", "--fork", "--kill-child", *command],
+    # Mount procfs for that namespace so child PIDs resolve in /proc/<pid>/status.
+    return subprocess.run(["unshare", "-Ucn", "--pid", "--fork", "--kill-child", "--mount-proc", *command],
                           cwd=cwd, env=env, input=data, stdout=output, stderr=subprocess.PIPE,
                           timeout=600, check=True).stdout
 

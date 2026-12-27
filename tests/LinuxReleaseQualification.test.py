@@ -198,6 +198,18 @@ class Qualification(unittest.TestCase):
         with self.assertRaisesRegex(driver.Rejected, "InvalidPackage"):
             driver.copy_packages(self.work, directory, candidate, {})
 
+    def test_offline_mounts_proc_for_child_pid_namespace(self):
+        env = {"PATH": "/usr/bin"}
+        with patch.object(driver.subprocess, "run") as run:
+            run.return_value.stdout = b"result"
+            result = driver.offline(env, self.work, "pwsh", "-NoProfile", data=b"input")
+        run.assert_called_once_with(
+            ["unshare", "-Ucn", "--pid", "--fork", "--kill-child", "--mount-proc", "pwsh", "-NoProfile"],
+            cwd=self.work, env=env, input=b"input", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=600, check=True,
+        )
+        self.assertEqual(result, b"result")
+
     def test_isolation_failure_never_falls_back(self):
         self.addCleanup(os.umask, os.umask(0o077))
         with patch.object(sys, "argv", self.args), patch.object(driver, "environment", return_value={}), \

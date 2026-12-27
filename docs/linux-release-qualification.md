@@ -11,8 +11,11 @@ persistent output is a new JSON report. It does not update a deployment.
   executes code from both commits. Network isolation does not sandbox local
   filesystem access.
 - Put Python 3.12+ with venv and ensurepip, PowerShell 7.6+, Git, util-linux
-  `unshare` with user, PID and network namespaces enabled, and the SDKs pinned
-  by the commits' `global.json` files on PATH. The example needs SDK 10.0.401.
+  `unshare` with user, PID, mount and network namespaces enabled, and the SDKs
+  pinned by the commits' `global.json` files on PATH. The example needs SDK 10.0.401.
+  The host must allow `unshare --mount-proc` to mount procfs for the child
+  PID namespace. The catalog benchmark reads peak memory (`VmHWM`) from
+  `/proc/<pid>/status` using the child's PID.
   Use a trusted Pester 6.2.0 installation under
   `~/.local/share/powershell/Modules/Pester/6.2.0/` or pass
   `--pester-manifest /path/to/Modules/Pester/6.2.0/Pester.psd1`. Use a

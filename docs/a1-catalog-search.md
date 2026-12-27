@@ -101,7 +101,11 @@ Set `TF` to the executable's absolute path. The check uses fictional data,
 the checkout's bindings and local stdio. It exits nonzero on a contract
 failure or a stale comparison. Use `--write` in place of `--check` to refresh
 the marked block after the probes pass. Run
-`python3 tests/CatalogGuide.test.py "$TF"` to replay the guide and test drift handling.
+`python3 tests/CatalogGuide.test.py "$TF"` to replay the guide with source
+bindings and test drift handling. For the installed check, set `TF_WHEEL`
+to the matching local wheel and run
+`python3 tests/CatalogGuide.test.py --package /path/to/extracted/linux-x64 --wheel "$TF_WHEEL"`.
+The generator and tests run from the checkout and are omitted from the native archive.
 
 ### Look up several AppIDs in one command
 
@@ -120,6 +124,10 @@ duplicates, and misses remain in place with `Count: 0` and
 `Applications: []`. Use `--include-non-verified` to include both partitions.
 
 ### Try the bundled fictional snapshot
+
+For the native archive's `examples/catalog` and practice manifest, follow
+[Find Example Notes offline](getting-started.md). The following example
+uses a different fixture from the source repository.
 
 Copy `examples/offline-catalog/snapshot` from a trusted checkout of this
 repository to your offline machine to practice without a download. The native

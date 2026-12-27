@@ -1,5 +1,6 @@
-"""Replay the trusted checkout's offline guide with a real Linux executable."""
+"""Replay the offline guide with a trusted Linux binary or extracted Linux x64 package."""
 
+import argparse
 import contextlib
 import io
 import json
@@ -19,19 +20,32 @@ MATRIX = runpy.run_path(str(ROOT / "scripts/Generate-CatalogCapabilities.py"))
 APP = "abcdef00-0000-0000-0000-000000000002"
 
 
-def check_links():
-    # The module ZIP carries Markdown under docs/ but only selected JSON files.
-    index = DOCS / "history/validation-receipts.md"
-    for page in (GUIDE, index, MATRIX["DOCUMENT"]):
+def check_links(root, pages):
+    for page in pages:
         for link in re.findall(r"\]\(([^)]+)\)", page.read_text(encoding="utf-8")):
             if link.startswith("https://"):
                 continue
             name, _, anchor = link.partition("#")
             target = (page.parent / name).resolve() if name else page
-            assert target.is_relative_to(DOCS) and target.suffix == ".md" and target.is_file(), link
+            assert target.is_relative_to(root) and target.is_file(), link
             if anchor:
                 headings = re.findall(r"^#+ (.+)$", target.read_text(encoding="utf-8"), re.M)
                 assert anchor in [h.lower().replace(" ", "-") for h in headings], link
+
+
+def check_package(package):
+    # Read the flat native layout directly. Source docs cannot satisfy missing links.
+    pages = [package / name for name in (
+        "README.md", "getting-started.md", "a1-catalog-search.md", "a2-catalog-mcp.md",
+        "goal6-operator-runbook.md", "linux-installed-catalog-qualification.md",
+        "m4-linux-x64-reproduction.md", "m4-linux-x64-qualification.md",
+    )]
+    for page in pages:
+        source = DOCS / ("native-cli.md" if page.name == "README.md" else page.name)
+        assert page.read_bytes() == source.read_bytes(), page
+    assert "](getting-started.md)" in pages[0].read_text(encoding="utf-8")
+    assert (package / "src/TokenForge/lib/net10.0/TokenForge.Credentials.dll").is_file()
+    check_links(package, pages)
 
 
 def check_drift(directory):
@@ -55,28 +69,30 @@ def check_drift(directory):
             raise AssertionError("Expected malformed markers to fail closed")
 
 
-def check_guide(executable, directory):
-    # Recreate only the documented layout, using the checkout's matching bindings.
-    (directory / "tokenforge").symlink_to(executable)
-    (directory / "src").symlink_to(ROOT / "src")
-    shutil.copytree(DOCS / "examples", directory / "examples")
-    blocks = re.findall(r"^```(\w+)\n(.*?)^```$", GUIDE.read_text(encoding="utf-8"), re.M | re.S)
-    assert [lang for lang, _ in blocks] == ["bash"] * 4 + ["python", "powershell", "bash"]
-    check, search, lookup, mcp, python, powershell, miss = [code for _, code in blocks]
+def check_guide(directory, guide, scratch, wheel):
+    blocks = re.findall(r"^```(\w+)\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.M | re.S)
+    assert [lang for lang, _ in blocks] == ["bash"] * 5 + ["python", "powershell", "bash"]
+    check, search, lookup, mcp, install, python, powershell, miss = [code for _, code in blocks]
 
-    def bash(script):
+    def bash(script, cwd=directory, **env):
         return subprocess.run(["bash", "--noprofile", "--norc", "-eu", "-c", script],
-                              cwd=directory, text=True, capture_output=True, timeout=30)
+                              cwd=cwd, env=dict(os.environ, **env), text=True, capture_output=True, timeout=60)
 
-    manifest = directory / "examples/catalog-trusted.json"
+    # Exercise failures on disposable inputs without changing the installed package.
+    recovery = scratch / "recovery"
+    recovery.mkdir()
+    (recovery / "tokenforge").symlink_to(directory / "tokenforge")
+    shutil.copytree(directory / "examples", recovery / "examples")
+    manifest = recovery / "examples/catalog-trusted.json"
     saved = manifest.read_bytes()
-    manifest.rename(directory / "saved.json")
-    failed = bash(check)
+    manifest.unlink()
+    failed = bash(check, recovery)
     assert failed.returncode == 1 and json.loads(failed.stderr)["Reason"] == "MissingCatalogInput"
     manifest.write_bytes(saved.replace(b"01234567", b"11234567", 1))
-    failed = bash(check)
+    failed = bash(check, recovery)
     assert failed.returncode == 1 and json.loads(failed.stderr)["Reason"] == "InvalidCatalogInput"
     manifest.write_bytes(saved)
+    assert bash(check, recovery).returncode == 0
 
     result = bash("\n".join([check, search, lookup, mcp, miss, lookup]))
     assert result.returncode == 0 and not result.stderr, result.stderr
@@ -100,18 +116,46 @@ def check_guide(executable, directory):
     assert missing["Count"] == 0 and missing["EvidenceSummary"]["LookupStatus"] == "noMatchInSelectedPartition"
     assert retry == detail
 
-    for command in ([sys.executable, "-c", python], ["pwsh", "-NoProfile", "-NonInteractive", "-Command", powershell]):
-        output = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=30,
-                                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(ROOT / "python/src")))
+    if wheel:
+        installed = bash(install + '\n"$venv/bin/python" -c "import sys; print(sys.executable)"',
+                         TF_WHEEL=str(wheel), TMPDIR=str(scratch), PYTHONPATH="", PIP_CONFIG_FILE=os.devnull)
+        assert installed.returncode == 0, installed.stderr
+        interpreter = installed.stdout.splitlines()[-1]
+        assert Path(interpreter).is_relative_to(scratch)
+        python_command = [interpreter, "-I", "-c", python]
+    else:
+        python_command = [sys.executable, "-c", python]
+    for command in (python_command, ["pwsh", "-NoProfile", "-NonInteractive", "-Command", powershell]):
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPATH="" if wheel else str(ROOT / "python/src"))
+        output = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=30, env=env)
         assert output.returncode == 0 and not output.stderr, output.stderr
         assert output.stdout.splitlines() == [f"Example Notes {APP}", "matched"], output.stdout
 
 
 if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 2:
-        sys.exit("Usage: python3 tests/CatalogGuide.test.py /path/to/tokenforge")
-    check_links()
-    with tempfile.TemporaryDirectory(prefix="guide practice ") as scratch:
-        check_drift(Path(scratch))
-        check_guide(Path(sys.argv[1]).resolve(strict=True), Path(scratch))
-    print("Passed: packaged links, matrix drift and markers, CLI, stdio MCP, Python, PowerShell, missing/mismatched inputs and retry")
+    if not __debug__:
+        sys.exit("Run without Python optimization to enable assertions.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("executable", type=Path, nargs="?", help="native binary for source binding checks")
+    mode.add_argument("--package", type=Path, help="extracted native package root")
+    parser.add_argument("--wheel", type=Path, help="trusted local catalog wheel for the package check")
+    args = parser.parse_args()
+    if bool(args.package) != bool(args.wheel):
+        parser.error("Supply --package and --wheel together.")
+    check_links(DOCS, [GUIDE, DOCS / "history/validation-receipts.md", MATRIX["DOCUMENT"]])
+    with tempfile.TemporaryDirectory(prefix="guide practice ") as temporary:
+        scratch = Path(temporary)
+        check_drift(scratch)
+        if args.package:
+            package = args.package.resolve(strict=True)
+            check_package(package)
+            check_guide(package, package / GUIDE.name, scratch, args.wheel.resolve(strict=True))
+            print("Passed: native package docs and separately installed wheel")
+        else:
+            (scratch / "tokenforge").symlink_to(args.executable.resolve(strict=True))
+            (scratch / "src").symlink_to(ROOT / "src")
+            shutil.copytree(DOCS / "examples", scratch / "examples")
+            check_guide(scratch, GUIDE, scratch, None)
+            print("Passed: source docs and bindings")
+    print("Passed: links, matrix drift and markers, CLI, stdio MCP, Python, PowerShell, input recovery and retry")

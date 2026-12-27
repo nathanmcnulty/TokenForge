@@ -8,7 +8,9 @@ account, profile, network connection or running service.
 ## Check the practice data
 
 Start in the root of the [verified, extracted Linux x64 package](goal6-operator-runbook.md#verify-and-install-the-complete-package).
-You should see `tokenforge`, `examples/` and `src/`. Keep this directory as
+You should see `tokenforge`, `examples/catalog/` and `src/TokenForge/`.
+If you are reading this in a checkout or the PowerShell module ZIP,
+switch to the extracted native package first. Keep its root as
 your working directory throughout. In Bash, run the blocks in order in the
 same shell. Quoting the array keeps paths with spaces intact.
 
@@ -76,9 +78,23 @@ a client connected, follow the [stdio configuration guide](a2-catalog-mcp.md#con
 
 ### Use Python
 
-Use Python 3.10+ with the matching `tokenforge-catalog` wheel installed
-separately. If needed, run `python3 -m pip install --no-index /path/to/wheel.whl`
-in your environment with the actual trusted local wheel path. In `python3` run
+This optional step needs Python 3.10+ with `venv` and pip. Obtain the
+matching `tokenforge-catalog` wheel separately from a trusted source.
+The native archive includes neither Python nor the wheel. If you only
+have the archive, continue with the CLI or MCP.
+
+In Bash, set `TF_WHEEL` to the wheel's absolute path, for example
+`TF_WHEEL="/media/offline/tokenforge_catalog-0.1.0-py3-none-any.whl"`.
+Install it into a fresh temporary environment outside the package.
+
+```bash
+venv=$(mktemp -d)
+python3 -m venv "$venv"
+"$venv/bin/python" -m pip install --no-index --no-deps "$TF_WHEEL"
+```
+
+After installation succeeds, start `"$venv/bin/python"` from the package
+root and run the following code.
 
 ```python
 from pathlib import Path

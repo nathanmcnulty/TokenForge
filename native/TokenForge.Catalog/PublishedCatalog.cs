@@ -389,6 +389,23 @@ public sealed partial class PublishedCatalog
         return new PublishedCatalogCompactResult(1, Revision, count, matches);
     }
 
+    /// <summary>Returns matching IDs in AppId order without projecting names or evidence.</summary>
+    public Guid[] SearchAppIds(PublishedCatalogQuery query)
+    {
+        var ids = new List<Guid>();
+        var scopes = query.Scopes ?? Array.Empty<string>();
+        foreach (var (candidate, _) in SearchCandidates(query))
+        {
+            if (!MatchesMetadata(candidate, query, scopes))
+                continue;
+            // Compact projection decoded this optional string even on off-page matches.
+            // Preserve its malformed JSON string error without building UnknownFields.
+            _ = ReadAudience(candidate);
+            ids.Add(candidate.Id);
+        }
+        return ids.ToArray();
+    }
+
     private (int Count, List<T> Matches) SearchPage<T>(PublishedCatalogQuery query, int offset, int pageSize,
         Func<Entry, PublishedCatalogQuery, IReadOnlyList<string>, bool, bool, CatalogTenancyEvidence, T?> project)
         where T : class
@@ -413,7 +430,29 @@ public sealed partial class PublishedCatalog
             return (partition.Length, matches);
         }
 
-        IEnumerable<Entry> candidates = partition;
+        foreach (var (candidate, tenancy) in SearchCandidates(query))
+        {
+            // Outside the requested page, only establish whether the application matches.
+            if (count < offset || matches.Count == pageSize)
+            {
+                if (MatchesMetadata(candidate, query, scopes))
+                    count++;
+                continue;
+            }
+
+            var match = project(candidate, query, scopes, grantFilter, metadataFilter, tenancy);
+            if (match != null)
+            {
+                count++;
+                matches.Add(match);
+            }
+        }
+        return (count, matches);
+    }
+
+    private IEnumerable<(Entry Candidate, CatalogTenancyEvidence Tenancy)> SearchCandidates(PublishedCatalogQuery query)
+    {
+        IEnumerable<Entry> candidates = query.IncludeNonVerified ? orderedEntries : orderedVerifiedEntries;
         if (query.AppId is Guid id)
             candidates = entries.TryGetValue(id, out var entry) ? new[] { entry } : Array.Empty<Entry>();
         else if (query.ResourceId is Guid resource &&
@@ -438,22 +477,8 @@ public sealed partial class PublishedCatalog
             if (query.TenancyEvidence.HasValue && query.TenancyEvidence.Value != tenancy)
                 continue;
 
-            // Outside the requested page, only establish whether the application matches.
-            if (count < offset || matches.Count == pageSize)
-            {
-                if (!metadataFilter || HasMatchingClaim(candidate, query, scopes, grantFilter))
-                    count++;
-                continue;
-            }
-
-            var match = project(candidate, query, scopes, grantFilter, metadataFilter, tenancy);
-            if (match != null)
-            {
-                count++;
-                matches.Add(match);
-            }
+            yield return (candidate, tenancy);
         }
-        return (count, matches);
     }
 
     private NameIndex? FindNameIndex() =>
@@ -574,9 +599,12 @@ public sealed partial class PublishedCatalog
         };
     }
 
-    private static bool HasMatchingClaim(Entry candidate, PublishedCatalogQuery query,
-        IReadOnlyList<string> scopes, bool grantFilter)
+    private static bool MatchesMetadata(Entry candidate, PublishedCatalogQuery query, IReadOnlyList<string> scopes)
     {
+        bool grantFilter = query.ResourceId.HasValue || scopes.Count > 0;
+        if (query.Name == null && !grantFilter)
+            return true;
+
         foreach (var record in candidate.Records.EnumerateObject())
         {
             var attributes = record.Value.GetProperty("Attributes");
@@ -648,12 +676,15 @@ public sealed partial class PublishedCatalog
 
     private static string Partition(Entry entry) => entry.Verified ? "Verified" : "NonVerified";
 
+    private static string? ReadAudience(Entry candidate) =>
+        candidate.Evidence is JsonElement evidence &&
+        Field(evidence, "SignInAudience") is { ValueKind: JsonValueKind.String } audience
+            ? audience.GetString() : null;
+
     private static IReadOnlyList<string> UnknownFields(Entry candidate, CatalogTenancyEvidence tenancy)
     {
-        bool knownAudience = candidate.Evidence is JsonElement evidence &&
-            Field(evidence, "SignInAudience") is { ValueKind: JsonValueKind.String } audience &&
-            audience.GetString() is "AzureADMyOrg" or "AzureADMultipleOrgs" or
-                "AzureADandPersonalMicrosoftAccount" or "PersonalMicrosoftAccount";
+        bool knownAudience = ReadAudience(candidate) is "AzureADMyOrg" or "AzureADMultipleOrgs" or
+            "AzureADandPersonalMicrosoftAccount" or "PersonalMicrosoftAccount";
         if (tenancy == CatalogTenancyEvidence.Unknown)
             return knownAudience ? ["OwnerOutsideTargetTenant"] : ["SignInAudience", "OwnerOutsideTargetTenant"];
         return knownAudience ? [] : ["SignInAudience"];

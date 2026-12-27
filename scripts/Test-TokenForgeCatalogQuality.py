@@ -21,6 +21,7 @@ publisher = quality.publisher
 SOURCES = import_module('Invoke-TokenForgePublicCatalogIngestion').SOURCES
 LOCATIONS = {f'https://raw.githubusercontent.com/{repo}/{branch}/{path}': name
              for name, (repo, branch, path) in SOURCES.items()}
+AUDIENCE_PINS = {'SourceSha256', 'ClaimSha256', 'CaseEvidenceSha256', 'AcceptanceSha256'}
 FORMAT = 'TokenForgeCatalogQuality'
 VERSION = 1
 
@@ -42,8 +43,9 @@ def public_url(value):
     if not nonblank(value):
         return False
     parsed = urlsplit(value)
+    # urlsplit validates numeric syntax and range only when the port is read.
     if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
-            or any(c.isspace() for c in value)):
+            or parsed.netloc.endswith(':') or parsed.port == 0 or any(c.isspace() for c in value)):
         raise ValueError('Invalid public source URL')
     return True
 
@@ -122,7 +124,7 @@ def check_evidence(evidence, admission):
     for review in reviews:
         if quality.observation(review['ObservedOn']) is None:
             raise ValueError('Undated review')
-        for key in ('SourceSha256', 'ClaimSha256', 'CaseEvidenceSha256', 'AcceptanceSha256'):
+        for key in AUDIENCE_PINS:
             if key in review and not delta.hex_id(review[key], 64):
                 raise ValueError('Invalid review pin')
 
@@ -184,8 +186,14 @@ def application(app, record, evidence, verified, stamps, admissions):
         audience = [evidence['SignInAudience'], evidence.get('AudienceReviewedEvidenceIds'),
                     evidence.get('SourceUrl'), evidence.get('EvidenceSource')]
         subject.observe('audienceReview', reviewed, audience)
-        if not (reviewed or evidence.get('AudienceReviewedEvidenceIds') or 'SourceUrl' in subject.coverage):
-            subject.gap('MissingProvenance', 'SignInAudience', audience)
+        # A receipt replacement can leave the previous review on the row.
+        # Only a review bound to this value supplies current pin coverage.
+        review = evidence['SignInAudienceReview'] if reviewed else {}
+        present = AUDIENCE_PINS & review.keys()
+        subject.coverage.update('SignInAudienceReview.' + key for key in present)
+        other_sources = subject.coverage & {'AudienceReviewedEvidenceIds', 'SourceUrl'}
+        if present != AUDIENCE_PINS and not other_sources:
+            subject.gap('MissingProvenance', 'SignInAudience', [audience, dict(review, ObservedOn=reviewed)])
 
     # Dated observations may also compete across versions or pins. Undated
     # payloads compete only internally, exactly as in the evidence report.

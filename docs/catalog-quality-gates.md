@@ -69,6 +69,11 @@ The age limit defaults to 30 UTC calendar days, inclusive and nonnegative.
   SourceUrl or receipt lists, and loss of any explicit Name, OwnerTenantId,
   PublicClient, IsResourceCandidate, OwnerOutsideTargetTenant or SignInAudience.
   The first four are also compared per configured upstream. False counts.
+  Each current bound `SignInAudienceReview` hash has its own coverage key.
+  Losing even one produces `CoverageLost` for that key, such as
+  `SignInAudienceReview.SourceSha256`, even if another attribution remains.
+  Prior reviews in history and reviews displaced by audience receipt IDs
+  provide no current hash coverage.
   Blank names, AppId placeholders and zero owner IDs do not. No aggregate
   increase offsets another row's loss. New rows need usable claims and
   evidence, with no quota for individual optional fields.
@@ -81,9 +86,14 @@ The age limit defaults to 30 UTC calendar days, inclusive and nonnegative.
   alone and stored metadata summaries do not establish a current conflict.
 - **Provenance** requires discovery claims with a source name, HTTPS location,
   evidence label and at least one explicit fact across the claims. Primary
-  evidence needs an evidence source. Audience attribution uses a bound review,
-  audience receipts or SourceUrl. Missing support or a missing upstream ID
-  count yields `MissingProvenance`. Compare each configured source's retained
+  evidence needs an evidence source. Explicit HTTPS ports on claim locations
+  and evidence `SourceUrl` must be numeric and in 1–65535. Malformed ports
+  cause exit 2. Audience attribution requires audience receipts, a valid
+  `SourceUrl` or a bound review with all four hashes (`SourceSha256`,
+  `ClaimSha256`, `CaseEvidenceSha256` and `AcceptanceSha256`). A date alone
+  measures freshness. Missing attribution or a missing upstream ID count
+  yields `MissingProvenance`. An unchanged date-only review without another
+  source is an inherited gap. Compare each configured source's retained
   membership against its published count excluding active additions.
   `CountMismatch`, changed bytes at the same revision (`CaptureChanged`) and
   changed or lost active MicrosoftApps pins under the same capture

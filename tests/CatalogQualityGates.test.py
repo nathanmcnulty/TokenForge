@@ -16,6 +16,12 @@ fixture = import_module('New-TokenForgeSyntheticCatalogHistory')
 GATE = SCRIPTS / 'Test-TokenForgeCatalogQuality.py'
 APP, OTHER = fixture.REVIEWED, fixture.ADDITION
 VERIFIED, EXCLUDED, EVIDENCE = fixture.CATALOG_PATHS
+REVIEW_PINS = ('SourceSha256', 'ClaimSha256', 'CaseEvidenceSha256', 'AcceptanceSha256')
+
+
+def pinned_review(day):
+    return {'Classification': 'PrivateCandidate', 'ObservedOn': day,
+            **{key: sha256(f'{day}/{key}'.encode()).hexdigest() for key in REVIEW_PINS}}
 
 
 class CatalogQuality(unittest.TestCase):
@@ -40,6 +46,8 @@ class CatalogQuality(unittest.TestCase):
         for stamp in self.stamps:
             stamp['checkedAt'] = '2026-01-05'
         self.claims[0]['PublicClient'] = False
+        self.evidence[APP]['SignInAudienceReview'] = pinned_review('2026-01-05')
+        self.evidence[APP]['SignInAudienceReviewHistory'][0]['Review'] = pinned_review('2025-12-15')
         self.base = self.commit()
 
     def git(self, *args):
@@ -141,9 +149,51 @@ class CatalogQuality(unittest.TestCase):
         self.evidence[APP].update(ObservedAtUtc='2026-01-03', AudienceReviewedEvidenceIds=['e' * 64])
         self.record['LastSeenAt'] = '2026-01-06T12:00:00.0000001+00:00'
         self.stamps[0]['checkedAt'] = '2026-01-04'
-        self.assertEqual(self.findings(self.commit(), as_of='2026-01-06T12:00:00Z'),
+        lost = {(APP, 'CoverageLost', 'SignInAudienceReview.' + key) for key in REVIEW_PINS}
+        self.assertEqual(self.findings(self.commit(), as_of='2026-01-06T12:00:00Z'), lost |
                          {(APP, 'Older', 'evidence'), (APP, 'Future', 'discovery'),
                           (APP, 'MissingDate', 'audienceReview'), ('roadtools', 'Older', 'checkedAt')})
+
+    def test_each_bound_audience_pin_is_independent_coverage(self):
+        row = self.evidence[APP]
+        full = row['SignInAudienceReview']
+        for removed in [(key,) for key in REVIEW_PINS] + [REVIEW_PINS]:
+            with self.subTest(removed=removed):
+                row['SignInAudienceReview'] = {k: v for k, v in full.items() if k not in removed}
+                lost = {(APP, 'CoverageLost', 'SignInAudienceReview.' + key) for key in removed}
+                self.assertEqual(self.findings(self.commit()), lost | {(APP, 'MissingProvenance', 'SignInAudience')})
+        row['SourceUrl'] = 'https://example.org:443/lookup'
+        self.assertEqual(self.findings(self.commit()),
+                         {(APP, 'CoverageLost', 'SignInAudienceReview.' + key) for key in REVIEW_PINS})
+        row['SignInAudienceReview']['SourceSha256'] = 'canary'
+        self.gate(self.commit(), 2)
+
+    def test_date_alone_is_an_inherited_gap_until_attributed(self):
+        row = self.evidence[APP]
+        row['SignInAudienceReview'] = {'ObservedOn': '2026-01-05'}
+        self.base = self.commit()
+        report = self.gate(self.base)
+        self.assertTrue(report['noNewBlockers'])
+        self.assertEqual(report['needsReview'], {'MissingProvenance': 1})
+        self.assertIn('issueSha256', report['findings'][0])
+        row['ObservedAtUtc'] = '2026-01-06'
+        inherited = self.gate(self.commit())
+        self.assertEqual(inherited['needsReview'], {'MissingProvenance': 1})
+        self.assertNotIn('issueSha256', inherited['findings'][0])
+        row['SignInAudienceReview'] = pinned_review('2026-01-06')
+        self.gate(self.commit(), 0)
+
+    def test_invalid_source_ports_fail_closed(self):
+        row = self.evidence[APP]
+        row['SourceUrl'] = 'https://example.org:65535/lookup'
+        self.gate(self.commit(), 0)
+        for target, key in ((row, 'SourceUrl'), (self.claims[0], 'Location')):
+            original = target[key]
+            for port in ('bogus', '65536', '-1', '', '0'):
+                with self.subTest(field=key, port=port):
+                    target[key] = f'https://example.org:{port}/lookup'
+                    self.gate(self.commit(), 2)
+            target[key] = original
 
     def test_bad_provenance_and_addition_drift(self):
         self.claims[0].pop('Evidence')

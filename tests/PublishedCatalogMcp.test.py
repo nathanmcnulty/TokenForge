@@ -269,6 +269,9 @@ def check_protocol(executable, snapshot, revision):
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
 
     search = next(tool for tool in tools["tools"] if tool["name"] == "search_applications")
+    lookup_tool = next(tool for tool in tools["tools"] if tool["name"] == "get_application")
+    assert "EvidenceSummary" not in lookup_tool["description"]
+    assert "MatchedNames" in search["inputSchema"]["properties"]["projection"]["description"]
     projection = search["inputSchema"]["properties"]["projection"]
     assert projection["enum"] == ["full", "compact"] and projection["default"] == "full"
     compact = {"name": search["name"], "arguments": {"projection": "compact"}}

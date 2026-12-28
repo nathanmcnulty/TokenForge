@@ -86,9 +86,10 @@ Use these arguments with the practice snapshot.
 | --- | --- | --- | --- |
 | Browse the catalog | `search_applications` | `{"pageSize":2}` | Two applications, `Count: 3`, `NextOffset: 2` |
 | Browse the next page | `search_applications` | `{"pageSize":2,"offset":2}` | One application, `NextOffset: null` |
-| Find apps with “Example” in the name | `search_applications` | `{"name":"Example","pageSize":1}` | One application, `Count: 2`, `NextOffset: 1` |
-| Find the next name match | `search_applications` | `{"name":"Example","pageSize":1,"offset":1}` | One application, `NextOffset: null` |
-| Inspect the match from page two | `get_application` | `{"appId":"abcdef00-0000-0000-0000-000000000002"}` | One application with that ID |
+| Find apps with “Example” in the name | `search_applications` | `{"name":"Example","projection":"compact","pageSize":1}` | One application, `Count: 2`, `NextOffset: 1` |
+| Find the next name match | `search_applications` | `{"name":"Example","projection":"compact","pageSize":1,"offset":1}` | One application, `NextOffset: null` |
+| Inspect the match from page two | `get_application` | `{"appId":"abcdef00-0000-0000-0000-000000000002"}` | Both Example Notes and Field Journal in the claims |
+| Check the other name | `search_applications` | `{"name":"Journal","projection":"compact"}` | The same AppId with only Field Journal in `MatchedNames` |
 
 ### Recover from a startup error
 
@@ -116,6 +117,11 @@ which carries the MCP messages.
   scopes must match one resource grant row with case-sensitive scope names.
   Tenancy values are `owner-outside-target-tenant`,
   `owner-not-outside-target-tenant`, and `unknown`.
+- Use `projection: "compact"` for candidate IDs and matching labels.
+  The default `"full"` returns only filter-matched claims. Name and grant
+  filters must match the same claim. For other names call `get_application`
+  with the same `includeNonVerified` choice. Report conflicting names
+  with their sources instead of inferring a preferred name.
 - Search returns up to `pageSize` applications in ascending AppId order.
   `pageSize` defaults to 25 and accepts 1–100. `offset` defaults to 0.
   Supply the returned `NextOffset` as `offset` with the same filters to
@@ -128,8 +134,8 @@ which carries the MCP messages.
 - `get_application` requires a full hyphenated `appId` GUID and accepts
   `includeNonVerified`. It returns the same zero-or-one result as
   `catalog get`. Both tools preserve the A1 result fields, including
-  partition, provenance, observation dates, matching claims and grants,
-  and unknown fields.
+  partition, provenance, observation dates and unknown fields in full
+  results. Published grants alone cannot establish consent or API access.
 
 For a single scope pair, load one pinned scope input at startup, then call
 `get_scope_evidence` with `appId` and `resourceId`. Add `--evidence-summary`

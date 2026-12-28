@@ -633,7 +633,7 @@ public sealed partial class PublishedCatalog
                 var grants = MatchingGrants(claim, query.ResourceId, scopes);
                 if (grantFilter && grants.Length == 0)
                     continue;
-                var fields = claim.EnumerateObject().Where(field => field.Name != "Grants")
+                var fields = claim.EnumerateObject().Where(field => !field.NameEquals("Grants"u8))
                     .ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal);
                 claims.Add(new PublishedCatalogClaim(Text(claim, "SourceName"), fields, grants));
             }

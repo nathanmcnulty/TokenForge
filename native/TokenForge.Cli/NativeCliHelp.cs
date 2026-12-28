@@ -47,6 +47,9 @@ internal static class NativeCliHelp
 
         Returns JSON. Searches verified entries by default. Use --include-non-verified
         to search both partitions. Repeated --scope values must match the same grant row.
+        Name and grant filters must match the same claim. For other names and sources,
+        run catalog get with the AppId and the same partition selection.
+        Tenancy evidence describes ownership. Check SignInAudience separately.
         Tenancy evidence values are owner-outside-target-tenant,
         owner-not-outside-target-tenant, and unknown.
         Use --projection compact for candidate IDs, matched names and verification.
@@ -61,6 +64,7 @@ internal static class NativeCliHelp
 
         Returns JSON. Looks up the exact application ID in verified entries by default.
         Use --include-non-verified to include the other partition.
+        Compare names and sources in MatchingEvidence. Published grants do not establish consent.
         Use --evidence-summary to show snapshot trust and evidence availability.
         For scope evidence, also pass --resource GUID and one of the following inputs
           --public-scope-export PATH with a version 2 --trusted-manifest

@@ -47,7 +47,27 @@ row's `AppId` into the lookup.
 
 Expect one application. In `EvidenceSummary`, look for `LookupStatus`
 equal to `matched` and `SnapshotTrust` equal to `manifestVerified`.
-Expand `MatchingEvidence` to see the fictional claim and its date.
+Expand `MatchingEvidence` and compare the two claims at the same AppId.
+
+| Source | Published name |
+| --- | --- |
+| Practice directory | Example Notes |
+| Practice index | Field Journal |
+
+The search showed only the name containing “Example”. The exact lookup
+shows both names and a `Name` entry in `MetadataConflicts`. Search for
+“Journal” to approach the same record from the other label.
+
+```bash
+"$TF" catalog search "${catalog[@]}" --name Journal --projection compact --page-size 25
+```
+
+Expect `Count` 1 and `MatchedNames` containing only `Field Journal`.
+Use the AppId to join the results. Cite both sources and the record
+date in `ObservedAtUtc` (`2026-01-01T00:00:00Z`).
+Manifest verification checks the snapshot bytes. It cannot tell you
+which label is current or whether a rename occurred.
+
 `UnknownFields` includes `SignInAudience`. The record alone cannot tell
 you who can sign in, what a tenant consented to or which API calls would work.
 
@@ -68,12 +88,14 @@ The last line closes input and the server exits. No MCP client install is needed
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_applications","arguments":{"name":"Example","projection":"compact","pageSize":1,"offset":1}}}
-{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_application","arguments":{"appId":"abcdef00-0000-0000-0000-000000000002"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_applications","arguments":{"name":"Journal","projection":"compact"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_application","arguments":{"appId":"abcdef00-0000-0000-0000-000000000002"}}}
 RPC
 ```
 
 Response 2 lists the two tools used here. Inspect `result.structuredContent`
-in responses 3 and 4 for the second page and exact result above. To keep
+in responses 3 and 4 for the two searches and response 5 for both claims.
+To keep
 a client connected, follow the [stdio configuration guide](a2-catalog-mcp.md#configure-and-browse).
 
 ### Use Python

@@ -29,7 +29,23 @@
               {
                 "Name": "Example Notes",
                 "Location": "https://example.invalid/catalog",
+                "Evidence": "FictionalExample",
+                "SourceName": "Practice directory"
+              },
+              {
+                "Name": "Field Journal",
+                "SourceName": "Practice index",
+                "Location": "https://example.invalid/index",
                 "Evidence": "FictionalExample"
+              }
+            ],
+            "MetadataConflicts": [
+              {
+                "Field": "Name",
+                "Values": [
+                  "Example Notes",
+                  "Field Journal"
+                ]
               }
             ]
           }

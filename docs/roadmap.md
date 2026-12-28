@@ -13,14 +13,23 @@ The CLI and local MCP server can search published application evidence offline. 
 | Live evidence | Separately scoped validation | The ShareMyLabs pilot confirmed 18 historical audience claims and identified two conflicts. Three registrations were unavailable. The seven-day consent query returned zero matching events. |
 | Hosted compute | Local Linux verification. Hosted Actions require separate authorization. | Workflow declarations and earlier hosted receipts are historical or conditional. |
 
-Qualify one exact installed Linux x64 artifact set across the five supported
-interfaces. The gate covers manifest refusal, pagination, private-audit evidence
+For each release candidate, qualify one exact installed Linux x64 artifact
+set across the five supported interfaces. The gate covers manifest refusal, pagination, private-audit evidence
 and operator recovery. Publication and other platforms have their own gates.
 
 Review new retained evidence monthly when available. After three reviews,
 use [aggregate review metrics](offline-catalog-review.md#aggregate-review-metrics)
 to compare resolved fields, conflicts, and evidence age. Track actual time
 spent separately before deciding whether a recurring live refresh is justified.
+
+## December 2026 follow-up
+
+The [operator guide](next-release.md) covers the Linux changes through #439.
+The [priority review](catalog-disagreements.md#december-27-review-of-all-191-p1-names)
+traces all 191 P1 names to the preserved source labels. The signed date
+correction leaves three applications without discovery claims. Keep those
+gaps open until an attributable public source supplies the missing evidence.
+Use the [handoff](HANDOFF.md) for the recovery check and private restore limits.
 
 ## Shipped on main
 

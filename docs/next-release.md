@@ -1,6 +1,6 @@
 # Next release notes and operator guide
 
-**Unreleased · Linux x64 offline only.** These notes cover #397 through #435
+**Unreleased · Linux x64 offline only.** These notes cover #397 through #439
 in first-parent order. A local 0.48.0 build is not a signed release. Use the
 [release verification guide](native-releases.md) for published assets. Check
 any signature or provenance against the exact asset and source. A local
@@ -21,6 +21,9 @@ checksum alone cannot authenticate a build.
 | #429–#432 | Empty legacy lookup reviews bind to exact receipts. Disagreement triage separates history from current conflicts. Strict quality checks compare two pins. Malformed UTF-8 anywhere in a private audit now fails validation, even in unused values. |
 | #433–#434 | Worker monitoring adds a watchdog procedure. Evidence backups support restore drills. New split catalog publication attempts enforce a regression check. |
 | #435 | Offline validation expands catalog coverage and adds synthetic regression checks. Linux qualification reports preset exit codes and retains available test counts on failure. |
+| #436 | The operator guide brings installation, rollback and recovery instructions together. |
+| #437–#438 | A full clone can reproduce the signed audience dates and check the public source captures. The correction changes three dates only. |
+| #439 | The lab monitor can check root filesystem free space independently of worker storage. |
 
 ### Performance and compatibility
 
@@ -117,14 +120,16 @@ authentication, other platforms, hosted CI, signing or publication.
 ### Focused offline validation
 
 - `Regression` runs synthetic worker health, monitoring, backup and restore,
-  qualification and disagreement fixtures. It does not run the installed rehearsal.
+  qualification and disagreement fixtures. It also verifies public evidence
+  recovery in a full clone with `discovery-data` history and OpenSSH `ssh-keygen`.
+  Run this separately from installed rehearsal, which uses exported source.
 - `OfflineCatalog` checks the CLI, bindings, schemas, PowerShell JSON, walkthrough,
   interface matrix, MCP cache recovery, audit validation and synthetic benchmark
   results. It runs `CatalogEvidence` with the selected native executable.
 - `ReleaseReadiness` checks release guards, recovery planning, workflow policy
   and SQLite snapshots.
 
-For a focused run outside the driver, use the matching source checkout,
+For a focused run outside the driver, use a matching full clone with discovery-data history,
 Python 3.11+ and the complete verified native extraction in
 `../inputs/extracted`. Verify its executable SHA-256 against the independent
 payload receipt. The example checks the bundled fictional snapshot first.
@@ -199,7 +204,8 @@ checks using `-NativeExecutable` and `-HealthNativeExecutable`.
 - **Connected service only.** The monitor's preflight reads the remote Git
   tip. Keep it outside offline qualification. The documented example polls
   every 15 minutes, flags jobs older than two hours and alerts above 1 GiB
-  allocated or below 2 GiB free. Have an independent watchdog
+  allocated, below 2 GiB free on worker storage or below 5 GiB free on root.
+  Have an independent watchdog
   check every five minutes. Alert on missing, malformed, future or over
   35-minute-old status, any attention result, exit 1 (monitor failure)
   or 2 (attention). Allow
@@ -245,3 +251,7 @@ three missing discovery claims and three missing audience dates, with
 `afa726d` to itself leaves all 1,354
 unresolved with zero blockers. Both strict checks return 1. Receipt IDs
 alone cannot date the audience. There are no automatic waivers.
+
+The [signed correction](https://github.com/nathanmcnulty/TokenForge/tree/009339cac60f32350f36d30a7176f31a7072df8f/evidence/catalog/afa726d)
+at `1bd8e76` eliminates the three missing dates. Compared with `d897aae`,
+three missing discovery claims remain alongside the 1,348 inherited findings.

@@ -1,4 +1,27 @@
 Describe 'Offline release readiness policy' {
+ It 'restores portable locks before selecting a runtime and respects NoRestore' {
+  $builder="$PSScriptRoot/../scripts/Build-TokenForgeNative.ps1"
+  $stub=Join-Path $TestDrive 'dotnet.ps1'
+  $calls=Join-Path $TestDrive 'calls.txt'
+  @'
+$args -join ' ' | Add-Content (Join-Path $PSScriptRoot 'calls.txt')
+if($args[0] -eq 'restore' -and !(Test-Path (Join-Path $PSScriptRoot 'fail'))){exit 0}
+exit 1
+'@ | Set-Content $stub
+  $options=@{Runtime='linux-x64';Dotnet=$stub;OutputPath=$TestDrive;DevelopmentBuild=$true}
+  { & $builder @options } | Should -Throw '*Native publish failed*'
+  $lines=@(Get-Content $calls)
+  $lines.Count | Should -Be 2
+  $lines[0] | Should -Match '^restore .+TokenForge\.Cli\.csproj --locked-mode$'
+  $lines[1] | Should -Match '^publish .+--runtime linux-x64 .*--no-restore'
+  Clear-Content $calls
+  { & $builder @options -NoRestore } | Should -Throw '*Native publish failed*'
+  @(Get-Content $calls) | Should -Be @($lines[1])
+  Clear-Content $calls
+  $null=New-Item (Join-Path $TestDrive 'fail') -ItemType File
+  { & $builder @options } | Should -Throw '*Native restore failed*'
+  @(Get-Content $calls) | Should -Be @($lines[0])
+ }
  It 'keeps validation manual and checks the existing opt-in schedule separately' {
   foreach($file in Get-ChildItem "$PSScriptRoot/../.github/workflows" -Filter '*.yml'){
    $text=Get-Content $file.FullName -Raw

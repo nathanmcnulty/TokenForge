@@ -8,13 +8,18 @@ $repo=Split-Path $PSScriptRoot -Parent
 $OutputPath=Resolve-TokenForgePackagePath $OutputPath
 if(-not $DevelopmentBuild){Assert-TokenForgePackageCheckout $repo}
 $destination=Join-Path $OutputPath $Runtime
+$project=Join-Path $repo 'native/TokenForge.Cli/TokenForge.Cli.csproj'
+# A runtime-specific implicit restore would also target the portable catalog lock.
+if(-not $NoRestore){
+ & $Dotnet restore $project --locked-mode
+ if($LASTEXITCODE){throw 'Native restore failed.'}
+}
 if(Test-Path $destination){Remove-Item $destination -Recurse -Force}
-[string[]]$restoreArguments=if($NoRestore){'--no-restore'}else{@()}
-& $Dotnet publish (Join-Path $repo 'native/TokenForge.Cli/TokenForge.Cli.csproj') --configuration Release --runtime $Runtime --self-contained true --output $destination '-p:RestoreLockedMode=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:EnableCompressionInSingleFile=true' '-p:DebugType=None' '-p:DebugSymbols=false' --nologo @restoreArguments
+& $Dotnet publish $project --configuration Release --runtime $Runtime --self-contained true --output $destination '-p:RestoreLockedMode=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:EnableCompressionInSingleFile=true' '-p:DebugType=None' '-p:DebugSymbols=false' --nologo --no-restore
 if($LASTEXITCODE){throw 'Native publish failed.'}
 $null=New-Item -ItemType Directory (Join-Path $destination src),(Join-Path $destination scripts) -Force
 Copy-TokenForgePackageSource -SourceRoot $repo -DestinationRoot $destination -Prefix src/TokenForge
-$null=& (Join-Path $PSScriptRoot 'Build-TokenForgeCredentials.ps1') -OutputPath (Join-Path $destination 'src/TokenForge/lib/net10.0') -Dotnet $Dotnet -NoRestore:$NoRestore
+$null=& (Join-Path $PSScriptRoot 'Build-TokenForgeCredentials.ps1') -OutputPath (Join-Path $destination 'src/TokenForge/lib/net10.0') -Dotnet $Dotnet -NoRestore
 # Explicit offline operator entry points and their local dependencies; no CI worker or workflow scripts.
 foreach($name in @('Invoke-TokenForgePublicHealth.ps1','Sync-TokenForgePublicHealth.ps1','Test-TokenForgePublicContribution.ps1','TokenForgePublicHealth.ps1','TokenForgePublicHealthSync.ps1','tokenforge.ps1','TokenForgeCiState.ps1','Invoke-TokenForge.ps1','Export-TokenForgeMaintenanceBackup.ps1','Get-TokenForgeCollectorStatus.ps1','Invoke-TokenForgeDiscoveryRun.ps1','Invoke-TokenForgeInventory.ps1','TokenForgeDiscoveryCandidate.ps1','Test-TokenForgeOfflinePackage.ps1')){Copy-Item (Join-Path $PSScriptRoot $name) (Join-Path $destination scripts)}
 Copy-Item (Join-Path $repo THIRD-PARTY-NOTICES.md) $destination

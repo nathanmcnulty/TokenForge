@@ -1,7 +1,7 @@
 # Next release notes and operator guide
 
-**Unreleased · Linux x64 offline only.** These notes cover #397 through #440
-in first-parent order. A local 0.48.0 build is not a signed release. Use the
+**Unreleased · Linux x64 offline release candidate.** These notes cover #397 through #443
+in first-parent order. Separate local checks also ran on Windows x64 and macOS arm64. Use the
 [release verification guide](native-releases.md) for published assets. Check
 any signature or provenance against the exact asset and source. A local
 checksum alone cannot authenticate a build.
@@ -25,6 +25,44 @@ checksum alone cannot authenticate a build.
 | #437–#438 | A full clone can reproduce the signed audience dates and check the public source captures. The correction changes three dates only. |
 | #439 | The lab monitor can check root filesystem free space independently of worker storage. |
 | #440 | The offline regression preset replays the published date correction and all 191 priority naming disagreements from a full clone. |
+| #441 | The walkthrough covers multiple labels for one application. MCP descriptions explain filters and evidence summaries. |
+| #442 | The native builder restores locked dependencies before selecting a runtime for publication. |
+| #443 | Windows SQLite directories receive private permissions at creation. Weekly recipe hashes preserve UTC results near date limits. |
+
+## Local platform qualification on 2026-12-28
+
+The three unsigned 0.48.0 archives below came from commit
+`8104a4f5c43ca72c92cd3ec75629858764d90069`. Merge `a5b3cca` has the same
+Git tree, `0a728a5dc4f23bf33a0a7eba725f0207df34b34e`. Each host ran native
+checks on its own architecture. These hashes identify the tested archives
+only. The release workflow targets Linux x64.
+
+| Archive | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0-linux-x64.tar.gz` | `774372a8cff15b8e5d76eb63e5e872314db7f46056457ea7b97fb33d2c8a5322` |
+| `TokenForge-0.48.0-win-x64.zip` | `3d7e68b6a11d9299279e46653dff3cb26461935cdb5a6b7fbc1c1914db31d1c7` |
+| `TokenForge-0.48.0-osx-arm64.tar.gz` | `202de3b38a4d031311be6e2384841e298bec8cf938d7ef6a929b04a5bb41d8fc` |
+
+- **Linux x64** passed 1,348 core checks, 15 focused tests and 33 operator checks.
+  The 12-step rehearsal used the previous `f87198c` packages as the baseline.
+  OfflineCatalog passed 51 tests and ReleaseReadiness passed 102 with no skips.
+  Rollback restored the original executable digest.
+- **Windows x64** passed 1,180 core checks. The first Pester run at `4a7c569`
+  had 326 passes, 24 failures and 23 skips. Targeted retries at `fbae110` and
+  `8104a4f` resolved all 24 failures. The final build passed the two remaining
+  cases, including protected SQLite permissions on a Dev Drive. The full
+  selection was not rerun on the final build.
+- **macOS arm64** passed 1,198 core checks. A parallel publish failed with
+  CS0006. A serial build succeeded. The 21-file Pester run had 362 passes,
+  one failure and 12 skips. The failing test expected the bundled PowerShell
+  module beside the executable. The run used the bare publish directory.
+  All seven bootstrap tests passed against the extracted package.
+
+For package tests, point `TOKENFORGE_TEST_NATIVE` at the **extracted**
+executable and keep `src/TokenForge/TokenForge.psd1` under the same package root.
+Each platform passed synthetic CLI and stdio MCP checks. The runs did not
+cover live accounts, signing, notarization, hosted CI, Linux arm64,
+Windows arm64 or Intel macOS.
 
 ### Try the candidate
 

@@ -7,14 +7,14 @@ Describe 'Unified in-process credential runtime bootstrap' {
   $expectedVersion=(Import-PowerShellDataFile -LiteralPath $manifest).ModuleVersion
   $ci=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../scripts/TokenForgeCiState.ps1'))
   function Quote-BootstrapPath([string]$Path){"'"+$Path.Replace("'","''")+"'"}
-  function Invoke-Bootstrap([string]$Code,[int]$ExitCode=0){
+  function Invoke-Bootstrap([string]$Code,[int]$ExitCode=0,[int]$TimeoutSeconds=60){
    $start=[Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})))
    $start.UseShellExecute=$false;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
    foreach($arg in @('-NoProfile','-NonInteractive','-Command',('$ErrorActionPreference=''Stop''; try {'+$Code+'} catch {[Console]::Error.WriteLine($_.Exception.Message); exit 1}'))){$start.ArgumentList.Add($arg)}
    $process=[Diagnostics.Process]::Start($start)
    try{
     $stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
-    if(-not $process.WaitForExit(60000)){$process.Kill($true);throw 'Credential bootstrap timed out.'}
+    if(-not $process.WaitForExit($TimeoutSeconds*1000)){$process.Kill($true);throw "Credential bootstrap timed out after $TimeoutSeconds seconds."}
     $process.ExitCode|Should -Be $ExitCode
     if($ExitCode){$stdout.GetAwaiter().GetResult()|Should -BeNullOrEmpty;return $stderr.GetAwaiter().GetResult()}
     $stderr.GetAwaiter().GetResult()|Should -BeNullOrEmpty
@@ -23,7 +23,9 @@ Describe 'Unified in-process credential runtime bootstrap' {
   }
  }
  It 'compiles one BCL source assembly with module-first initialization and repeated imports' {
-  $result=Invoke-Bootstrap ("Import-Module "+(Quote-BootstrapPath $manifest)+"; . "+(Quote-BootstrapPath $ci)+"; Import-Module "+(Quote-BootstrapPath $manifest)+" -Force; @{Version=[TokenForge.Core.CredentialRuntime]::Version;SameAssembly=([TokenForge.Core.ProfileTokenLifecycle].Assembly -eq [TokenForge.Core.V0240.TimestampPolicy].Assembly -and [TokenForge.Core.SoftwarePasskey].Assembly -eq [TokenForge.Core.ProfileTokenLifecycle].Assembly);SqliteDependency=@([TokenForge.Core.ProfileTokenLifecycle].Assembly.GetReferencedAssemblies()|Where-Object Name -Like '*Sqlite*').Count}|ConvertTo-Json")
+  # Two cold source imports on a Windows Dev Drive can exceed one minute.
+  $limit=if($IsWindows){120}else{60}
+  $result=Invoke-Bootstrap ("Import-Module "+(Quote-BootstrapPath $manifest)+"; . "+(Quote-BootstrapPath $ci)+"; Import-Module "+(Quote-BootstrapPath $manifest)+" -Force; @{Version=[TokenForge.Core.CredentialRuntime]::Version;SameAssembly=([TokenForge.Core.ProfileTokenLifecycle].Assembly -eq [TokenForge.Core.V0240.TimestampPolicy].Assembly -and [TokenForge.Core.SoftwarePasskey].Assembly -eq [TokenForge.Core.ProfileTokenLifecycle].Assembly);SqliteDependency=@([TokenForge.Core.ProfileTokenLifecycle].Assembly.GetReferencedAssemblies()|Where-Object Name -Like '*Sqlite*').Count}|ConvertTo-Json") -TimeoutSeconds $limit
   $result.Version|Should -Be $expectedVersion;$result.SameAssembly|Should -BeTrue;$result.SqliteDependency|Should -Be 0
  }
  It 'allows CI-state-first initialization without a separately compiled timestamp type' {

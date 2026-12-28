@@ -73,7 +73,7 @@ Describe 'Frozen namespace-bound research cohorts' -Skip:(-not $nativeAvailable)
   Test-Path $path|Should -BeFalse
  }
  It 'binds relative database and manifest paths to the PowerShell location (<AbsoluteDatabase>)' -ForEach @(@{AbsoluteDatabase=$false},@{AbsoluteDatabase=$true}) {
-  $null=[IO.Directory]::CreateDirectory($root,[IO.UnixFileMode]448)
+  $null=[TokenForge.Core.V0220.PrivateFiles]::Resolve($path,$true)
   $old=Get-Location
   try{
    Set-Location $root
@@ -85,7 +85,7 @@ Describe 'Frozen namespace-bound research cohorts' -Skip:(-not $nativeAvailable)
   }finally{Set-Location $old}
  }
  It 'refuses a non-sibling manifest before native state creation after Set-Location' {
-  $null=[IO.Directory]::CreateDirectory($root,[IO.UnixFileMode]448)
+  $null=[TokenForge.Core.V0220.PrivateFiles]::Resolve($path,$true)
   $old=Get-Location
   Mock Invoke-TokenForgeNativeEvidence -ModuleName TokenForge {throw 'Unexpected native dispatch.'}
   try{

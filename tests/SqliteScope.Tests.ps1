@@ -23,6 +23,17 @@ Describe 'Native evidence checkpoint' -Skip:(-not $nativeAvailable) {
   Set-Content -LiteralPath $inputPath -Value ('["'+$client+'"]')
   $plan=(& $native evidence plan --database $path --input $inputPath --batch-size 1|ConvertFrom-Json).PlanId
   $LASTEXITCODE|Should -Be 0
+  if($IsWindows){
+   $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+   foreach($item in @((Split-Path -Parent $path),$path)){
+    $acl=Get-Acl -LiteralPath $item
+    $acl.AreAccessRulesProtected|Should -BeTrue
+    $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value|Should -BeExactly $sid.Value
+    $allow=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|Where-Object AccessControlType -eq Allow)
+    $allow.Count|Should -BeGreaterThan 0
+    foreach($rule in $allow){$rule.IdentityReference.Value|Should -BeExactly $sid.Value}
+   }
+  }
   $pending=& $native evidence pending --database $path --plan $plan
   $LASTEXITCODE|Should -Be 0
   ($pending|ConvertFrom-Json).ClientId|Should -Be $client

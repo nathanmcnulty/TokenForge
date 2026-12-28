@@ -92,6 +92,14 @@ Describe 'Offline weekly CLI coverage' {
    [TokenForge.Core.WeeklyRecipeHash]::Compute((ConvertTo-Json -InputObject $value -Depth 100 -Compress))|Should -BeExactly (Get-TfCiHash $value)
   }
  }
+ It 'retains the frozen UTC recipe digest when offset arithmetic crosses a date boundary (<Name>)' -ForEach @(
+  @{Name='0001-01-01T00:00:00+01:00';Digest='ab200a69eee65de6737e92d7ac7187a39273da3f525dcab76b9d3101e7a26363'}
+  @{Name='9999-12-31T23:59:59-01:00';Digest='27e18e1d80be316a17781d11b3817dcc9dd65e107ac0f3b9b303c444dcd34092'}
+ ) {
+  $value=[ordered]@{SchemaVersion=1;CreatedAt='2026-01-01T00:00:00+00:00';Name=$Name}
+  Get-TfCiHash $value | Should -BeExactly $Digest
+  [TokenForge.Core.WeeklyRecipeHash]::Compute((ConvertTo-Json -InputObject $value -Depth 100 -Compress)) | Should -BeExactly $Digest
+ }
  It 'keeps legacy date-looking text beyond parser precision literal' {
   foreach($text in @('0001-01-01T00:00:00+01:00','9999-12-31T23:59:59-01:00','2026-01-01T00:00:00z','2026-01-01T24:00:00Z','2026-01-01T00:00:00+15:00','2026-01-01T00:00:00+14:01','2026-01-01T00:00:00+01:60','2026-01-01T00:00:00+99','2026-01-01T00:00:00.12345678Z','2026-01-01T00:00:00Z ','2026-01-01T00:00:00 +00:00',"2026-01-01T00:00:00Z`n")){
    $value=[ordered]@{SchemaVersion=1;CreatedAt='2026-01-01T00:00:00+00:00';Name=$text}

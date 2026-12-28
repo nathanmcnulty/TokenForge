@@ -6,6 +6,19 @@ Main includes the shipped CLI/MCP search and handoff, discovery reporting and re
 
 Start with the [current scope matrix](roadmap.md#current-scope-and-acceptance) and the [packaged offline walkthrough](a2-catalog-mcp.md). The current milestone uses local Linux validation.
 
+## Recover the December public review
+
+Use a full clone containing the `discovery-data` history. Run
+`python3 -IB scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Regression`
+with Python 3.11+, Git and OpenSSH `ssh-keygen`. This checks all 191 priority
+names, verifies the signed audience evidence and compares the replay with
+published commit `1bd8e76`. See [local validation](local-validation.md)
+and the [operator guide](next-release.md) for release checks.
+
+Git preserves the public inputs. Private worker records and operational
+evidence require a [separate restore drill](evidence-retention.md#retention-and-restore-drills).
+A successful local restore does not establish recovery after host loss.
+
 ## Offline catalog review and handoff
 
 Use the [offline review runbook](offline-catalog-review.md) to prepare a round from pinned local inputs. For received artifacts, obtain the expected pins from a trusted record independent of the delivery.

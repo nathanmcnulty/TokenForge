@@ -154,9 +154,11 @@ python3 -IB scripts/Invoke-TokenForgeOfflineReviewValidation.py --preset Regress
 - `Handoff` runs `tests/OfflineReviewKit.test.py` and `tests/EvidenceArchiveVerification.test.py`.
 - `Regression` requires Python 3.11+ and runs `LabWorkerHealth.test.py`,
   `LabHealthMonitor.test.py`, `EvidenceBackup.test.py`,
-  `LinuxReleaseQualification.test.py` and `CatalogDisagreements.test.py`.
-  It checks worker monitoring, evidence backup and restore, package
-  qualification and catalog disagreements using synthetic fixtures.
+  `LinuxReleaseQualification.test.py` and `CatalogDisagreements.test.py`
+  with synthetic fixtures. It also runs `CatalogAudienceRecovery.test.py`
+  against the signed public receipts and preserved labels. Use a full clone
+  with `discovery-data` history and OpenSSH `ssh-keygen`. A source ZIP or
+  shallow clone lacks the historical objects. No private key is needed.
   It never launches the installed qualification rehearsal. Both
   `Regression` and `CatalogEvidence` fail on any unittest skip.
 

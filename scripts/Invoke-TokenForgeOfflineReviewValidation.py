@@ -16,7 +16,8 @@ PRESETS = {
     "Review": ("OfflineCatalogReview.test.py", "CatalogMetadataCoverage.test.py"),
     "Handoff": ("OfflineReviewKit.test.py", "EvidenceArchiveVerification.test.py"),
     "Regression": ("LabWorkerHealth.test.py", "LabHealthMonitor.test.py", "EvidenceBackup.test.py",
-                   "LinuxReleaseQualification.test.py", "CatalogDisagreements.test.py"),
+                   "LinuxReleaseQualification.test.py", "CatalogDisagreements.test.py",
+                   "CatalogAudienceRecovery.test.py"),
     "CatalogEvidence": ("CatalogEvidenceQuality.test.py",),
 }
 TESTS = Path(__file__).resolve().parents[1] / "tests"
@@ -90,6 +91,8 @@ def validate(preset, native=None):
             raise RuntimeError("--native is only supported for CatalogEvidence")
         if preset == "Regression" and sys.version_info < (3, 11):
             raise RuntimeError("Regression requires Python 3.11 or later")
+        if preset == "Regression" and not shutil.which("ssh-keygen"):
+            raise RuntimeError("Regression requires OpenSSH ssh-keygen for offline receipt verification")
         summary["status"] = "collection_error"
         suite = collect_tests(files)
         summary["status"] = "runner_error"

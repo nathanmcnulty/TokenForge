@@ -1,6 +1,6 @@
 """Replay the December 2026 public receipts from a full clone, offline."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 import gzip
 from hashlib import sha256
 from importlib import import_module
@@ -17,11 +17,67 @@ gate = import_module('Test-TokenForgeCatalogQuality')
 review = stage.reviewer
 DATA = ROOT / 'evidence/catalog/afa726d'
 PARENT = 'd897aaee88f294969514a137b374a8b9f281eae4'
+FIRST = 'ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62'
+PUBLISHED = '1bd8e76cf9d9d38d63063b9995d859c2d3d55810'
 CATALOG = 'afa726d53db76b551ceb9a2ad87e7e4b0b19c9d4'
 DAY = '2026-12-27'
 
 
 class Recovery(unittest.TestCase):
+    def test_priority_names_against_preserved_sources(self):
+        triage = import_module('Report-TokenForgeCatalogDisagreements')
+        pins = [FIRST, PARENT, CATALOG]
+        report = triage.report(ROOT, pins, DAY + 'T09:00:00Z', 30)
+        rows = [r for r in report['disagreements'] if r['priority'] == 'P1']
+        ids = {r['appId'] for r in rows}
+        self.assertEqual((len(rows), len(ids)), (191, 191))
+        self.assertEqual({(r['field'], r['cause']) for r in rows}, {('Name', 'DistinctLabels')})
+
+        def capture(name):
+            return review.decode(gzip.decompress((DATA / (name + '.json.gz')).read_bytes()))
+
+        # Keep every assertion per ID. A repeated source row must not overwrite a second label.
+        labels = defaultdict(lambda: defaultdict(set))
+        for source in ('microsoftApps', 'microsoftApps-376d6a1', 'microsoftApps-5598986'):
+            for item in capture(source):
+                labels[item['AppId'].strip().lower()][source].add(item['AppDisplayName'])
+        for item in capture('resources'):
+            labels[item['resourceId'].lower()]['resources'].add(item['displayName'])
+        for app, item in capture('roadtools')['apps'].items():
+            labels[app.lower()]['roadtools'].add(item['name'])
+
+        channels = Counter()
+        for row in rows:
+            names = labels[row['appId']]
+            self.assertEqual(names['microsoftApps'], names['microsoftApps-376d6a1'])
+            self.assertEqual(names['microsoftApps'], names['microsoftApps-5598986'])
+            others = sorted(set(row['sources']) - {'microsoftApps'})
+            channels[tuple(others)] += 1
+            alternate = set().union(*(names[s] for s in others))
+            self.assertEqual(len(alternate), 1)
+            self.assertTrue(alternate.isdisjoint(names['microsoftApps']))
+        self.assertEqual(channels, {('resources',): 135, ('roadtools',): 12,
+                                    ('resources', 'roadtools'): 44})
+
+        for pin in pins:
+            docs, _ = stage.publisher.PublicCatalogReview(ROOT, pin).snapshot()
+            verified, pending = (doc['Applications'] for doc in docs[:2])
+            for row in rows:
+                app = row['appId']
+                record = verified[app] if app in verified else pending[app]['CatalogRecord']
+                claims = record['Records']['Discovery///']['Attributes']['SourceClaims']
+                sources = set()
+                for obs in row['observations']:
+                    for origin in obs['origins']:
+                        if origin['version'] != pin + '/current':
+                            continue
+                        source = origin['source']
+                        sources.add(source)
+                        self.assertTrue(origin['claims'])
+                        for claim in origin['claims']:
+                            self.assertEqual({claims[claim['index']]['Name']}, labels[app][source])
+                self.assertEqual(sources, set(row['sources']))
+
     def test_signed_dates_and_source_gaps(self):
         raw = (DATA / 'reviewed.json').read_bytes()
         document = review.decode(raw)
@@ -72,7 +128,9 @@ class Recovery(unittest.TestCase):
                     AppId=app, Value=prior['SignInAudience'], ObservedOn=records[key]['observedOn'], EvidenceIds=[key])))
             candidate = stage.finish_candidate(base, docs, {2}, Counter(), when, 'Replay signed audience dates')
             # Pin the exact reviewed three-row correction for a clean-clone replay.
-            self.assertEqual(sha256(stage.publisher.review(repo, CATALOG, candidate)).hexdigest(),
+            replay = stage.publisher.review(repo, CATALOG, candidate)
+            self.assertEqual(replay, stage.publisher.review(ROOT, CATALOG, PUBLISHED))
+            self.assertEqual(sha256(replay).hexdigest(),
                              '1fa1b3aada32163cf1f9fec20a8efa4e52b5c43ef04d857a3c6a2ad0a8598053')
             after = gate.evaluate(repo, PARENT, candidate, DAY)
             self.assertEqual(after['blocking'], {'MissingProvenance': 3})

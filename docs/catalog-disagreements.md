@@ -52,6 +52,28 @@ unexplained flags, low confidence and variants split across payloads take
 P1 even in history. Other fields start at P1. Remaining history-only
 events take P3. Rows sort by priority, public AppId, field and event index.
 
+### December 27 review of all 191 P1 names
+
+Each event concerns a different AppId. For each ID, the three published
+snapshots reproduce the same split between the MicrosoftApps label and
+one alternative label. The alternative appears in resources alone for
+135 IDs, ROADtools alone for 12, and both for 44. In all 44 cases the two
+other sources agree exactly. The three preserved MicrosoftApps captures
+also agree with one another on all 191 names.
+
+These are persistent differences between sources. None is explained by a
+change across the retained MicrosoftApps revisions or by the spelling
+rules below. Agreement cannot establish independence or select a canonical
+name. Keep both labels with their attribution until dated first-party
+evidence distinguishes an alias, a rename or a misattribution. No record
+or quality exception changes as a result of this review.
+
+To reproduce the comparison from a full clone, run
+`python3 -IB tests/CatalogAudienceRecovery.test.py`. It checks the
+capture pins, the source claims at each commit and the signed correction
+against the published Git object. See [local validation](local-validation.md)
+for the wider regression suite.
+
 ### Resource roles
 
 [Discovery.ps1](../src/TokenForge/Public/Discovery.ps1#L30-L67) projects

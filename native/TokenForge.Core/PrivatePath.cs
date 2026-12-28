@@ -39,12 +39,13 @@ public static class PrivatePath
             var sid = WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException("User identity unavailable.");
             if (!Directory.Exists(directory))
             {
-                Directory.CreateDirectory(directory);
                 var acl = new DirectorySecurity();
                 acl.SetOwner(sid); acl.SetAccessRuleProtection(true, false);
                 acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                new DirectoryInfo(directory).SetAccessControl(acl);
+                // Apply the private ACL at creation. A Dev Drive can deny a later
+                // change of ownership even when the caller created the directory.
+                FileSystemAclExtensions.Create(new DirectoryInfo(directory), acl);
             }
             CheckWindows(new DirectoryInfo(directory).GetAccessControl(), sid);
             if (File.Exists(path)) CheckWindows(new FileInfo(path).GetAccessControl(), sid);

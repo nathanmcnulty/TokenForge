@@ -9,7 +9,8 @@ $xml=[xml](Get-Content $project -Raw)
 $compiled=@($xml.Project.ItemGroup.Compile|ForEach-Object {[IO.Path]::GetFileName($_.Include)})
 if(@(Compare-Object $names $compiled).Count){throw 'Credential project and source bootstrap disagree.'}
 [string[]]$restoreArguments=if($NoRestore){'--no-restore'}else{@()}
-& $Dotnet build $project --configuration Release '-p:RestoreLockedMode=true' '-p:DebugType=None' '-p:DebugSymbols=false' --nologo @restoreArguments
+# A prior Release build can leave an up-to-date DLL with an absolute PDB path.
+& $Dotnet build $project --configuration Release --no-incremental '-p:RestoreLockedMode=true' '-p:DebugType=None' '-p:DebugSymbols=false' --nologo @restoreArguments
 if($LASTEXITCODE){throw 'Credential runtime build failed.'}
 $null=New-Item -ItemType Directory $OutputPath -Force
 $destination=Join-Path $OutputPath 'TokenForge.Credentials.dll'

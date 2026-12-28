@@ -62,6 +62,14 @@ Describe 'Unified in-process credential runtime bootstrap' {
  }
  It 'loads the packaged BCL DLL in a fresh process' -Skip:(-not $nativeAvailable) {
   $packaged=Join-Path (Split-Path $env:TOKENFORGE_TEST_NATIVE -Parent) 'src/TokenForge/TokenForge.psd1'
+  $dll=Join-Path (Split-Path $packaged -Parent) 'lib/net10.0/TokenForge.Credentials.dll'
+  $stream=[IO.File]::OpenRead($dll)
+  try{
+   $reader=[Reflection.PortableExecutable.PEReader]::new($stream)
+   try{
+    $reader.ReadDebugDirectory().Type|Should -Not -Contain 'CodeView'
+   }finally{$reader.Dispose()}
+  }finally{$stream.Dispose()}
   $result=Invoke-Bootstrap ("Import-Module "+(Quote-BootstrapPath $packaged)+"; @{Name=[TokenForge.Core.ProfileTokenLifecycle].Assembly.GetName().Name;Version=[TokenForge.Core.CredentialRuntime]::Version;TargetFramework=([TokenForge.Core.ProfileTokenLifecycle].Assembly.GetCustomAttributes([Runtime.Versioning.TargetFrameworkAttribute],`$false)).FrameworkName;SqliteDependency=@([TokenForge.Core.ProfileTokenLifecycle].Assembly.GetReferencedAssemblies()|Where-Object Name -Like '*Sqlite*').Count}|ConvertTo-Json")
   $result.Name|Should -Be TokenForge.Credentials;$result.Version|Should -Be $expectedVersion;$result.SqliteDependency|Should -Be 0;$result.TargetFramework|Should -Be '.NETCoreApp,Version=v10.0'
  }

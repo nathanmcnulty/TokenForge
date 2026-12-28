@@ -4,15 +4,7 @@ BeforeDiscovery {
 Describe 'Native acquisition input boundary' -Skip:(-not $nativeAvailable) {
  BeforeAll {
   $native=$env:TOKENFORGE_TEST_NATIVE
-  function Set-PrivateTestPath($Path,[switch]$Directory) {
-   if($IsWindows){
-    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl=if($Directory){[Security.AccessControl.DirectorySecurity]::new()}else{[Security.AccessControl.FileSecurity]::new()}
-    $acl.SetOwner($sid);$acl.SetAccessRuleProtection($true,$false)
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
-    if($Directory){[IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($Path),$acl)}else{[IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path),$acl)}
-   }else{[IO.File]::SetUnixFileMode($Path,$(if($Directory){[IO.UnixFileMode]448}else{[IO.UnixFileMode]384}))}
-  }
+  Import-Module "$PSScriptRoot/../src/TokenForge/TokenForge.psd1" -Force
   function Invoke-NativeBrowserFixture($Path,$Browser) {
    $start=[Diagnostics.ProcessStartInfo]::new($native)
    $start.UseShellExecute=$false;$start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
@@ -53,10 +45,9 @@ Describe 'Native acquisition input boundary' -Skip:(-not $nativeAvailable) {
  BeforeEach {
   $root=Join-Path $TestDrive ([guid]::NewGuid().ToString())
   if($IsMacOS){$root=$root -replace '^/var/','/private/var/'}
-  $null=New-Item -ItemType Directory $root;Set-PrivateTestPath $root -Directory
-  $path=Join-Path $root plan.json
+  $path=[TokenForge.Core.V0220.PrivateFiles]::Resolve((Join-Path $root plan.json),$true)
   $plan=@{SchemaVersion=1;ExpectedTenantFingerprint=('a'*64);ExpectedPrincipalFingerprint=('b'*64);MaximumAdditionalScopes=0;Request=@{ClientId='11111111-1111-1111-1111-111111111111';ResourceId='00000003-0000-0000-c000-000000000000';ResourceUri='https://graph.microsoft.com';Tenant='organizations';RedirectUri='https://example.test/callback';Scopes=@('User.Read');OAuthScopes=@('https://graph.microsoft.com/User.Read');Protocol='OAuth2V2Pkce'}}
-  $plan|ConvertTo-Json -Depth 8|Set-Content $path;Set-PrivateTestPath $path
+  [TokenForge.Core.V0220.PrivateFiles]::WriteNew($path,[Text.Encoding]::UTF8.GetBytes(($plan|ConvertTo-Json -Depth 8)))
  }
  It 'rejects invalid input before network access with no PowerShell on PATH: <Case>' -ForEach @(@{Case='Protocol'},@{Case='DuplicateKeys'},@{Case='CredentialField'},@{Case='ScopeMismatch'}) {
   switch($Case){

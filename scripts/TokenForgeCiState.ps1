@@ -14,6 +14,12 @@ function Get-TfCiHash($Value) {
   $json=ConvertTo-Json -InputObject $parsed -Depth 100 -Compress
   return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($json))).ToLowerInvariant()
  }
+ # At the limits of DateTime, a local conversion can clamp before the UTC
+ # conversion and lose hours. Use the native recipe's UTC arithmetic there.
+ if($Value -is [Collections.IDictionary] -and $Value.Contains('CreatedAt') -and
+    $json -cmatch '"(?:0001-01|9999-12)-[0-9]{2}T'){
+  return [TokenForge.Core.WeeklyRecipeHash]::Compute($json)
+ }
  # Date parsing uses the host time zone. Convert parsed dates to UTC offsets
  # before hashing so the frozen recipe verifies on every platform/time zone.
  # DateTimeOffset emits the same +00:00 representation as existing UTC CI hashes.

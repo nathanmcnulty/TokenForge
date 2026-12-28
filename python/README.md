@@ -5,6 +5,23 @@ Install the wheel into a Python 3.10 or later environment using
 The package has no Python runtime dependencies. Supply a trusted native
 TokenForge executable to query a local snapshot.
 
+## Build the wheel from source
+
+Use the same Git revision as the native package. From the repository
+root, use a Python 3.10+ environment with pip, setuptools 61+ and wheel
+already installed. This Bash command builds the committed Python package
+in a temporary directory without downloading dependencies.
+
+```bash
+wheelhouse=$(mktemp -d) &&
+git archive HEAD python | tar -x -C "$wheelhouse" &&
+python3 -m pip wheel --no-index --no-deps --no-build-isolation "$wheelhouse/python" -w "$wheelhouse" &&
+export TF_WHEEL="$wheelhouse/tokenforge_catalog-0.1.0-py3-none-any.whl"
+```
+
+Pass `"$TF_WHEEL"` to pip or follow the
+[packaged exercise](../docs/getting-started.md#use-python) in the same shell.
+
 ## Offline quickstart
 
 After installing the wheel, run the [Python example](../examples/offline-catalog/search_and_lookup.py)

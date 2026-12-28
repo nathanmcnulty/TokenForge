@@ -107,10 +107,14 @@ def check_scope_descriptions(snapshot):
                                   "Files": files, pin: scope["digest"](data)})
         output = subprocess.check_output([*sys.argv[1:], "catalog", "mcp", "--snapshot", snapshot,
                                           "--revision", scope["REVISION"], "--trusted-manifest", manifest,
-                                          option, data, "--batch-catalog-lookups"], input=messages, text=True, timeout=10)
+                                          option, data, "--batch-catalog-lookups", "--evidence-summary"],
+                                         input=messages, text=True, timeout=10)
         tools = {t["name"]: t["description"] for t in json.loads(output.splitlines()[1])["result"]["tools"]}
+        assert "EvidenceSummary" in tools["get_application"]
+        assert "EvidenceSummary" not in tools["get_applications"]
         for name in ("get_scope_evidence", "get_scope_evidence_batch"):
             description = tools[name]
+            assert "EvidenceSummary" in description
             if version == 3:
                 assert all(word in description for word in ("Audit", "metadata", "consent", "provenance")), description
             else:

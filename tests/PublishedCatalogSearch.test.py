@@ -241,12 +241,19 @@ def check_nullable_grants(executable):
         snapshot = Path(directory)
         fixture(snapshot, [(None, ["Read", "Write"]), (None, ["Other"]), (RESOURCE, ["Admin"])])
 
+        # An escaped property name must not leak raw Grants into the filtered Claim.
+        path = snapshot / "applications.json"
+        raw = path.read_bytes()
+        assert b'"Grants":' in raw
+        path.write_bytes(raw.replace(b'"Grants":', br'"Gr\u0061nts":', 1))
+
         def search_rows(*options):
             return synthetic_search(executable, snapshot, *options)
 
         def grants(*options):
             row, = search_rows(*options)
             claim, = row["MatchingEvidence"][0]["Claims"]
+            assert "Grants" not in claim["Claim"]
             return claim["MatchingGrants"]
 
         unnamed = {"ResourceId": None, "Scopes": ["Read", "Write"]}

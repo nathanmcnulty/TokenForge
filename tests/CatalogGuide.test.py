@@ -71,8 +71,8 @@ def check_drift(directory):
 
 def check_guide(directory, guide, scratch, wheel):
     blocks = re.findall(r"^```(\w+)\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.M | re.S)
-    assert [lang for lang, _ in blocks] == ["bash"] * 5 + ["python", "powershell", "bash"]
-    check, search, lookup, mcp, install, python, powershell, miss = [code for _, code in blocks]
+    assert [lang for lang, _ in blocks] == ["bash"] * 6 + ["python", "powershell", "bash"]
+    check, search, lookup, alternate, mcp, install, python, powershell, miss = [code for _, code in blocks]
 
     def bash(script, cwd=directory, **env):
         return subprocess.run(["bash", "--noprofile", "--norc", "-eu", "-c", script],
@@ -94,9 +94,9 @@ def check_guide(directory, guide, scratch, wheel):
     manifest.write_bytes(saved)
     assert bash(check, recovery).returncode == 0
 
-    result = bash("\n".join([check, search, lookup, mcp, miss, lookup]))
+    result = bash("\n".join([check, search, lookup, alternate, mcp, miss, lookup]))
     assert result.returncode == 0 and not result.stderr, result.stderr
-    summary, first, second, detail, init, listed, page, exact, missing, retry = map(
+    summary, first, second, detail, journal, init, listed, page, alias, exact, missing, retry = map(
         json.loads, result.stdout.splitlines())
     assert summary["Succeeded"] and summary["ManifestValidated"] and not summary["ScopeEvidenceLoaded"]
     assert (summary["VerifiedApplicationCount"], summary["NonVerifiedApplicationCount"]) == (3, 0)
@@ -106,12 +106,25 @@ def check_guide(directory, guide, scratch, wheel):
     assert second["Applications"][0]["MatchedNames"] == ["Example Notes"]
     assert second["Applications"][0]["AppId"] == APP
     assert detail["Count"] == 1 and detail["Applications"][0]["AppId"] == APP
+    evidence, = detail["Applications"][0]["MatchingEvidence"]
+    assert evidence["ObservedAtUtc"] == "2026-01-01T00:00:00Z"
+    assert [(c["Source"], c["Claim"]["Name"]) for c in evidence["Claims"]] == [
+        ("Practice directory", "Example Notes"), ("Practice index", "Field Journal")]
+    assert evidence["MetadataConflicts"] == [{"Field": "Name", "Values": ["Example Notes", "Field Journal"]}]
     assert "SignInAudience" in detail["Applications"][0]["UnknownFields"]
     assert detail["EvidenceSummary"]["LookupStatus"] == "matched"
     assert detail["EvidenceSummary"]["SnapshotTrust"] == "manifestVerified"
     assert init["result"]["protocolVersion"] == "2025-11-25"
-    assert {t["name"] for t in listed["result"]["tools"]} == {"search_applications", "get_application"}
+    tools = {t["name"]: t for t in listed["result"]["tools"]}
+    assert set(tools) == {"search_applications", "get_application"}
+    search = tools["search_applications"]
+    assert all(word in search["description"] for word in ("Count", "NextOffset", "same claim"))
+    assert "MatchedNames" in search["inputSchema"]["properties"]["projection"]["description"]
+    assert "EvidenceSummary" in tools["get_application"]["description"]
     assert page["result"]["structuredContent"] == second
+    assert journal["Count"] == 1 and journal["Applications"][0]["AppId"] == APP
+    assert journal["Applications"][0]["MatchedNames"] == ["Field Journal"]
+    assert alias["result"]["structuredContent"] == journal
     assert exact["result"]["structuredContent"] == detail
     assert missing["Count"] == 0 and missing["EvidenceSummary"]["LookupStatus"] == "noMatchInSelectedPartition"
     assert retry == detail

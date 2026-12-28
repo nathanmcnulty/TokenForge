@@ -8,13 +8,17 @@ $root=(Get-Item -LiteralPath $AssetPath -Force)
 if(-not $root.PSIsContainer -or $root.LinkType){throw 'Release assets must be a regular directory.'}
 $runtimes=@($Runtime|ForEach-Object ToLowerInvariant)
 if(-not $runtimes.Count -or @($runtimes|Sort-Object -Unique).Count -ne $runtimes.Count){throw 'Choose a nonempty unique runtime set.'}
-$expected=@($runtimes|ForEach-Object { $extension=if($_.StartsWith('win-')){'zip'}else{'tar.gz'}; "TokenForge-$Version-$_.${extension}"; "TokenForge-$Version-$_.${extension}.json" })
+$archives=[ordered]@{}
+foreach($selectedRuntime in $runtimes){
+ $extension=if($selectedRuntime.StartsWith('win-')){'zip'}else{'tar.gz'}
+ $archives[$selectedRuntime]="TokenForge-$Version-$selectedRuntime.$extension"
+}
+$expected=@(foreach($archive in $archives.Values){$archive;"$archive.json"})
 $files=@(Get-ChildItem -LiteralPath $root.FullName -Force)
 if($files.Count -ne $expected.Count){if($runtimes.Count -eq 6){throw 'Release must contain exactly six archives and six receipts.'};throw 'Release must contain exactly the selected archives and receipts.'}
 foreach($file in $files){if($file.PSIsContainer -or $file.LinkType -or $file.Name -cnotin $expected){throw 'Unexpected release asset.'}}
 $entries=@(foreach($selectedRuntime in $runtimes){
- $extension=if($selectedRuntime.StartsWith('win-')){'zip'}else{'tar.gz'}
- $name="TokenForge-$Version-$selectedRuntime.$extension"
+ $name=$archives[$selectedRuntime]
  $file=Get-Item -LiteralPath (Join-Path $root.FullName $name)
  if($file.Length -le 0 -or $file.Length -gt 512MB){throw 'Release archive size is outside its bound.'}
  $receipt=Get-Item -LiteralPath "$($file.FullName).json"

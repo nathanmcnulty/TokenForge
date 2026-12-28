@@ -33,26 +33,26 @@ internal static class NativeCatalogMcpServer
         {"tools":[
           {
             "name":"search_applications",
-            "description":"Find candidates by name, grant or tenancy. Filters combine. Ascending AppId order. If NextOffset is non-null, reuse the query with that offset.",
+            "description":"Search verified catalog entries by default. Name and grant filters must match the same claim. Count covers all matches in AppId order. Repeat the query with offset set to NextOffset until null.",
             "annotations":{"readOnlyHint":true,"openWorldHint":false},
             "inputSchema":{
               "type":"object","additionalProperties":false,
               "properties":{
                 "appId":{"type":"string","format":"uuid"},
-                "name":{"type":"string","pattern":"\\S","maxLength":4096,"description":"Case-insensitive application name substring."},
+                "name":{"type":"string","pattern":"\\S","maxLength":4096,"description":"Case-insensitive substring of a published claim name. Use get_application to compare other names for the same AppId."},
                 "resourceId":{"type":"string","format":"uuid"},
                 "scopes":{"type":"array","items":{"type":"string","pattern":"\\S","maxLength":4096},"description":"All case-sensitive scopes must match one grant row on the matching claim, for resourceId when set."},
-                "tenancyEvidence":{"enum":["owner-outside-target-tenant","owner-not-outside-target-tenant","unknown"]},
+                "tenancyEvidence":{"description":"Ownership relative to the target tenant. Check SignInAudience separately for the sign-in audience.","enum":["owner-outside-target-tenant","owner-not-outside-target-tenant","unknown"]},
                 "includeNonVerified":{"type":"boolean","default":false},
                 "pageSize":{"type":"integer","minimum":1,"maximum":100,"default":25},
                 "offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0},
-                "projection":{"enum":["full","compact"],"default":"full","description":"Use compact for candidate IDs, matched names and verification. Use full for filter-matched evidence or get_application for exact AppId details with the same includeNonVerified."}
+                "projection":{"enum":["full","compact"],"default":"full","description":"Compact returns IDs, verification and only matching labels in MatchedNames. Full returns filter-matched evidence. Keep includeNonVerified unchanged for exact lookups."}
               }
             }
           },
           {
             "name":"get_application",
-            "description":"Get full evidence by exact AppId (zero or one match). Both tools default to verified only. Set includeNonVerified for both partitions.",
+            "description":"Get all published claims for one AppId. Report conflicting names with their sources from MatchingEvidence. A miss means no match in the selected partitions. Set includeNonVerified for both. Published grants do not establish consent.",
             "annotations":{"readOnlyHint":true,"openWorldHint":false},
             "inputSchema":{
               "type":"object","additionalProperties":false,"required":["appId"],
@@ -102,7 +102,7 @@ internal static class NativeCatalogMcpServer
     private static readonly JsonElement BatchLookupTool = JsonSerializer.Deserialize<JsonElement>("""
         {
           "name":"get_applications",
-          "description":"Get full evidence for 1 to 25 known AppIds in one call. Results preserve request order and repeats. A miss has a null Application. Use smaller batches if results are large.",
+          "description":"Get published catalog claims for 1 to 25 known AppIds in one call. Results preserve request order and repeats. A miss has a null Application. Use smaller batches if results are large.",
           "annotations":{"readOnlyHint":true,"openWorldHint":false},
           "inputSchema":{
             "type":"object","additionalProperties":false,"required":["appIds"],
@@ -246,13 +246,12 @@ internal static class NativeCatalogMcpServer
     private static JsonSerializerOptions BoundedOutputOptions(int maxDepth) =>
         new() { MaxDepth = maxDepth, Converters = { new BoundedStringConverter(), new CatalogBatchConverter() } };
 
-    private static JsonElement DescribeScopeTool(JsonElement tool, bool privateAudit)
+    private static JsonElement Describe(JsonElement tool, string suffix)
     {
-        string mode = privateAudit
-            ? "Private audit results include Audit metadata, tenant consent evidence and source provenance where available."
-            : "Public export results include published claims and dated anonymous observations.";
+        if (suffix.Length == 0)
+            return tool;
         var descriptor = tool.Deserialize<JsonObject>()!;
-        descriptor["description"] = tool.GetProperty("description").GetString() + " " + mode;
+        descriptor["description"] = tool.GetProperty("description").GetString() + suffix;
         return JsonSerializer.SerializeToElement(descriptor);
     }
 
@@ -260,20 +259,24 @@ internal static class NativeCatalogMcpServer
         bool batchLookups, bool evidenceSummary, bool privateAudit)
     {
         var searches = new SearchCache(catalog);
-        var tools = CatalogToolList.GetProperty("tools").EnumerateArray().ToList();
+        string summary = evidenceSummary ? " Includes EvidenceSummary for trust and evidence availability." : "";
+        string scopeMode = privateAudit
+            ? " Private audit results include Audit metadata, tenant consent evidence and source provenance where available."
+            : " Public export results include published claims and dated anonymous observations.";
+        var tools = CatalogToolList.GetProperty("tools").EnumerateArray()
+            .Select(tool => tool.GetProperty("name").ValueEquals("get_application") ? Describe(tool, summary) : tool)
+            .ToList();
         if (authorizedClient.HasValue)
             tools.Add(PlanTool);
         if (catalog.HasScopeEvidence)
-            tools.Add(DescribeScopeTool(ScopeEvidenceTool, privateAudit));
+            tools.Add(Describe(ScopeEvidenceTool, scopeMode + summary));
         if (batchLookups)
         {
             tools.Add(BatchLookupTool);
             if (catalog.HasScopeEvidence)
-                tools.Add(DescribeScopeTool(BatchScopeEvidenceTool, privateAudit));
+                tools.Add(Describe(BatchScopeEvidenceTool, scopeMode + summary));
         }
-        object toolList = authorizedClient.HasValue || catalog.HasScopeEvidence || batchLookups
-            ? new { tools }
-            : CatalogToolList;
+        var toolList = new { tools };
         string? version = null;
         bool ready = false;
         using var stdout = Console.OpenStandardOutput();

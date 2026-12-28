@@ -1,6 +1,6 @@
 # Next release notes and operator guide
 
-**Unreleased · Linux x64 offline only.** These notes cover #397 through #439
+**Unreleased · Linux x64 offline only.** These notes cover #397 through #440
 in first-parent order. A local 0.48.0 build is not a signed release. Use the
 [release verification guide](native-releases.md) for published assets. Check
 any signature or provenance against the exact asset and source. A local
@@ -24,6 +24,16 @@ checksum alone cannot authenticate a build.
 | #436 | The operator guide brings installation, rollback and recovery instructions together. |
 | #437–#438 | A full clone can reproduce the signed audience dates and check the public source captures. The correction changes three dates only. |
 | #439 | The lab monitor can check root filesystem free space independently of worker storage. |
+| #440 | The offline regression preset replays the published date correction and all 191 priority naming disagreements from a full clone. |
+
+### Try the candidate
+
+Use a matching native package and its bundled practice manifest. The
+[offline walkthrough](getting-started.md) now shows two labels for one
+fictional AppId. An exact lookup returns both sources. Compact searches
+show only the labels that matched. Clients can inspect MCP tool descriptions
+to tell which lookups include evidence summaries. The result schemas and
+default partition selection are unchanged.
 
 ### Performance and compatibility
 

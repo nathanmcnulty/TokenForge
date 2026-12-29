@@ -1,5 +1,40 @@
 # Linux x64 installed catalog qualification
 
+## 2026-12-29 installed checks for `c3945bf82c03b8ef687f67791ebb054f8908d5ff`
+
+The [offline rehearsal](https://github.com/nathanmcnulty/TokenForge/blob/ca5d7b2bee7c995a5375cb5990feedf52e77ee6b/docs/linux-release-qualification.md)
+compared these unsigned Linux x64 files with the previous `1a70b0b` set.
+Both report version 0.48.0. Use the full source commit and digests to
+distinguish them.
+
+| Candidate file | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0-linux-x64.tar.gz` | `f3975e7cbb88b44143b5382a5205d847eda514c957c7ca71fb0e43fc6bc8159d` |
+| `TokenForge-0.48.0.zip` | `1c03989b29ca07ca205f8cfe1382badfeedabb24076a4d641f6cd3bacaf72401` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `d0979ea7d6f4f72958d2076e5fd16ce1d830432784b45483715d66d221164dc9` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `fbc7919f2f909921b9465a831b482684bc890e00c94c2805c48696532d387bad` |
+
+The first run failed both package staging tests because the Git export
+lacked an index. Driver `ca5d7b2` indexed the pristine exports and repeated
+the rehearsal with the same files. All 12 checks passed, including
+53 OfflineCatalog and 103 ReleaseReadiness tests with no failures or skips.
+Rollback restored the original executable digest. All three activations
+used the same snapshot manifest. Both tools and all eight archives passed
+the final integrity check.
+
+The CLI, stdio MCP server, PowerShell ZIP, installed wheel and local NuGet
+consumer passed caller-labelled, trusted and tamper-refusal cases.
+Separate probes covered recovery from a mismatched revision, filtered
+pagination, a grant-only batch and refusal of altered private-audit bytes.
+The pinned public replay returned 2,066 verified applications out of 5,500.
+
+The build used SDK 10.0.401 with the retained Linux lock projection,
+PowerShell 7.6.7, Pester 6.2.0 and Python 3.13.5. The native suite passed
+1,351 checks. The extracted package passed 15 bootstrap and SQLite checks
+and 33 synthetic operator checks. This qualification covers side-by-side
+local installs only. It leaves in-place upgrades, live accounts, other
+platforms, hosted checks, signing and publication unverified.
+
 ## 2026-12-27 installed checks for `0c438591340332abe23592b1c8497d0ce27ebcc9`
 
 The same four local Linux x64 artifacts were used for the installed

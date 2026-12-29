@@ -1,7 +1,7 @@
 # Next release notes and operator guide
 
-**Unreleased · Linux x64 offline release candidate.** These notes cover #397 through #445
-in first-parent order. Separate local checks also ran on Windows x64 and macOS arm64. Use the
+**Unreleased · Linux x64 offline release candidate.** These notes cover #397 through #455
+in first-parent order. Windows x64 and macOS arm64 checks apply to earlier revisions. Use the
 [release verification guide](native-releases.md) for published assets. Check
 any signature or provenance against the exact asset and source. A local
 checksum alone cannot authenticate a build.
@@ -30,6 +30,16 @@ checksum alone cannot authenticate a build.
 | #443 | Windows SQLite directories receive private permissions at creation. Weekly recipe hashes preserve UTC results near date limits. |
 | #444 | The operator guide records the original platform checks and their limits. |
 | #445 | Packaging rebuilds the credential library so a prior Release build cannot leave a local debug path in the shipped DLL. |
+| #446–#448 | Package receipts and reproducible discovery examples distinguish historical names from current public evidence. |
+| #449–#452 | PowerShell projects published JSON through the compiled converter. Private audits reject malformed surrogate escapes. Keep the complete Python review kit together when moving it to another machine. Historical guides and receipts moved under `docs/archive/`. |
+| #453–#454 | Catalog reports attribute source revisions. Package selection and local validation now use shared lists. Malformed offline test settings fail before collection. |
+| #455 | For a failed catalog check, inspect `.reason` in Python or `$_.Exception.Data['Reason']` in PowerShell. [Missing and invalid input recovery](a1-catalog-search.md) retains the general `OperationFailed` code. |
+
+## Linux x64 candidate after #455
+
+Use the [installed qualification receipt](linux-installed-catalog-qualification.md)
+for the four artifacts built from `c3945bf`. The Linux archive below is the
+earlier baseline. The platform checks below apply only to the listed files.
 
 ## Local package checks on 2026-12-29
 

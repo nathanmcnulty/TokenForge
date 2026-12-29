@@ -1,6 +1,6 @@
 # Next release notes and operator guide
 
-**Unreleased · Linux x64 offline release candidate.** These notes cover #397 through #443
+**Unreleased · Linux x64 offline release candidate.** These notes cover #397 through #445
 in first-parent order. Separate local checks also ran on Windows x64 and macOS arm64. Use the
 [release verification guide](native-releases.md) for published assets. Check
 any signature or provenance against the exact asset and source. A local
@@ -28,6 +28,46 @@ checksum alone cannot authenticate a build.
 | #441 | The walkthrough covers multiple labels for one application. MCP descriptions explain filters and evidence summaries. |
 | #442 | The native builder restores locked dependencies before selecting a runtime for publication. |
 | #443 | Windows SQLite directories receive private permissions at creation. Weekly recipe hashes preserve UTC results near date limits. |
+| #444 | The operator guide records the original platform checks and their limits. |
+| #445 | Packaging rebuilds the credential library so a prior Release build cannot leave a local debug path in the shipped DLL. |
+
+## Local package checks on 2026-12-29
+
+Use the source commit and archive checksum together. These unsigned builds
+share version 0.48.0 with the December 28 builds. The December 29 source
+was `1a70b0bf195a26f50ab180e45feca7e51dab4d4c`, which includes #445.
+
+| Archive | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0-linux-x64.tar.gz` | `aa2bd4b0a7871c16a61079f3400ec00c55a5412c36e9ae2166cb7c1aab9c4608` |
+| `TokenForge-0.48.0-win-x64.zip` | `abfd36e042ed625c57fefa165b3aa3b5f28a59dcf7daf1db8ebefc743d8174d4` |
+| `TokenForge-0.48.0-osx-arm64.tar.gz` | `96de151d88abb11d4b72d2e11a009518821ba75c8081981072fae8dffa6d518c` |
+
+The release validator accepted all three archive and manifest pairs together.
+Each archive contained a native executable and 184 supporting files. All
+184 matched byte for byte across platforms, including the credential DLL.
+Each host passed the extracted package's seven credential bootstrap tests,
+profile creation and lookup, module import, synthetic catalog CLI and stdio
+MCP checks. The unchanged core tests used the December 28 results.
+
+Linux x64 passed 15 focused tests and 33 operator checks. All 12 steps of
+the offline installation rehearsal passed using `8104a4f` as the baseline.
+OfflineCatalog passed 51 tests and ReleaseReadiness passed 102 with no skips.
+Rollback restored the baseline executable digest. The build used a Linux-only
+projection of the locked dependencies and reused the unchanged Python wheel.
+
+On macOS arm64 the external restore stalled. The locked restore succeeded
+from the local cache. External vulnerability metadata was unavailable.
+
+**Windows checkout tip.** The packaging script compares file bytes with Git
+blobs. Automatic line-ending conversion can cause a mismatch even when
+`git status` is clean. From a clone containing the pinned commit, create
+a fresh worktree with the following command. The settings apply only to
+this checkout command.
+
+```powershell
+git -c core.autocrlf=false -c core.eol=lf worktree add --detach ../tf-445 1a70b0bf195a26f50ab180e45feca7e51dab4d4c
+```
 
 ## Local platform qualification on 2026-12-28
 

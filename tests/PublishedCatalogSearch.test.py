@@ -198,6 +198,54 @@ def check_synthetic(executable):
     print("Synthetic CLI catalog contract passed")
 
 
+def check_browsing(executable):
+    with tempfile.TemporaryDirectory() as directory:
+        snapshot = Path(directory)
+        data = contract_fixture(snapshot)
+        command = [*executable, "catalog", "search", "--snapshot", directory, "--revision", data["revision"]]
+
+        def run(*options, ok=True):
+            result = run_bounded("browse catalog", command + list(options), text=True, capture_output=True)
+            if ok:
+                assert result.returncode == 0 and not result.stderr, result.stderr
+            else:
+                assert result.returncode == 1 and not result.stdout
+                assert json.loads(result.stderr)["Code"] == "OperationFailed"
+            return result.stdout
+
+        options = ("--name", "Synthetic", "--page-size", "1")
+        first = run(*options, "--table")
+        second = run(*options, "--page", "2", "--table")
+        for page, text in enumerate((first, second), 1):
+            assert f"Page {page} of 2" in text and "caller-labelled" in text
+            assert data["searches"][0]["ids"][page - 1] in text and "Synthetic App" in text
+            assert "Alternate Name" not in text
+            assert ("Next: --page 2" in text) == (page == 1)
+            assert run(*options, "--page", str(page)) == run(*options, "--offset", str(page - 1))
+        assert json.loads(run("--page", "1"))["PageSize"] == 25
+        assert "Last page: --page 2" in run(*options, "--table", "--page", "3")
+        assert "No matches" in run("--table", "--name", "absent")
+        mixed = run("--table", "--include-non-verified")
+        assert "NonVerified" in mixed and "(no name)" in mixed and "Alternate Name | Synthetic App" in mixed
+        for args in [("--page", "0"), ("--page", "-1"), ("--page", "2147483647", "--page-size", "100"),
+                     ("--page", "2", "--offset", "1"), ("--table", "--offset", "0"),
+                     ("--table", "--json"), ("--table", "--projection", "full"), ("--table", "--table")]:
+            run(*args, ok=False)
+
+        path = snapshot / "applications.json"
+        doc = json.loads(path.read_bytes())
+        record = doc["Applications"][data["searches"][0]["ids"][0]]["Records"]["Discovery///"]
+        label = "Café\n\x1b[31m\u202e\u2028" + "x" * 200
+        record["Attributes"]["SourceClaims"][0]["Name"] = label
+        path.write_text(json.dumps(doc))
+        text = run("--table", "--name", "Café")
+        assert "Café" in text and "…" in text and len(text.splitlines()) == 4
+        assert "\x1b" not in text and "\u202e" not in text and "x" * 81 not in text
+        exact = json.loads(run("--projection", "compact", "--name", "Café"))
+        assert exact["Applications"][0]["MatchedNames"] == [label]
+    print("Catalog table, page/offset parity and terminal-safe labels passed")
+
+
 def synthetic_search(executable, snapshot, *options):
     result = run_bounded("synthetic search", [
         *executable, "catalog", "search", "--snapshot", str(snapshot), "--revision", SYNTHETIC_REVISION,
@@ -639,6 +687,7 @@ if __name__ == "__main__":
     if not executable:
         raise SystemExit("Usage: python3 tests/PublishedCatalogSearch.test.py [--synthetic-only] <tokenforge command...>")
     check_synthetic(executable)
+    check_browsing(executable)
     check_audience(executable)
     check_nullable_grants(executable)
     check_batch_lookup(executable)

@@ -25,7 +25,7 @@ internal static class NativePublishedCatalogCommand
         bool includeNonVerified = false;
         bool structuredCatalogResults = false, batchCatalogLookups = false, evidenceSummary = false;
         string projection = "full";
-        int? pageSize = null, offset = null;
+        int? pageSize = null, offset = null, page = null;
         var ids = new List<Guid>();
         var pairs = new List<(Guid AppId, Guid ResourceId)>();
         var scopes = new List<string>();
@@ -91,6 +91,13 @@ internal static class NativePublishedCatalogCommand
                     ids.Add(ParseGuid(ReadValue(ref i)));
                     break;
                 case "--id": id = ParseGuid(ReadValue(ref i)); break;
+                case "--table" when search:
+                    break;
+                case "--page" when search:
+                    if (!int.TryParse(ReadValue(ref i), out int number) || number < 1)
+                        throw new NativeCatalogArgumentException("--page requires a positive 32-bit integer starting at 1.");
+                    page = number;
+                    break;
                 case "--page-size" when search:
                     if (!int.TryParse(ReadValue(ref i), out int size) || size is < 1 or > MaxPageSize)
                         throw new NativeCatalogArgumentException($"--page-size requires an integer from 1 to {MaxPageSize}.");
@@ -137,7 +144,21 @@ internal static class NativePublishedCatalogCommand
             return RunStartup(snapshot, revision, trustedManifest, authorizedClient, publicScopeExport, privateScopeAudit,
                 structuredCatalogResults, batchCatalogLookups, check, evidenceSummary);
 
-        if (offset.HasValue)
+        bool table = seen.Contains("--table");
+        if (table && (seen.Contains("--json") || (seen.Contains("--projection") && projection != "compact")))
+            throw new NativeCatalogArgumentException("--table cannot be combined with --json or --projection full.");
+        if (table) page ??= 1;
+        if (page.HasValue)
+        {
+            if (offset.HasValue)
+                throw new NativeCatalogArgumentException("Use --page or --table without --offset.");
+            pageSize ??= DefaultPageSize;
+            long pageOffset = (page.Value - 1L) * pageSize.Value;
+            if (pageOffset > int.MaxValue)
+                throw new NativeCatalogArgumentException("The requested page exceeds the supported offset range.");
+            offset = (int)pageOffset;
+        }
+        else if (offset.HasValue)
             pageSize ??= DefaultPageSize;
         PublishedCatalog? catalog = null;
         IReadOnlyDictionary<Guid, PublishedCatalogResult>? lookups = null;
@@ -225,11 +246,17 @@ internal static class NativePublishedCatalogCommand
             return WriteBatch(new { SchemaVersion = 1, CatalogRevision = results[0].Result.CatalogRevision, Results = results });
         }
 
+        var query = new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified);
+        if (table)
+        {
+            var matches = catalog!.SearchCompact(query, offset!.Value, pageSize!.Value);
+            CatalogSearchTable.Write(matches, catalog.ManifestValidated, page!.Value, pageSize.Value);
+            return 0;
+        }
         object result = scopeEvidence != null
             ? scopeEvidence
             : detail ? exactEvidence ?? lookups![id!.Value]
-            : Search(catalog!, new PublishedCatalogQuery(id, name, resource, scopes, tenancy, includeNonVerified),
-                projection, pageSize, offset.GetValueOrDefault());
+            : Search(catalog!, query, projection, pageSize, offset.GetValueOrDefault());
         Console.WriteLine(JsonSerializer.Serialize(result));
         return 0;
     }

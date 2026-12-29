@@ -8,6 +8,11 @@ checksum alone cannot authenticate a build.
 
 ## What changes for operators
 
+After the Linux qualification at `c3945bf`, the native CLI added
+`catalog search --table` and one-based `--page` for browsing. See the
+[two-page example](getting-started.md#find-the-right-id-and-inspect-its-evidence).
+The qualified archive predates these options.
+
 | Merges | What to watch for |
 | --- | --- |
 | #397–#401 | Sign-in gap replay checks timestamps, continuations and coverage receipts more strictly. Interrupted lab lookups can retain a verified ordered prefix. Public-only AppIds and additive capture provenance survive review. Discovery protects unresolved requests and checks public exports. Keep the original inputs, selection, draft and checkpoints together. |

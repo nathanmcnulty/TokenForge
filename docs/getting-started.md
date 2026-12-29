@@ -30,6 +30,21 @@ independently of the files you are checking.
 
 ## Find the right ID and inspect its evidence
 
+Use a table to browse by name. Show one result at a time for this example.
+
+```bash
+browse=(--name Example --table --page-size 1)
+"$TF" catalog search "${catalog[@]}" "${browse[@]}"
+"$TF" catalog search "${catalog[@]}" "${browse[@]}" --page 2
+```
+
+Page 1 shows Example Calendar and suggests `--page 2`. Keep the same
+snapshot, filters and page size. On page 2, copy the AppId for Example
+Notes into the lookup below. The table previews names and shows whether
+the manifest was verified. The lookup gives you the full evidence.
+
+For automation, the same search returns JSON by default.
+
 ```bash
 query=(--name Example --projection compact --page-size 1)
 "$TF" catalog search "${catalog[@]}" "${query[@]}"

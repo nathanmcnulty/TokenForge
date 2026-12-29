@@ -2,8 +2,8 @@
 
 ## 2026-12-29 installed checks for `c3945bf82c03b8ef687f67791ebb054f8908d5ff`
 
-The [offline rehearsal](https://github.com/nathanmcnulty/TokenForge/blob/ca5d7b2bee7c995a5375cb5990feedf52e77ee6b/docs/linux-release-qualification.md)
-compared these unsigned Linux x64 files with the previous `1a70b0b` set.
+The offline rehearsal compared these unsigned Linux x64 files with the baseline at
+`1a70b0bf195a26f50ab180e45feca7e51dab4d4c`.
 Both report version 0.48.0. Use the full source commit and digests to
 distinguish them.
 
@@ -13,6 +13,23 @@ distinguish them.
 | `TokenForge-0.48.0.zip` | `1c03989b29ca07ca205f8cfe1382badfeedabb24076a4d641f6cd3bacaf72401` |
 | `tokenforge_catalog-0.1.0-py3-none-any.whl` | `d0979ea7d6f4f72958d2076e5fd16ce1d830432784b45483715d66d221164dc9` |
 | `TokenForge.Catalog.0.0.0-local.nupkg` | `fbc7919f2f909921b9465a831b482684bc890e00c94c2805c48696532d387bad` |
+
+| Baseline file | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0-linux-x64.tar.gz` | `aa2bd4b0a7871c16a61079f3400ec00c55a5412c36e9ae2166cb7c1aab9c4608` |
+| `TokenForge-0.48.0.zip` | `b78baf02720a9e2cd79af02183604993418973cd600ea66c3b44cf3533a97dae` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `543cabe84ea5f675ba788f41b07f1c8b3579c50d256d30d0adac6f08e7e0db2b` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `f4f2a47abb82d0b5ba1664ffbf4f884bf3e3bee78dcab8b38d455b9ef65818c3` |
+
+For offline review, open `docs/linux-release-qualification.md` in a checkout
+at driver commit `ca5d7b2bee7c995a5375cb5990feedf52e77ee6b`.
+The retained bundle is `2026-12-29-c3945bf-linux-release`.
+
+| Rehearsal input or output | SHA-256 |
+| --- | --- |
+| `scripts/Invoke-TokenForgeLinuxQualification.py` | `596ec2cca9fe241f14b5153939612270c21a2c0ff0f293f2288bbc48382cdffe` |
+| `tests/LinuxReleaseInstall.py` | `b9c85a85f9dce5c017546bdf484446904969c7cf2d9357709ebd58e9d1731fe5` |
+| `readiness-indexed.json` | `784f77732a0450a33bdf6a3d68f15b33fff525bb361811f7b2cd4952a17a099a` |
 
 The first run failed both package staging tests because the Git export
 lacked an index. Driver `ca5d7b2` indexed the pristine exports and repeated

@@ -157,6 +157,10 @@ class Qualification(unittest.TestCase):
 
         with patch.object(driver, "offline", local):
             driver.index_export(env, source)
+        for option, expected in (("--show-toplevel", source), ("--absolute-git-dir", source / ".git")):
+            actual = local(env, source, "git", "rev-parse", option).decode().strip()
+            self.assertEqual(actual, str(expected.resolve()))
+        self.assertFalse((source / ".git/objects/info/alternates").exists())
         (docs / "later.md").write_text("generated during testing")
         self.assertEqual(local(env, source, "git", "ls-files", "--cached", "--", "docs/"),
                          b"docs/tracked.md\n")

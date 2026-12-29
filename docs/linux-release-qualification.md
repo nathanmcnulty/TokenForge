@@ -123,7 +123,9 @@ in-place migrations, live accounts, other platforms, hosted checks, signing
 and publication unverified.
 
 Run `python3 -I -B tests/LinuxReleaseQualification.test.py` without package
-inputs. Small generated archives exercise installed digest mappings and
+inputs. The export test verifies an independent Git root and index with
+ignored archive members included and later generated files excluded.
+Small generated archives exercise installed digest mappings and
 runtime, source, NuGet commit and architecture mismatches. The tests also
 check tool identifiers on failed receipts, refusal of a changed helper copy
 and acceptance of packaging-only changes. Synthetic preset reports cover

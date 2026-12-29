@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 import gzip
+import json
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
@@ -24,6 +25,40 @@ DAY = '2026-12-27'
 
 
 class Recovery(unittest.TestCase):
+    def test_discovery_followup(self):
+        docs, _ = stage.publisher.PublicCatalogReview(ROOT, PUBLISHED).snapshot()
+        report = gate.evaluate(ROOT, PUBLISHED, PUBLISHED, '2026-12-29')
+        gaps = {r['appId'] for r in report['findings']
+                if r['code'] == 'MissingProvenance' and r['field'] == 'SourceClaims'}
+        self.assertEqual(len(gaps), 30)
+        observations = review.decode((DATA / 'observations-2026-12-29.json').read_bytes())
+        sources = review.delta.pinned_sources(docs[1])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'capture.json'
+            for key in ('roadtools', 'resources'):
+                self.assertEqual(observations[key]['revision'], sources[key]['revision'])
+                path.write_bytes(gzip.decompress((DATA / (key + '.json.gz')).read_bytes()))
+                self.assertFalse(gaps & review.capture_ids(key, path, sources[key]['sha256']))
+
+            # Preserve just the inserted row. Verify the entire reconstructed file.
+            previous = review.decode((DATA / 'observations-2026-12-27.json').read_bytes())
+            path.write_bytes(gzip.decompress((DATA / 'microsoftApps-5598986.json.gz').read_bytes()))
+            prior = review.capture_ids('microsoftApps', path, previous['microsoftApps']['sha256'])
+            self.assertFalse(gaps & prior)
+            rows = review.decode(path.read_bytes())
+            change = review.decode((DATA / 'microsoftApps-e75753f-insert.json').read_bytes())
+            rows.insert(change['index'], change['row'])
+            path.write_bytes((json.dumps(rows, indent=2, ensure_ascii=False) + '\n').encode())
+            stamp = observations['microsoftApps']
+            self.assertEqual(stamp['revision'], 'e75753f80da663631681955d2260b226d8e72d88')
+            current = review.capture_ids('microsoftApps', path, stamp['sha256'])
+            app = '9b975845-388f-4429-889e-eab1ef63949c'
+            self.assertEqual(current, prior | {app})
+            self.assertEqual(gaps & current, {app})
+            attrs = docs[0]['Applications'][app]['Records']['Discovery///']['Attributes']
+            self.assertEqual(change['row']['AppOwnerOrganizationId'], attrs['OwnerTenantId'])
+            self.assertEqual(change['row']['Source'], 'Graph')
+
     def test_priority_names_against_preserved_sources(self):
         triage = import_module('Report-TokenForgeCatalogDisagreements')
         pins = [FIRST, PARENT, CATALOG]

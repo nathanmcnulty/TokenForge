@@ -5,16 +5,18 @@ from unittest.mock import patch
 from importlib import import_module
 import json
 import os
+from pathlib import Path
 import sys
 import unittest
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 runner = import_module('Invoke-TokenForgeOfflineReviewValidation')
 SUITES = (
     'CatalogCandidateImport', 'AppIdBatchReview', 'PublicIngestionContracts',
     'PrivateSignInGapIntake', 'LabAppIdReview', 'PublicCatalogPublication',
     'CatalogReviewStaging', 'VerifiedCoverage', 'SignInCatalogGapAssembly',
-    'EntraCsvAssembly', 'DiscoveryCoverage', 'CatalogQualityGates',
+    'EntraCsvAssembly', 'DiscoveryCoverage', 'CatalogQualityGates', 'ScriptSharedLibrary',
 )
 
 

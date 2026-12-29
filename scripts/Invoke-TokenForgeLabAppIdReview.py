@@ -6,7 +6,6 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -21,17 +20,11 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 sys.dont_write_bytecode = True
 from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, decode
+from tokenforge_lib.json_io import load_script
 
 
-def load_tool(name):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-review = load_tool('Review-TokenForgeAppIdBatch')
-publisher = load_tool('Publish-TokenForgePublicCatalog')
+review = load_script('Review-TokenForgeAppIdBatch')
+publisher = load_script('Publish-TokenForgePublicCatalog')
 ISSUE = 151
 ISSUE_OWNER_ID = 6653432
 CONFIG_FIELDS = {'tenantId', 'clientId', 'principalName', 'modulePath', 'portalModulePath',

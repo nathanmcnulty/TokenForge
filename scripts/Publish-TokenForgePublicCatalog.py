@@ -3,161 +3,25 @@
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
-import hashlib
-from importlib import import_module
 import json
 import os
 import re
 import subprocess
 import sys
 
-from tokenforge_offline_catalog import OfflineCatalog, unique
+from tokenforge_lib.catalog_quality import CATALOG_FILES, PublicCatalogReview, expand_as_of
+from tokenforge_lib.json_io import load_script, sha256_bytes
+from tokenforge_offline_catalog import OfflineCatalog
 
 
 DATA_URL = 'https://github.com/nathanmcnulty/TokenForge.git'
 DATA_REF = 'refs/heads/discovery-data'
-CATALOG_FILES = (
-    'applications.json',
-    'applications.non-verified.json',
-    'applications.verified-evidence.json',
-)
-CATALOG_CONTRACTS = (
-    ('TokenForgeApplicationMetadata', 2),
-    ('TokenForgeNonVerifiedApplications', 1),
-    ('TokenForgeVerifiedApplicationEvidence', 1),
-)
-MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024
-MAX_SNAPSHOT_DEPTH = 64
 QUALITY_MAX_AGE_DAYS = 30
 
 
 def canonical_json(value):
     return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=True,
                        allow_nan=False) + '\n').encode()
-
-
-def reject_json_constant(value):
-    raise ValueError(f'Invalid JSON constant: {value}')
-
-
-def validate_depth(value, depth=1):
-    if depth > MAX_SNAPSHOT_DEPTH:
-        raise ValueError('Catalog JSON exceeds the native reader depth limit')
-    children = value.values() if isinstance(value, dict) else value
-    for child in children:
-        if isinstance(child, (dict, list)):
-            validate_depth(child, depth + 1)
-
-
-def nullable_field(row, name, expected_type):
-    value = row.get(name)
-    if value is not None and type(value) is not expected_type:
-        raise ValueError(f'Invalid {name} field')
-    if isinstance(value, str):
-        value.encode('utf-8', errors='strict')
-    return value
-
-
-def validate_observation(observation, *, verified):
-    if not isinstance(observation, dict):
-        raise ValueError('Evidence must be an object')
-    for field in ('EvidenceSource', 'ObservedAtUtc'):
-        value = nullable_field(observation, field, str)
-        if verified and (value is None or not value.strip()):
-            raise ValueError(f'Verified evidence requires nonempty {field}')
-    nullable_field(observation, 'OwnerOutsideTargetTenant', bool)
-    for field in ('Result', 'GraphErrorCode', 'ServicePrincipalType'):
-        nullable_field(observation, field, str)
-
-
-def validate_application(app_id, application):
-    if not isinstance(application, dict):
-        raise ValueError('Catalog application must be an object')
-    record_id = application.get('AppId')
-    if not isinstance(record_id, str) or record_id.lower() != app_id:
-        raise ValueError('Catalog AppId mismatch')
-    records = application.get('Records')
-    if not isinstance(records, dict):
-        raise ValueError('Catalog application Records must be an object')
-    for record in records.values():
-        attributes = record.get('Attributes') if isinstance(record, dict) else None
-        if not isinstance(attributes, dict):
-            raise ValueError('Catalog record Attributes must be an object')
-        nullable_field(record, 'LastSeenAt', str)
-        for conflict in nullable_field(attributes, 'MetadataConflicts', list) or ():
-            if (not isinstance(conflict, dict) or not isinstance(conflict.get('Field'), str)
-                    or not isinstance(conflict.get('Values'), list)):
-                raise ValueError('Invalid MetadataConflicts entry')
-        for claim in nullable_field(attributes, 'SourceClaims', list) or ():
-            if not isinstance(claim, dict):
-                raise ValueError('SourceClaims entries must be objects')
-            nullable_field(claim, 'Name', str)
-            nullable_field(claim, 'SourceName', str)
-            for grant in nullable_field(claim, 'Grants', list) or ():
-                if not isinstance(grant, dict):
-                    raise ValueError('Grants entries must be objects')
-                nullable_field(grant, 'ResourceId', str)
-                for scope in nullable_field(grant, 'Scopes', list) or ():
-                    if scope is not None:
-                        if not isinstance(scope, str):
-                            raise ValueError('Scopes entries must be strings or null')
-                        scope.encode('utf-8', errors='strict')
-
-
-def validate_applications(applications, *, verified):
-    for app_id, row in applications.items():
-        try:
-            if verified:
-                validate_application(app_id, row)
-            else:
-                if not isinstance(row, dict):
-                    raise ValueError('Non-verified application must be an object')
-                validate_application(app_id, row.get('CatalogRecord'))
-                nullable_field(row, 'Disposition', str)
-                nullable_field(row, 'Reason', str)
-                observation = nullable_field(row, 'Evidence', dict)
-                if observation is not None:
-                    validate_observation(observation, verified=False)
-        except ValueError as exc:
-            raise ValueError(f'{app_id}: {exc}') from exc
-
-
-class PublicCatalogReview(OfflineCatalog):
-    def snapshot(self):
-        documents = []
-        hashes = {}
-        for name, (format_name, version) in zip(CATALOG_FILES, CATALOG_CONTRACTS):
-            entry = self._read('ls-tree', self.commit, '--', name).split()
-            if len(entry) != 4 or entry[:2] != [b'100644', b'blob']:
-                raise ValueError(f'{name} must be a regular, non-executable file')
-            content = self._read('cat-file', 'blob', self.commit + ':' + name)
-            if len(content) > MAX_SNAPSHOT_BYTES:
-                raise ValueError(f'{name} exceeds the native reader size limit')
-            try:
-                document = json.loads(content.decode('utf-8-sig'), object_pairs_hook=unique,
-                                      parse_constant=reject_json_constant)
-            except (ValueError, RecursionError) as exc:
-                raise ValueError(f'{name} contains invalid catalog JSON') from exc
-            if (not isinstance(document, dict) or document.get('Format') != format_name
-                    or type(document.get('SchemaVersion')) is not int or document['SchemaVersion'] != version
-                    or not isinstance(document.get('Applications'), dict)):
-                raise ValueError(f'{name} has an unsupported catalog format')
-            validate_depth(document)
-            documents.append(document)
-            hashes[name] = hashlib.sha256(content).hexdigest()
-
-        verified, non_verified, evidence = (document['Applications'] for document in documents)
-        self.app_ids(verified, non_verified)
-        if verified.keys() != evidence.keys():
-            raise ValueError('Verified application IDs must exactly match verified evidence IDs')
-        validate_applications(verified, verified=True)
-        validate_applications(non_verified, verified=False)
-        for app_id, observation in evidence.items():
-            try:
-                validate_observation(observation, verified=True)
-            except ValueError as exc:
-                raise ValueError(f'{app_id}: {exc}') from exc
-        return documents, hashes
 
 
 def changes(before, after):
@@ -267,8 +131,7 @@ class QualityRefused(ValueError):
 
 def publication_quality(repo, receipt):
     """Apply the regression-only policy to an independently generated review."""
-    # The standalone checker itself imports the publisher for snapshot validation.
-    gate = import_module('Test-TokenForgeCatalogQuality')
+    gate = load_script('Test-TokenForgeCatalogQuality')
     parent, candidate = receipt['expectedParent'], receipt['candidate']
     try:
         commit = OfflineCatalog(repo, candidate)
@@ -284,7 +147,7 @@ def publication_quality(repo, receipt):
         blocking = Counter(f['code'] for f in findings if not f['inherited'])
         unresolved = Counter(f['code'] for f in findings if f['inherited'])
         expected = {'format': 'TokenForgeCatalogQuality', 'schemaVersion': 1,
-                    'baseline': parent, 'candidate': candidate, 'asOf': day + 'T23:59:59.9999999Z',
+                    'baseline': parent, 'candidate': candidate, 'asOf': expand_as_of(day),
                     'maxAgeDays': QUALITY_MAX_AGE_DAYS, 'exceptionsSha256': None, 'reviewed': [],
                     'passed': not findings, 'noNewBlockers': not blocking,
                     'blocking': blocking, 'needsReview': unresolved}
@@ -304,7 +167,7 @@ def publication_quality(repo, receipt):
 
 def publish(repo, parent, candidate, approved_sha256, *, before_push=None):
     receipt = review(repo, parent, candidate)
-    digest = hashlib.sha256(receipt).hexdigest()
+    digest = sha256_bytes(receipt)
     if digest != approved_sha256:
         raise ValueError('Approval digest does not match the exact catalog review')
     tip = remote_tip(repo)

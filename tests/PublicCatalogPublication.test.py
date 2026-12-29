@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 import hashlib
-import importlib.util
 from io import StringIO
 import json
 import os
@@ -18,12 +17,11 @@ from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
-spec = importlib.util.spec_from_file_location('publisher', SCRIPTS / 'Publish-TokenForgePublicCatalog.py')
-publisher = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(publisher)
-auto_spec = importlib.util.spec_from_file_location('auto_publisher', SCRIPTS / 'Invoke-TokenForgeLabCatalogPublication.py')
-auto_publisher = importlib.util.module_from_spec(auto_spec)
-auto_spec.loader.exec_module(auto_publisher)
+from tokenforge_lib.catalog_quality import SOURCES
+from tokenforge_lib.json_io import load_script
+
+publisher = load_script('Publish-TokenForgePublicCatalog')
+auto_publisher = load_script('Invoke-TokenForgeLabCatalogPublication')
 
 APP_ID = '00000001-0000-0000-c000-000000000000'
 OTHER_APP_ID = '00000002-0000-0000-c000-000000000000'
@@ -307,10 +305,9 @@ class PublicCatalogPublication(unittest.TestCase):
             'TokenForgeVerifiedApplicationEvidence',
         ), (2, 1, 1)):
             self.write(path, {'Format': format_name, 'SchemaVersion': version, 'Applications': {}})
-        ingest = auto_publisher.load_tool('Invoke-TokenForgePublicCatalogIngestion.py')
-        stamps = [dict(source=name, url=f'https://raw.githubusercontent.com/{repo}/{branch}/{path}',
+        stamps = [dict(source=name, url=url,
                        revision='1'*40, sha256='a'*64, currentIdCount=0)
-                  for name, (repo, branch, path) in ingest.SOURCES.items()]
+                  for name, url in SOURCES.items()]
         self.update(publisher.CATALOG_FILES[1], Applications={APP_ID: pending(APP_ID)}, Upstream=stamps)
         self.parent = self.commit('Reviewed baseline')
         self.git('push', self.remote, f'{self.parent}:{publisher.DATA_REF}')
@@ -358,7 +355,7 @@ class PublicCatalogPublication(unittest.TestCase):
     def test_exact_quality_policy_and_inconsistent_reports(self):
         candidate, receipt = self.candidate()
         review = json.loads(receipt)
-        gate = publisher.import_module('Test-TokenForgeCatalogQuality')
+        gate = load_script('Test-TokenForgeCatalogQuality')
         report = gate.evaluate(self.repo, self.parent, candidate, '2026-01-06')
         self.assertIs(report['passed'], False)
         self.assertEqual(publisher.publication_quality(self.repo, review), {
@@ -617,16 +614,16 @@ class PublicCatalogPublication(unittest.TestCase):
                 self.assertEqual((transaction['commit'], transaction['status']), (candidate, 'ReconciliationRequired'))
 
     def test_legacy_public_ingestion_survives_manual_and_automatic_promotion(self):
-        ingest = auto_publisher.load_tool('Invoke-TokenForgePublicCatalogIngestion.py')
+        ingest = load_script('Invoke-TokenForgePublicCatalogIngestion.py')
         args, checked, run = self.automatic()
         root = args.state.parent
         captures = root / 'captures'
         captures.mkdir()
         stamps, observations = [], {}
-        for name, (repo, branch, path) in ingest.SOURCES.items():
+        for name, url in SOURCES.items():
             raw = b'{"apps":{},"resourceidentifiers":{}}' if name == 'roadtools' else b'[]'
             (captures / (name + '.json')).write_bytes(raw)
-            stamps.append(dict(source=name, url=f'https://raw.githubusercontent.com/{repo}/{branch}/{path}',
+            stamps.append(dict(source=name, url=url,
                                revision='1'*40, sha256=hashlib.sha256(raw).hexdigest(), currentIdCount=0))
             observations[name] = dict(revision='1'*40, checkedAt='2026-01-01T00:00:00Z')
         url = next(s['url'] for s in stamps if s['source'] == 'microsoftApps')

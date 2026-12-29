@@ -1,95 +1,28 @@
 """Report local lab worker health as redacted JSON without running the worker or publisher."""
 
-import argparse
 from collections import Counter
-from contextlib import contextmanager
 from datetime import datetime, timezone
-import hashlib
+from functools import partial
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import sys
 
-MAX_JSON_BYTES = 8 * 1024 * 1024
-INPUT_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError)
-CONFIRMED = ('Published', 'AlreadyPublished', 'PublishedThenAdvanced')
-RESOLUTIONS = {'resolved-confirmed': 'ResolvedConfirmed', 'resolved-abandoned': 'ResolvedAbandoned'}
-RUN_REASONS = ('IncompleteRun', 'InvalidRun', 'UnboundPartial', 'CorruptReceipt', 'CorruptReadback',
-               'InvalidLegacyEmptyReview')
-BLOCK_REASONS = RUN_REASONS + ('OwnerOutsideRegistry', 'ManagedIdentity', 'OtherPrincipalType',
-                               'AudienceConflict', 'CatalogConflict')
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tokenforge_lib.fs_safe import open_dir_nofollow
+from tokenforge_lib.json_io import RedactedArgumentParser
+from tokenforge_lib.lab_state import (
+    BLOCK_REASONS, CONFIRMED, INPUT_ERRORS, JOB_STATUSES, MAX_JSON_BYTES, commit, count,
+    decode_worker_json, preflight_summary, read_json, require, transaction, utc,
+)
 
-
-def require(condition):
-    if not condition:
-        raise ValueError('Invalid input')
-
-
-@contextmanager
-def directory(path, parent=None):
-    """Keep reads relative to open directories, refusing symlinks at each step."""
-    fd = None
-    try:
-        for part in Path(path).parts or ('.',):
-            require(not part.startswith('.auth-'))
-            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-            if fd is not None:
-                os.close(fd)
-            fd = parent = child
-        yield fd
-    finally:
-        if fd is not None:
-            os.close(fd)
-
-
-def unique_object(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs))
-    return result
-
-
-def reject_number(_):
-    raise ValueError('Expected integer')
-
-
-def read_json(parent, name):
-    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_JSON_BYTES)
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    with os.fdopen(fd, 'rb') as stream:
-        require(os.path.samestat(info, os.fstat(fd)))
-        raw = stream.read(MAX_JSON_BYTES + 1)
-    return decode_json(raw), hashlib.sha256(raw).hexdigest()
-
-
-def decode_json(raw):
-    require(len(raw) <= MAX_JSON_BYTES)
-    doc = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object,
-                     parse_constant=reject_number, parse_float=reject_number)
-    require(isinstance(doc, dict))
-    return doc
-
-
-def utc(value):
-    require(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
-                         r'(?:\.[0-9]{1,6})?(?:Z|\+00:00)', value))
-    return datetime.fromisoformat(value.replace('Z', '+00:00'))
-
-
-def count(value):
-    require(type(value) is int and 0 <= value <= sys.maxsize)
-    return value
-
-
-def commit(value):
-    require(re.fullmatch('[0-9a-f]{40}', value))
+directory = partial(open_dir_nofollow, forbidden_prefix='.auth-')
 
 
 def last_job(doc, now, max_age, issues):
     status = doc['status']
-    require(status in ('NoWork', 'Complete', 'Partial', 'Failed', 'Error'))
+    require(status in JOB_STATUSES)
     code = count(doc['exitCode'])
     finished = utc(doc['finishedAt'])
     age = (now - finished).total_seconds()
@@ -145,116 +78,12 @@ def publication(doc, issues):
 
 def preflight(path, issues, from_stdin=False):
     if from_stdin:
-        return preflight_summary(decode_json(sys.stdin.buffer.read(MAX_JSON_BYTES + 1)), issues)
+        return preflight_summary(decode_worker_json(sys.stdin.buffer.read(MAX_JSON_BYTES + 1)), issues)
     if path is None:
         return {'status': 'NotProvided'}
     with directory(path.parent) as parent:
         doc, _ = read_json(parent, path.name)
     return preflight_summary(doc, issues)
-
-
-def preflight_summary(doc, issues):
-    status = doc['status']
-    require(status in ('Clear', 'Blocked'))
-    for field in ('runs', 'partialRuns', 'transactions'):
-        require(isinstance(doc[field], list) and all(isinstance(row, dict) for row in doc[field]))
-    registration = doc.get('registrationPending')
-    if 'registrationPending' in doc:
-        require(type(registration) is bool)
-    acknowledged = doc.get('acknowledgedRuns', [])
-    require(isinstance(acknowledged, list))
-    reviewed = set()
-    for row in acknowledged:
-        require(isinstance(row, dict) and row.keys() == {'run', 'reviewedAt'})
-        name = row['run']
-        require(re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_-]+', name) and name not in reviewed)
-        utc(row['reviewedAt'])
-        reviewed.add(name)
-    for field in ('runs', 'partialRuns'):
-        require(all(row.get('run') not in reviewed for row in doc[field]))
-    for row in doc['partialRuns']:
-        require(row['failure'] in ('LookupFailed', 'RegistrationUncertain'))
-    reasons = Counter()
-    for row in doc['runs']:
-        reason = row['reason']
-        require(isinstance(reason, str))
-        reasons[reason if reason in RUN_REASONS else 'Other'] += 1
-    pending = 0
-    transaction_reasons = Counter()
-    for row in doc['transactions']:
-        require(row['status'] in CONFIRMED + ('Ready', 'ReconciliationRequired'))
-        if row['status'] == 'ReconciliationRequired':
-            pending += 1
-            if 'reason' in row:
-                reason = row['reason']
-                known = ('ResolutionPending', 'UnverifiableJournal', 'UnverifiedAncestry')
-                transaction_reasons[reason if reason in known else 'Other'] += 1
-    unavailable = doc.get('reason') == 'RemoteTipUnavailable'
-    if unavailable:
-        require(doc['catalogCommit'] is None)
-    else:
-        commit(doc['catalogCommit'])
-    if status == 'Blocked':
-        issues.append('PreflightBlocked')
-    else:
-        require(not (reasons or pending or registration or 'reason' in doc))
-    return {'status': status, 'runReasons': dict(reasons), 'partialRuns': len(doc['partialRuns']),
-            'pendingTransactions': pending, 'transactionReasons': dict(transaction_reasons),
-            'remoteTipUnavailable': unavailable, 'registrationPending': registration,
-            'acknowledgedRuns': len(reviewed)}
-
-
-def transaction(work, name):
-    """Classify durable local records only. Never infer remote acceptance."""
-    files = os.listdir(work)
-    auth, pin = read_json(work, 'authorization.json')
-    candidate = auth['candidate']
-    commit(candidate)
-    commit(auth['expectedParent'])
-    require(auth['policy'] == 'PaseoMicrosoftOwnerV1' and auth.get('state', 'prepared') == 'prepared')
-    require(re.fullmatch('[0-9a-f]{64}', auth['reviewSha256']))
-    legacy = 'state' not in auth
-    attempted = 'attempted.json' in files
-    if attempted:
-        intent, _ = read_json(work, 'attempted.json')
-        require(intent == {'state': 'attempted', 'authorizationSha256': pin})
-    if 'result.json' not in files:
-        require('resolution.json' not in files)
-        return 'AttemptWithoutResult' if attempted or legacy else 'PreparedWithoutResult'
-
-    result, _ = read_json(work, 'result.json')
-    require(result['receipt'] == name and result['commit'] == candidate)
-    status = result['status']
-    if 'resolution.json' in files:
-        audit, _ = read_json(work, 'resolution.json')
-        original = audit.pop('previousResult')
-        require(attempted or legacy)
-        require(audit['authorizationSha256'] == pin and audit['receipt'] == name and audit['commit'] == candidate)
-        require(RESOLUTIONS[audit['state']] == audit['status'])
-        commit(audit['tip'])
-        utc(audit['resolvedAt'])
-        require(isinstance(audit['note'], str) and 1 <= len(audit['note'].strip()) <= 1000)
-        require(isinstance(original, dict) and original['state'] == 'reconciliation-required'
-                and original['status'] == 'ReconciliationRequired'
-                and original['commit'] == candidate and original['receipt'] == name)
-        if result == original:
-            return 'ResolutionPending'
-        require(result == audit)
-        return audit['status']
-    if legacy and 'state' not in result:
-        require(not attempted and status in ('Published', 'AlreadyPublished', 'Ready'))
-        return 'Ready' if status == 'Ready' else 'Confirmed'
-    if result['state'] == 'prepared':
-        require(not attempted and status == 'Ready')
-        return 'Ready'
-    require(attempted or legacy)
-    if result['state'] == 'confirmed':
-        require(status in CONFIRMED)
-        if status == 'PublishedThenAdvanced':
-            commit(result['tip'])
-        return 'Confirmed'
-    require(result['state'] == 'reconciliation-required' and status == 'ReconciliationRequired')
-    return 'ReconciliationRequired'
 
 
 def journal_report(parent, issues):
@@ -338,10 +167,9 @@ def inspect_root(root, args, now, report, issues):
         issues.append('IncompleteDiskScan')
 
 
-class HealthParser(argparse.ArgumentParser):
-    def error(self, message):
-        # argparse would otherwise repeat potentially private argument values.
-        self.exit(1, 'Invalid arguments. See --help.\n')
+class HealthParser(RedactedArgumentParser):
+    error_status = 1
+    error_message = 'Invalid arguments. See --help.\n'
 
 
 def main():

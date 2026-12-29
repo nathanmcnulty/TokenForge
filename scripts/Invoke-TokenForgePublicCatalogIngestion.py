@@ -6,7 +6,6 @@ from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 from http.client import HTTPException
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -20,22 +19,12 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 sys.dont_write_bytecode = True
 from tokenforge_catalog_candidate import candidate_commit, compact_json
 from tokenforge_offline_catalog import claim_ledger, decode
+from tokenforge_lib.catalog_quality import SOURCE_REFS as SOURCES, SOURCES as SOURCE_URLS, source_url
+from tokenforge_lib.json_io import load_script
 
 
-def load_tool(name):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-delta = load_tool('Diff-TokenForgePublicCatalog')
-publisher = load_tool('Publish-TokenForgePublicCatalog')
-SOURCES = {
-    'roadtools': ('dirkjanm/ROADtools', 'master', 'roadtx/roadtools/roadtx/firstpartyscopes.json'),
-    'microsoftApps': ('merill/microsoft-info', 'main', '_info/MicrosoftApps.json'),
-    'resources': ('f-bader/entrascopes.com', 'main', 'resources.json'),
-}
+delta = load_script('Diff-TokenForgePublicCatalog')
+publisher = load_script('Publish-TokenForgePublicCatalog')
 MAX_CAPTURE = 8 * 1024 * 1024
 CLAIM_FIELDS = {'Evidence', 'Location', 'SourceName', 'Name', 'IsResourceCandidate'}
 MAX_ADDITIONS = 25
@@ -69,7 +58,7 @@ def collect(stamps, captures, checked_at):
     observations = {}
     receipt = captures.parent / 'observations.json'
     for name, (repo, branch, path) in SOURCES.items():
-        url = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
+        url = SOURCE_URLS[name]
         if stamps[name]['url'] != url:
             raise ValueError('Catalog baseline disagrees with a configured public source')
         query = urlencode({'sha': branch, 'path': path, 'per_page': 1})
@@ -82,7 +71,7 @@ def collect(stamps, captures, checked_at):
                 raise ValueError('Public source did not return an exact file revision')
             revision = observation['revision'] = rows[0]['sha']
             if revision != stamps[name]['revision'] or stamps[name].get('additions'):
-                raw = download(f'https://raw.githubusercontent.com/{repo}/{revision}/{path}', MAX_CAPTURE)
+                raw = download(source_url(name, revision), MAX_CAPTURE)
         except (OSError, HTTPException, ValueError):
             observation['status'] = 'Unavailable'
         if raw is not None:
@@ -100,8 +89,7 @@ def candidate_row(app_id, evidence):
     if len(evidence) != 1:
         return None
     source = evidence[0]
-    repo, branch, path = SOURCES['microsoftApps']
-    official_url = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
+    official_url = SOURCE_URLS['microsoftApps']
     claims = source['currentClaims']
     if source['source'] != 'microsoftApps' or source['url'] != official_url or len(claims) != 1:
         return None

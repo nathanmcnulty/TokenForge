@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Offline typed evidence projection regressions; no authentication/network/native execution."""
 import copy
-import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-s = importlib.util.spec_from_file_location('inventory', REPO / 'scripts/New-TokenForgeFirstPartyInventory.py')
-m = importlib.util.module_from_spec(s);s.loader.exec_module(m)
+sys.path.insert(0, str(REPO / 'scripts'))
+from tokenforge_lib import inventory_inputs as inputs
+from tokenforge_lib import inventory_projection as projection
+
 CLIENT='11111111-1111-1111-1111-111111111111'
 RESOURCE='22222222-2222-2222-2222-222222222222'
 OBJECT='33333333-3333-3333-3333-333333333333'
@@ -23,11 +25,11 @@ class InventoryTests(unittest.TestCase):
         self.ledger={'Format':'TokenForgeApplicationMetadata','SchemaVersion':2,'Applications':{
             CLIENT:{'Records':{'Discovery///':{'Attributes':{'Name':'Public client','SourceClaims':[{'Evidence':'PublishedGraph','Location':'https://example.test/apps'}]},'PreviousVersions':[{'Attributes':{'Name':'Old public client','SourceClaims':[{'Evidence':'PublishedEntraDocs','Location':'https://example.test/old'}]}}]}}}}}
         self.graph={'ResourceId':RESOURCE,'Source':'https://example.test/permissions','Permissions':{'delegatedScopesList':[{'id':PERMISSION,'value':'Read.Fixture'}],'applicationScopesList':[]}}
-        self.inventory={'SchemaVersion':1,'TenantFingerprint':TENANT,'PrincipalFingerprint':PRINCIPAL,'CapturedAt':'2026-11-01T00:00:00Z','Applications':[{'AppId':CLIENT,'Name':'Private directory client','Ownership':'VerifiedMicrosoftOwner','OwnerTenantId':next(iter(m.OWNER_TENANTS)),'Registration':'Present'},{'AppId':RESOURCE,'Name':'Fixture resource','Registration':'Present','Ownership':'VerifiedMicrosoftOwner','OwnerTenantId':next(iter(m.OWNER_TENANTS)),'IsResourceCandidate':True}], 'DirectoryObjects':[{'AppId':RESOURCE,'ServicePrincipalObjectId':OBJECT}]}
-        self.signins={'TenantFingerprint':TENANT,'EventTypes':sorted(m.EVENT_TYPES),'Enumeration':'Complete','Since':'2026-10-01T00:00:00Z','Until':'2026-10-02T00:00:00Z','Applications':[{'AppId':CLIENT,'SignInCount':2}], 'IdentifierObservations':[{'Field':'resourceId','Value':OBJECT,'Count':2}], 'Resources':[{'SignInResourceId':OBJECT,'ResourceServicePrincipalObjectId':OBJECT,'SignInCount':2}]}
+        self.inventory={'SchemaVersion':1,'TenantFingerprint':TENANT,'PrincipalFingerprint':PRINCIPAL,'CapturedAt':'2026-11-01T00:00:00Z','Applications':[{'AppId':CLIENT,'Name':'Private directory client','Ownership':'VerifiedMicrosoftOwner','OwnerTenantId':next(iter(projection.OWNER_TENANTS)),'Registration':'Present'},{'AppId':RESOURCE,'Name':'Fixture resource','Registration':'Present','Ownership':'VerifiedMicrosoftOwner','OwnerTenantId':next(iter(projection.OWNER_TENANTS)),'IsResourceCandidate':True}], 'DirectoryObjects':[{'AppId':RESOURCE,'ServicePrincipalObjectId':OBJECT}]}
+        self.signins={'TenantFingerprint':TENANT,'EventTypes':sorted(projection.EVENT_TYPES),'Enumeration':'Complete','Since':'2026-10-01T00:00:00Z','Until':'2026-10-02T00:00:00Z','Applications':[{'AppId':CLIENT,'SignInCount':2}], 'IdentifierObservations':[{'Field':'resourceId','Value':OBJECT,'Count':2}], 'Resources':[{'SignInResourceId':OBJECT,'ResourceServicePrincipalObjectId':OBJECT,'SignInCount':2}]}
 
     def build(self, **kwargs):
-        return m.build(self.ledger,self.graph,self.inventory,**kwargs)
+        return projection.build(self.ledger,self.graph,self.inventory,**kwargs)
 
     def test_positive_definitions_never_erase_ambiguous_app_claim(self):
         self.ledger['Applications'][PERMISSION]=copy.deepcopy(self.ledger['Applications'][CLIENT])
@@ -66,7 +68,7 @@ class InventoryTests(unittest.TestCase):
         self.signins['Applications'][0]['EventTypeCounts']=[{'Value':'interactiveUser','Count':2}]
         result,_=self.build(signins=[self.signins])
         observed=result['Identifiers']['AppId:'+CLIENT]['ObservedSignIn'][0]
-        self.assertEqual(observed['RequestedEventTypes'],sorted(m.EVENT_TYPES))
+        self.assertEqual(observed['RequestedEventTypes'],sorted(projection.EVENT_TYPES))
         self.assertEqual(observed['ObservedEventTypeCounts'],[{'EventType':'interactiveUser','Count':2}])
         self.assertEqual(result['SignInCoverage'][0]['Coverage']['ByEventType'],{'interactiveUser':{'RecordCount':2}})
 
@@ -93,7 +95,7 @@ class InventoryTests(unittest.TestCase):
         self.inventory['AccessToken']='private-secret-token'
         self.inventory['Applications'][0]['Credential']='private-secret-token'
         self.signins.update(RawEvents=[{'userPrincipalName':'private-user','accessToken':'private-secret-token'}],Coverage={'Password':'private-secret-token','RetentionAvailability':'Unknown_NotEstablishedByQueryCompletion'})
-        result,queue=self.build(signins=[self.signins]);raw=m.encoded([result,queue]).decode()
+        result,queue=self.build(signins=[self.signins]);raw=inputs.encoded([result,queue]).decode()
         self.assertNotIn('private-secret-token',raw);self.assertNotIn('private-user',raw);self.assertNotIn('RawEvents',raw)
 
     def test_directory_owner_signin_issuance_and_api_are_separate(self):
@@ -104,7 +106,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_api_unknown_audience_is_not_filled_from_resource(self):
         proof={'TenantFingerprint':TENANT,'PrincipalFingerprint':PRINCIPAL,'ClientAppId':CLIENT,'ResourceAppId':RESOURCE,'Audience':None,'Method':'GET','Endpoint':'https://graph.microsoft.com/v1.0/me','StatusCode':200,'ObservedAt':None,'SourceSha256':'c'*64,'ContextVerified':True,'SourceBindings':{'Plan':'d'*64}}
-        proof['SourceSha256']=m.sha(json.dumps(proof['SourceBindings'],sort_keys=True,separators=(',', ':')).encode())
+        proof['SourceSha256']=inputs.sha(json.dumps(proof['SourceBindings'],sort_keys=True,separators=(',', ':')).encode())
         result,_=self.build(api_evidence=[{'Format':'TokenForgePrivateApiAccessProofs','SchemaVersion':1,'Proofs':[proof]}]);client=result['Identifiers']['AppId:'+CLIENT]
         self.assertTrue(client['VerifiedApiAccess']);self.assertIsNone(client['VerifiedApiAccess'][0]['Audience']);self.assertFalse(any(x.startswith('ObservedAudience:') for x in result['Identifiers']))
 
@@ -115,7 +117,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_unknown_identifier_does_not_become_app_and_projection_reproducible(self):
         self.ledger['Applications']['88888888-8888-8888-8888-888888888888']={'Records':{}}
-        a=self.build();b=self.build();self.assertEqual(m.encoded(a),m.encoded(b))
+        a=self.build();b=self.build();self.assertEqual(inputs.encoded(a),inputs.encoded(b))
         self.assertEqual(a[0]['Identifiers']['AppId:88888888-8888-8888-8888-888888888888']['Classification'],'Unresolved')
 
 
@@ -150,7 +152,7 @@ class InventoryTests(unittest.TestCase):
         result,_=self.build(signins=[self.signins])
         self.assertIn('LegacyResourceIdNamespaceUnmapped',result['Identifiers']['SignInResourceId:'+OBJECT]['ReviewReasons'])
         self.assertEqual(result['SignInCoverage'][0]['Coverage']['ByEventType']['interactiveUser']['RecordCount'],2)
-        self.assertNotIn('secret',m.encoded(result).decode())
+        self.assertNotIn('secret',inputs.encoded(result).decode())
 
     def test_compound_api_proof_digest_mismatch_refused(self):
         proof={'TenantFingerprint':TENANT,'PrincipalFingerprint':PRINCIPAL,'ClientAppId':CLIENT,'ResourceAppId':RESOURCE,'Audience':None,'Method':'GET','Endpoint':'https://graph.microsoft.com/v1.0/me','StatusCode':200,'ObservedAt':None,'SourceSha256':'c'*64,'ContextVerified':True,'SourceBindings':{'Plan':'d'*64}}
@@ -161,10 +163,10 @@ class InventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory)/'duplicate.json';p.write_text('{"id":1,"id":2}')
             with self.assertRaisesRegex(ValueError,'Duplicate'):
-                m.read(p)
+                inputs.read(p)
             link=Path(directory)/'link.json';link.symlink_to(p)
             with self.assertRaisesRegex(ValueError,'unlinked'):
-                m.read(link)
+                inputs.read(link)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

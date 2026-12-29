@@ -2,24 +2,26 @@
 """Measure the native Linux catalog CLI and stdio MCP against pinned public data."""
 import argparse
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import select
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tokenforge_lib.catalog_benchmark import (
+    CATALOG_PATHS, PAGE_SIZE, PROTOCOL, McpClient, canonical_response, file_sha256, peak_rss_kib, require, sha256,
+)
+
+
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = "d897aaee88f294969514a137b374a8b9f281eae4"
-FILES = ("applications.json", "applications.non-verified.json", "applications.verified-evidence.json")
-PROTOCOL = "2025-11-25"
-PAGE_SIZE = 25
-MAX_FRAME = 32 * 1024 * 1024
 APP = "0000000c-0000-0000-c000-000000000000"
 RESOURCE = "00000003-0000-0000-c000-000000000000"
 # Digests cover newline-separated AppIds in ascending order, with no final newline.
@@ -31,27 +33,6 @@ SEARCHES = {
                        171, "55bcc4268dddf9b0e4370ad3684aa6b756a945c031cb8bf7f27db813c9163501"),
     "browse": ([], {}, 2067, "6eacb21c8556c2d182ca4fb55f2346053cb7f12eb82df0da0dde2632a7096442"),
 }
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def sha256(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def file_sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def canonical_response(result):
-    return json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def check_parity(parity, label, result):
@@ -68,102 +49,6 @@ def match_ids(result, count, label):
     ids = [row["AppId"] for row in result["Applications"]]
     require(ids == sorted(set(ids)), f"{label}: expected unique AppIds in ascending order")
     return ids
-
-
-class McpClient:
-    def __init__(self, process, timeout):
-        self.process = process
-        self.timeout = timeout
-        self.request_id = 0
-        self.pending = bytearray()
-        os.set_blocking(process.stdin.fileno(), False)
-
-    def send(self, method, params=None, *, start=None, notification=False):
-        message = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            message["params"] = params
-        if not notification:
-            self.request_id += 1
-            message["id"] = self.request_id
-        payload = (json.dumps(message) + "\n").encode("utf-8")
-        start = time.perf_counter_ns() if start is None else start
-        deadline = start + self.timeout * 10**9
-
-        # Each fixed benchmark request fits in one atomic Linux pipe write.
-        pipe = self.process.stdin.fileno()
-        require(len(payload) <= os.fpathconf(pipe, "PC_PIPE_BUF"), "MCP request exceeds PIPE_BUF")
-        remaining = deadline - time.perf_counter_ns()
-        if remaining <= 0 or not select.select([], [pipe], [], remaining / 1e9)[1]:
-            raise TimeoutError(f"MCP {method}: write timed out")
-        self.process.stdin.write(payload)
-        if notification:
-            return None
-
-        pipe = self.process.stdout.fileno()
-        buffer = self.pending
-        chunk = b""
-        end = buffer.find(b"\n")
-        while end < 0:
-            remaining = deadline - time.perf_counter_ns()
-            if remaining <= 0 or not select.select([pipe], [], [], remaining / 1e9)[0]:
-                raise TimeoutError(f"MCP {method}: response timed out")
-            chunk = os.read(pipe, 65536)
-            require(chunk, f"MCP {method}: server closed stdout")
-            end = chunk.find(b"\n")
-            if end < 0:
-                require(len(buffer) + len(chunk) < MAX_FRAME, f"MCP {method}: response exceeds byte limit")
-                buffer.extend(chunk)
-
-        finished = time.perf_counter_ns()
-        if finished > deadline:
-            raise TimeoutError(f"MCP {method}: response timed out")
-        size = len(buffer) + end + 1 if chunk else end + 1
-        require(size <= MAX_FRAME, f"MCP {method}: response exceeds byte limit")
-        measurement = {"elapsed_ns": finished - start, "response_bytes": size}
-        if chunk:
-            if buffer:
-                buffer.extend(chunk)
-            else:
-                buffer = chunk
-        if size == len(buffer):
-            raw = buffer
-            self.pending = bytearray()
-        else:
-            raw = buffer[:size]
-            self.pending = bytearray(memoryview(buffer)[size:])
-        response = json.loads(raw)
-        require(response.get("jsonrpc") == "2.0" and response.get("id") == self.request_id,
-                f"MCP {method}: unexpected response envelope")
-        require("error" not in response, f"MCP {method}: JSON-RPC error")
-        return response["result"], measurement
-
-    def tool(self, name, arguments):
-        result, measurement = self.send("tools/call", {"name": name, "arguments": arguments})
-        require(isinstance(result, dict) and not result.get("isError"), f"MCP {name}: tool error")
-        structured = result.get("structuredContent")
-        content = result.get("content")
-        require(isinstance(structured, dict), f"MCP {name}: missing structured catalog result")
-        require(isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
-                and content[0].get("type") == "text" and isinstance(content[0].get("text"), str),
-                f"MCP {name}: expected one text catalog result")
-        try:
-            text_result = json.loads(content[0]["text"])
-        except ValueError as error:
-            raise ValueError(f"MCP {name}: invalid JSON in text catalog result") from error
-        require(canonical_response(text_result) == canonical_response(structured),
-                f"MCP {name}: text and structured catalog results differ")
-        return structured, measurement
-
-
-def peak_rss_kib(pid):
-    try:
-        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-            fields = line.split()
-            if len(fields) == 3 and fields[0] == "VmHWM:" and fields[2] == "kB":
-                return int(fields[1])
-    except OSError:
-        pass
-    return None
 
 
 def cli_call(command, timeout, env, cwd):
@@ -290,7 +175,7 @@ def benchmark(args, scratch):
     snapshot.mkdir()
     fixture = {}
     git_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
-    for name in FILES:
+    for name in CATALOG_PATHS:
         data = subprocess.run(["git", "--no-replace-objects", "cat-file", "blob", f"{REVISION}:{name}"],
                               cwd=ROOT, env=git_env, timeout=args.timeout, check=True,
                               stdout=subprocess.PIPE).stdout

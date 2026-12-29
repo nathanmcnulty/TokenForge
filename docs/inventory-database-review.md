@@ -14,6 +14,13 @@ Use a new output directory. An input, tree or source mismatch refuses completion
 
 The retained inventory's historical source identity remains separate from this generator and from the later #132 exact-window correction. The inventory is reused by its reviewed byte identity, not described as recollected or revalidated live under newer source.
 
+The review accepts the original single-file engine pinned in the
+[historical receipt](https://github.com/nathanmcnulty/TokenForge/blob/77deb70c6e0b37f0d1d623a8eab451584a20b830/docs/archive/receipts/first-party-inventory-v1-validation.json)
+or the current engine with matching wrapper and module hashes. It refuses a
+mixture of the two layouts. Public outputs record the current wrapper in
+`InventoryEngineSha256` and the input and projection modules in
+`InventoryModulesSha256`. The retained execution record stays private.
+
 ## Private review
 
 `review.md` contains all app/non-app and public-claim conflict rows, their priority, typed evidence, ownership status and established roles. `private-review.json` partitions every retained AppId exactly once, preserving each original evidence row:

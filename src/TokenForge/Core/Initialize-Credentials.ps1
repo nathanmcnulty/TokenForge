@@ -28,6 +28,18 @@
   $marker='TokenForge.Core.CredentialRuntime' -as [type]
  }
  if($marker -and $dllSha256){Assert-TokenForgeCredentialAssembly -Assembly $marker.Assembly -DllPath $dll -ExpectedSha256 $dllSha256}
+ # These reviewed DLLs predate the pure JSON helper. Keep every credential
+ # type bound to the verified DLL and compile only the converter from source.
+ $converter='TokenForge.Core.PublishedJsonConverter'
+ if($marker -and !$marker.Assembly.GetType($converter) -and $marker.Assembly.Location){
+  $legacyHash=(Get-FileHash -LiteralPath $marker.Assembly.Location -Algorithm SHA256).Hash.ToLowerInvariant()
+  if($legacyHash -cin @((Get-TokenForgeHistoricalHealthPairs) | ForEach-Object { $_.Split(':')[1] })){
+   Assert-TokenForgeCredentialAssembly -Assembly $marker.Assembly -DllPath $marker.Assembly.Location -ExpectedSha256 $legacyHash
+   $projection=Add-Type -Path (Join-Path $PSScriptRoot 'PublishedJsonConverter.cs') -CompilerOptions '/nullable:enable' -PassThru -ErrorAction Stop
+   if($projection -ne ($converter -as [type])){throw 'Incompatible catalog converter. Start a fresh PowerShell process.'}
+   $types=$types -cne $converter
+  }
+ }
  if(-not $marker -or $marker::Version -cne $expectedVersion -or @($types|Where-Object {$t=$_ -as [type];-not $t -or $t.Assembly -ne $marker.Assembly}).Count){
   throw 'An incompatible TokenForge credential runtime is already loaded. Start a fresh PowerShell process.'
  }

@@ -190,7 +190,8 @@ def extract_payload(archive, members, files, stage):
 
 
 def promote_output(staging, output):
-    # Same Linux primitive as the producer, kept here for single-file use.
+    # The trusted receiver runs from a single file under python -I, before any
+    # kit code can be trusted. Keep this primitive local to that entry point.
     at_fdcwd = -100
     rename_noreplace = 1
     try:

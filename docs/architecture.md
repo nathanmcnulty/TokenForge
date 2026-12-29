@@ -27,3 +27,18 @@ References: [authorization code + PKCE](https://learn.microsoft.com/en-us/entra/
 The [session vault and native CLI plan](session-vault.md) recommends extracting a shared .NET core with PowerShell and standalone CLI adapters, followed by explicit OS key-protection providers. It includes the Go tradeoff and the implemented offline teaching viewer.
 
 [Versioned release packaging](native-releases.md) provides six matching-architecture packages with archive checksums and GitHub build provenance. OS code signing remains separate.
+
+## Python command boundaries
+
+Keep the existing hyphenated filenames as command entry points. Put reusable
+parsers, comparisons and report builders in importable modules under
+`scripts/tokenforge_lib/`. A command can call those functions directly.
+Importing another command ties callers to its startup behavior and makes
+shared state depend on how the command was loaded.
+
+Use a subprocess when the process boundary matters. For example, the lab
+monitor limits the reporter's runtime and accepts only a validated summary.
+The [offline review kit](offline-review-kit.md) has an explicit file inventory.
+When a packaged command gains a dependency, include it in that inventory and
+run the Handoff preset from [local validation](local-validation.md) to check
+the extracted kit away from the checkout.

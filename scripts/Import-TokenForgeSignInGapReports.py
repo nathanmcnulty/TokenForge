@@ -4,26 +4,22 @@
 import argparse
 from collections import Counter, defaultdict
 import hashlib
-from importlib import import_module
 import json
 from pathlib import Path
 import subprocess
 import sys
 
 from tokenforge_entra_csv import PORTAL_ROW_CAP, instant, resource_match
+from tokenforge_lib import catalog_diff as public_delta, signin_reports
+from tokenforge_lib.signin_reports import fields, require
 from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, claim_ledger
 
-
-# The existing command modules also expose the offline report and aggregate rules.
-entra = import_module('Merge-TokenForgeEntraSignInCsvReports')
-sentinel = import_module('Import-TokenForgeSentinelSignInAggregate')
-public_delta = import_module('Diff-TokenForgePublicCatalog')
 
 # For Sentinel, each aggregate row expands to less than three times its
 # compact JSON size, even for a separate candidate with the longest table
 # name. The 8 MiB aggregate ceiling thus bounds the lists to 24 MiB.
 # The Entra receipt limit also covers the Sentinel lists and metadata.
-MAX_REPORT_BYTES = entra.MAX_FILE_BYTES
+MAX_REPORT_BYTES = signin_reports.MAX_FILE_BYTES
 MAX_DELTA_BYTES = 256 * 1024 * 1024
 
 SENTINEL_FORMAT = 'TokenForgeSentinelSignInGapReport'
@@ -32,8 +28,6 @@ SENTINEL_PROVENANCE = {
     'WorkspaceAvailability': 'Unknown', 'RetentionCoverage': 'Unknown',
     'TenantHistoryComplete': False, 'ActualAudience': 'UnknownFromSentinelSignInLogs',
 }
-fields = entra.fields
-require = entra.require
 
 
 def entra_observations(report, receipt):
@@ -47,7 +41,7 @@ def entra_observations(report, receipt):
 
 
 def validate_entra(report, commit, verified, nonverified, since, until):
-    _, receipt = entra.validate(report, commit, verified, nonverified, since, until)
+    _, receipt = signin_reports.validate(report, commit, verified, nonverified, since, until)
     rows = receipt.totals['CsvRows']
     return {
         'Since': receipt.since, 'UntilExclusive': receipt.until, 'ExportKind': receipt.category,
@@ -63,7 +57,7 @@ def validate_sentinel(report, commit, verified, nonverified, since, until):
     require(all(type(report[key]) is type(value) and report[key] == value
                 for key, value in SENTINEL_PROVENANCE.items()) and report['CatalogCommit'] == commit,
             'Invalid Sentinel provenance or pin')
-    low, high = (instant(sentinel.utc_instant(report[key]), require_zone=True)
+    low, high = (instant(signin_reports.utc_instant(report[key]), require_zone=True)
                  for key in ('Since', 'UntilExclusive'))
     require(since <= low < high <= until, 'Sentinel report is outside the validation envelope')
     require(all(isinstance(report[key], list) for key in ('Tables', 'Candidates', 'ObservedResources')),
@@ -72,18 +66,18 @@ def validate_sentinel(report, commit, verified, nonverified, since, until):
     for row in report['Tables']:
         fields(row, {'Table', 'Availability', 'InputState', 'AggregateRows'})
         table, state, rows = row['Table'], row['InputState'], row['AggregateRows']
-        require(table in sentinel.TABLE_FIELDS and table not in tables and row['Availability'] == 'Unknown'
+        require(table in signin_reports.TABLE_FIELDS and table not in tables and row['Availability'] == 'Unknown'
                 and state in ('Supplied', 'Unavailable', 'NotProvided') and type(rows) is int and rows >= 0
                 and (state == 'Supplied' or rows == 0), 'Invalid Sentinel table receipt')
         tables[table] = {**row, 'InputState': 'SuppliedEmpty' if state == 'Supplied' and rows == 0 else state}
-    require(tables.keys() == sentinel.TABLE_FIELDS.keys(), 'Missing Sentinel table receipt')
+    require(tables.keys() == signin_reports.TABLE_FIELDS.keys(), 'Missing Sentinel table receipt')
 
     seen = set()
     visible = Counter()
     observations = []
 
     def add(table, field, identifier, count, client, match=None):
-        require(tables[table]['InputState'] == 'Supplied' and field in sentinel.TABLE_FIELDS[table] and
+        require(tables[table]['InputState'] == 'Supplied' and field in signin_reports.TABLE_FIELDS[table] and
                 app_id_is_canonical(identifier) and type(count) is int and 0 < count < 2**63 and
                 (table, field, identifier) not in seen, 'Invalid or duplicate Sentinel observation')
         seen.add((table, field, identifier))
@@ -122,16 +116,16 @@ def validate_sentinel(report, commit, verified, nonverified, since, until):
 
 def intake(paths, commit, verified, nonverified, since, until, no_file):
     inputs, cases, resources = {}, defaultdict(list), defaultdict(list)
-    remaining = entra.MAX_BATCH_BYTES
+    remaining = signin_reports.MAX_BATCH_BYTES
     for path in paths:
-        raw, report = entra.read_local(path, min(MAX_REPORT_BYTES, remaining))
+        raw, report = signin_reports.read_local(path, min(MAX_REPORT_BYTES, remaining))
         remaining -= len(raw)
         digest = hashlib.sha256(raw).hexdigest()
         if digest in inputs:
             inputs[digest]['DuplicateCopiesIgnored'] += 1
             continue
         source = report['Format']
-        if source == entra.REPORT_FORMAT:
+        if source == signin_reports.REPORT_FORMAT:
             receipt, observations = validate_entra(report, commit, verified, nonverified, since, until)
         elif source == SENTINEL_FORMAT:
             receipt, observations = validate_sentinel(report, commit, verified, nonverified, since, until)
@@ -374,15 +368,15 @@ def main():
     parser.add_argument('reports', type=Path, nargs='*')
     args = parser.parse_args()
     since, until = [instant(value, require_zone=True) for value in (args.since, args.until)]
-    require(since < until and len(args.reports) <= entra.MAX_REPORTS, 'Invalid bounds or too many reports')
+    require(since < until and len(args.reports) <= signin_reports.MAX_REPORTS, 'Invalid bounds or too many reports')
     catalog = OfflineCatalog(args.catalog_repo, args.catalog_commit)
     baseline = catalog.partition(False)
     verified, nonverified = catalog.partition(True)['Applications'], baseline['Applications']
     catalog.app_ids(verified, nonverified)
-    no_file = entra.no_file_receipts(args.entra_no_file_receipts, since, until)
+    no_file = signin_reports.no_file_receipts(args.entra_no_file_receipts, since, until)
     result = intake(args.reports, args.catalog_commit, verified, nonverified, since, until, no_file)
     if args.public_delta is not None:
-        _, delta = entra.read_local(args.public_delta, MAX_DELTA_BYTES)
+        _, delta = signin_reports.read_local(args.public_delta, MAX_DELTA_BYTES)
         result = backlog(result, delta, baseline, claim_ledger(verified, nonverified))
     print(json.dumps(result, sort_keys=True, indent=2))
 

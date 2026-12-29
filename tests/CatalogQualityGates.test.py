@@ -1,7 +1,6 @@
 """Exercise the offline quality gate against local synthetic Git objects."""
 
 from hashlib import sha256
-from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -12,10 +11,11 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
-fixture = import_module('New-TokenForgeSyntheticCatalogHistory')
+from tokenforge_lib import catalog_history_fixture as fixture
+from tokenforge_offline_catalog import CATALOG_PATHS
 GATE = SCRIPTS / 'Test-TokenForgeCatalogQuality.py'
 APP, OTHER = fixture.REVIEWED, fixture.ADDITION
-VERIFIED, EXCLUDED, EVIDENCE = fixture.CATALOG_PATHS
+VERIFIED, EXCLUDED, EVIDENCE = CATALOG_PATHS
 REVIEW_PINS = ('SourceSha256', 'ClaimSha256', 'CaseEvidenceSha256', 'AcceptanceSha256')
 
 
@@ -34,7 +34,7 @@ class CatalogQuality(unittest.TestCase):
                     'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': ''}
         pins = fixture.generate(self.repo)['commits']
         self.git('checkout', '-q', '--detach', pins['promoted'])
-        self.docs = {name: json.loads((self.repo / name).read_bytes()) for name in fixture.CATALOG_PATHS}
+        self.docs = {name: json.loads((self.repo / name).read_bytes()) for name in CATALOG_PATHS}
         self.verified = self.docs[VERIFIED]['Applications']
         self.evidence = self.docs[EVIDENCE]['Applications']
         self.record = self.verified[APP]['Records']['Discovery///']

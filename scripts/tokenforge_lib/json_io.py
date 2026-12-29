@@ -2,10 +2,7 @@
 
 import argparse
 import hashlib
-from importlib import import_module
-from importlib.util import find_spec
 import json
-from pathlib import Path
 import re
 
 
@@ -54,15 +51,3 @@ class RedactedArgumentParser(argparse.ArgumentParser):
 
     def error(self, message):
         self.exit(self.error_status, self.error_message)
-
-
-def load_script(name):
-    """Import a sibling by its stem, sharing the standard import cache."""
-    stem = name.removesuffix('.py')
-    if not re.fullmatch(r'[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+', stem):
-        raise ValueError('Expected a hyphenated script name')
-    path = Path(__file__).resolve().parents[1] / (stem + '.py')
-    spec = find_spec(stem)
-    if spec is None or spec.origin is None or Path(spec.origin).resolve() != path:
-        raise ImportError(f'Sibling script unavailable: {stem}')
-    return import_module(stem)

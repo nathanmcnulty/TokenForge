@@ -4,11 +4,13 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'scripts'))
 spec = importlib.util.spec_from_file_location('review', REPO / 'scripts/New-TokenForgeInventoryDatabaseReview.py')
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -36,6 +38,32 @@ def private_row(identifier=APP, own=False, kinds=(), observed=False):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_historical_and_modular_engine_bindings(self):
+        receipt = json.loads((REPO / 'docs/archive/receipts/first-party-inventory-v1-validation.json').read_bytes())
+        command = m.INVENTORY_COMMAND.relative_to(REPO).as_posix()
+        legacy = receipt['SourceHashes'][command]
+        pins = {p: m.sha(p.read_bytes()) for p in (m.INVENTORY_COMMAND, *m.INVENTORY_MODULES)}
+        modules = {p.relative_to(REPO).as_posix(): pins[p] for p in m.INVENTORY_MODULES}
+        current = pins[m.INVENTORY_COMMAND]
+        expected = {'InventoryEngineSha256': current, 'InventoryModulesSha256': modules}
+
+        def verify(engine, overlay):
+            return m.inventory_bindings({'EngineSha256': engine, 'SourceOverlaySha256': overlay}, pins)
+
+        self.assertEqual(verify(legacy, {command: legacy}), expected)
+        overlay = {command: current, **modules}
+        self.assertEqual(verify(current, overlay), expected)
+        for key in overlay:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                verify(current, {**overlay, key: 'f' * 64})
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                verify(current, {k: v for k, v in overlay.items() if k != key})
+        with self.assertRaises(ValueError):
+            verify(legacy, {command: legacy, **modules})
+        with self.assertRaises(ValueError):
+            verify('a' * 64, {command: 'a' * 64})
+
+
     def setUp(self):
         self.baseline = {'Format': 'TokenForgeApplicationMetadata', 'SchemaVersion': 2, 'Runs': [],
                          'Applications': {APP: {'FirstSeenAt': STAMP, 'Records': {'Discovery///': record()}}}}

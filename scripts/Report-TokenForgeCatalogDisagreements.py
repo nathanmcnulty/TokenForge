@@ -9,10 +9,9 @@ from pathlib import Path
 import re
 import subprocess
 
+from tokenforge_lib.catalog_evidence import snapshot as evidence_snapshot
 from tokenforge_lib.catalog_quality import CLAIM_FIELDS, SOURCES, History, expand_as_of
-from tokenforge_lib.json_io import load_script
 
-evidence_report = load_script('Report-TokenForgeCatalogEvidenceQuality')
 APP_EVIDENCE = ('PublishedGraph', 'PublishedLearn', 'PublishedGitHub', 'PublishedEntraDocs')
 KNOWN_EVIDENCE = (*APP_EVIDENCE, 'PublishedMetadata', 'PublishedResource')
 
@@ -210,7 +209,7 @@ def report(repo, commits, as_of, days):
     if days < 0:
         raise ValueError('Invalid age')
     history = History(track_claims=True)
-    snapshots = [evidence_report.snapshot(repo, pin, history, as_of, days) for pin in sorted(set(commits))]
+    snapshots = [evidence_snapshot(repo, pin, history, as_of, days) for pin in sorted(set(commits))]
     summary = history.summarize(as_of, days)
     timelines = summary['differingFacts']
     requests = prepare(timelines, history)

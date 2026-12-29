@@ -173,6 +173,13 @@ os.execv({self.git!r}, [{self.git!r}, *args])
         (self.scripts / REPORTER).unlink()
         self.assertEqual(self.invoke(code=2)['issues'], ['ReportFailed'])
 
+    def test_invalid_reporter_stops_before_preflight(self):
+        marker = self.base / 'preflight-started'
+        self.fixture(f"open({str(marker)!r}, 'w').close()")
+        (self.scripts / REPORTER).write_text('def malformed(')
+        self.assertEqual(self.invoke(code=2)['issues'], ['ReportFailed'])
+        self.assertFalse(marker.exists())
+
     def test_old_success_replaced_before_child_runs(self):
         good = f'print({json.dumps(self.clear)!r})'
         self.fixture(good)

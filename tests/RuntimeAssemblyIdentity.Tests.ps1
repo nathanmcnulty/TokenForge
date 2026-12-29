@@ -12,7 +12,7 @@ Describe 'Real credential assemblies in isolated fresh PowerShell processes' -Sk
  }
  It 'binds actual loaded bytes and module identity for <Case>' -ForEach @(
   @{Case='HealthOldThenNew'},@{Case='HealthNewThenOld'},@{Case='HealthSourceThenNew'},
-  @{Case='HealthFresh'},@{Case='HealthRepeated'},@{Case='HealthIdenticalCopy'},@{Case='HealthReplacement'},
+  @{Case='HealthSourceCheckout'},@{Case='HealthFresh'},@{Case='HealthRepeated'},@{Case='HealthIdenticalCopy'},@{Case='HealthReplacement'},
   @{Case='DirectOldThenNew'},@{Case='DirectNewThenOld'},@{Case='DirectSourceThenNew'},@{Case='DirectRepeated'},@{Case='DirectReplacement'}
  ) {
   $root=Join-Path $TestDrive $Case;$null=[IO.Directory]::CreateDirectory($root,[IO.UnixFileMode]448)

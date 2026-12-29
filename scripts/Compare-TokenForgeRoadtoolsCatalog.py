@@ -3,7 +3,6 @@
 
 import argparse
 from collections import Counter, defaultdict
-from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -13,10 +12,11 @@ import sys
 
 sys.dont_write_bytecode = True
 
+from tokenforge_lib.observed_audit import build_token_inventory_with_catalog
 from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, canonical, claim_ledger, decode
 from tokenforge_public_membership import ZERO_ID
+from tokenforge_lib.review_files import SHA256, file_bytes
 
-review = import_module('Run-TokenForgeCatalogReview')
 SOURCE_URL = ('https://raw.githubusercontent.com/dirkjanm/ROADtools/master/'
               'roadtx/roadtools/roadtx/firstpartyscopes.json')
 METADATA = {'Name': 'name', 'PublicClient': 'public_client', 'Foci': 'foci', 'RedirectUris': 'redirect_uris'}
@@ -31,10 +31,10 @@ def read_capture(stamps, path):
     revision, sha256 = stamp.get('revision'), stamp.get('sha256')
     if (stamp.get('url') != SOURCE_URL
             or not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}', revision)
-            or not isinstance(sha256, str) or not review.SHA256.fullmatch(sha256)):
+            or not isinstance(sha256, str) or not SHA256.fullmatch(sha256)):
         raise ValueError('Expected one pinned ROADtools upstream designation')
     pin = {'url': SOURCE_URL, 'revision': revision, 'sha256': sha256}
-    return pin, decode(review.file_bytes(path, MAX_CAPTURE, sha256))
+    return pin, decode(file_bytes(path, MAX_CAPTURE, sha256))
 
 
 def guid(value, *, allow_zero=False):
@@ -151,7 +151,7 @@ def pair_detail(pair, raw, retained, observed, eligible):
 def build_report(catalog, capture, app_id=None, resource_id=None):
     nonverified = catalog.partition(False)
     pin, data = read_capture(nonverified['Upstream'], capture)
-    inventory, verified, _ = review.audit_tool._build_token_inventory_with_catalog(catalog)
+    inventory, verified, _ = build_token_inventory_with_catalog(catalog)
     raw, raw_fields, raw_ids = raw_projection(data)
     retained, retained_fields, retained_ids = retained_projection(claim_ledger(verified, nonverified['Applications']))
 

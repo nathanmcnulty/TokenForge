@@ -1,6 +1,5 @@
 """Offline integration tests. All catalog objects are generated in scratch space."""
 
-from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,7 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
-stage = import_module('Stage-TokenForgePublicCatalogUpdate')
+from tokenforge_lib import catalog_promotion as stage
 GENERATE = SCRIPTS / 'New-TokenForgeSyntheticCatalogHistory.py'
 REPORT = SCRIPTS / 'Report-TokenForgeCatalogEvidenceQuality.py'
 NATIVE = os.getenv('TOKENFORGE_TEST_NATIVE')

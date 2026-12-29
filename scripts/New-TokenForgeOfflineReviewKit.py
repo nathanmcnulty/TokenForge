@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -13,12 +12,14 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 from tokenforge_offline_catalog import OfflineCatalog
+from tokenforge_lib.output_promotion import promote_output
 
 
-promote_output = import_module('New-TokenForgeRuntimePackages').promote_output
 ARCHIVE = 'TokenForge-offline-review-kit.zip'
 MANIFEST = 'MANIFEST.json'
-SOURCE_PATHS = (
+REVIEW = 'scripts/Run-TokenForgeCatalogReview.py'
+LEGACY_PACKAGER = 'scripts/New-TokenForgeRuntimePackages.py'
+COMMON_SOURCE_PATHS = (
     'THIRD-PARTY-NOTICES.md',
     'docs/offline-catalog-review.md',
     'docs/offline-review-kit.md',
@@ -30,16 +31,43 @@ SOURCE_PATHS = (
     'scripts/Compare-TokenForgeObservedClientAudits.py',
     'scripts/Measure-TokenForgeObservedClientAudit.py',
     'scripts/Measure-TokenForgeVerifiedCoverage.py',
-    'scripts/New-TokenForgeRuntimePackages.py',  # Shared atomic output promotion.
     'scripts/Replay-TokenForgeGrantConsentAudit.py',
     'scripts/Report-TokenForgeCatalogRefresh.py',
-    'scripts/Run-TokenForgeCatalogReview.py',
+    REVIEW,
     'scripts/Stage-TokenForgeCatalogAudienceReview.py',
     'scripts/tokenforge_catalog_candidate.py',
     'scripts/tokenforge_catalog_metadata.py',
     'scripts/tokenforge_offline_catalog.py',
     'scripts/tokenforge_refresh_sources.py',
 )
+REVIEW_MODULES = (
+    'scripts/tokenforge_lib/audience_parent.py',
+    'scripts/tokenforge_lib/audience_receipts.py',
+    'scripts/tokenforge_lib/audience_review.py',
+    'scripts/tokenforge_lib/audit_comparison.py',
+    'scripts/tokenforge_lib/catalog_pack.py',
+    'scripts/tokenforge_lib/grant_replay.py',
+    'scripts/tokenforge_lib/metadata_claims.py',
+    'scripts/tokenforge_lib/observed_audit.py',
+    'scripts/tokenforge_lib/output_promotion.py',
+    'scripts/tokenforge_lib/refresh_coverage.py',
+    'scripts/tokenforge_lib/refresh_metadata.py',
+    'scripts/tokenforge_lib/refresh_provenance.py',
+    'scripts/tokenforge_lib/refresh_report.py',
+    'scripts/tokenforge_lib/refresh_rounds.py',
+    'scripts/tokenforge_lib/refresh_scope_queues.py',
+    'scripts/tokenforge_lib/refresh_timeline.py',
+    'scripts/tokenforge_lib/review_cases.py',
+    'scripts/tokenforge_lib/review_chain.py',
+    'scripts/tokenforge_lib/review_export.py',
+    'scripts/tokenforge_lib/review_files.py',
+    'scripts/tokenforge_lib/review_history.py',
+    'scripts/tokenforge_lib/review_plan.py',
+    'scripts/tokenforge_lib/review_reports.py',
+    'scripts/tokenforge_lib/review_rounds.py',
+    'scripts/tokenforge_lib/verified_coverage.py',
+)
+SOURCE_PATHS = COMMON_SOURCE_PATHS + ('scripts/tokenforge_lib/__init__.py',) + REVIEW_MODULES
 
 
 def json_bytes(value):
@@ -67,19 +95,36 @@ def read_sources(repo, commit):
     if object_format != b'sha1':
         raise ValueError('The source repository must use SHA-1 object IDs')
     source = OfflineCatalog(repo, commit, git_env=env)
-    tree = source._read('ls-tree', '--full-tree', '-rz', commit, '--', *SOURCE_PATHS)
+    # Both layouts have fixed allowlists. Use the legacy layout only when the
+    # pinned review command identifies it and none of the new modules are present.
+    candidates = (*SOURCE_PATHS, LEGACY_PACKAGER)
+    tree = source._read('ls-tree', '--full-tree', '-rz', commit, '--', *candidates)
     objects = {}
     for entry in tree.split(b'\0')[:-1]:
         metadata, name = entry.split(b'\t', 1)
         mode, kind, oid = metadata.split()
         path = name.decode('utf-8')
-        if path not in SOURCE_PATHS or kind != b'blob' or mode not in (b'100644', b'100755'):
+        if path not in candidates:
             raise ValueError(f'Expected an allowlisted regular source file: {path}')
-        objects[path] = oid.decode('ascii')
-    missing = set(SOURCE_PATHS) - objects.keys()
+        objects[path] = (mode, kind, oid)
+
+    def read_regular(path):
+        mode, kind, oid = objects[path]
+        if kind != b'blob' or mode not in (b'100644', b'100755'):
+            raise ValueError(f'Expected an allowlisted regular source file: {path}')
+        return source._read('cat-file', 'blob', oid.decode('ascii'))
+
+    files = {}
+    paths = SOURCE_PATHS
+    if REVIEW in objects and not (objects.keys() & REVIEW_MODULES):
+        files[REVIEW] = read_regular(REVIEW)
+        if b"\npromote_output = import_module('New-TokenForgeRuntimePackages').promote_output\n" in files[REVIEW]:
+            paths = (*COMMON_SOURCE_PATHS, LEGACY_PACKAGER)
+    missing = set(paths) - objects.keys()
     if missing:
         raise ValueError('Source commit is missing kit files: ' + ', '.join(sorted(missing)))
-    return {path: source._read('cat-file', 'blob', oid) for path, oid in objects.items()}
+    files.update((path, read_regular(path)) for path in paths if path not in files)
+    return files
 
 
 def make_kit(repo, commit, output):

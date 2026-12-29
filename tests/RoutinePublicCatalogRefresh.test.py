@@ -5,12 +5,14 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'scripts'))
 spec = importlib.util.spec_from_file_location('routine_refresh', REPO / 'scripts/Refresh-TokenForgePublicCatalog.py')
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -50,7 +52,7 @@ class RoutineRefreshTests(unittest.TestCase):
         with patch.object(m, 'ps', side_effect=stop_after_first):
             with self.assertRaises(KeyboardInterrupt):
                 m.acquire(self.root, self.state, Path('fake-pwsh'))
-        saved = m.adapter.read(self.root / 'acquisition.json')
+        saved = m.inputs.read(self.root / 'acquisition.json')
         self.assertEqual(saved['sources'][0]['status'], 'Captured')
         # The second dispatch was uncertain, and remains charged; it cannot be retried.
         self.assertEqual(saved['requests'], 2)
@@ -68,7 +70,7 @@ class RoutineRefreshTests(unittest.TestCase):
         payload = (REPO / 'tests/fixtures/public-health' / (first + '.json')).read_bytes()
         (raw / (first + '.json')).write_bytes(payload)
         self.state['sources'] = [{'name': first, 'uri': m.SOURCES[first], 'attempts': 1,
-                                  'status': 'Captured', 'sha256': m.adapter.digest(payload),
+                                  'status': 'Captured', 'sha256': m.inputs.digest(payload),
                                   'bytes': len(payload), 'retrievedAt': m.utc()}]
         self.state['requests'] = 1
         self.state['finishedAt'] = self.state['sources'][0]['retrievedAt']
@@ -185,8 +187,8 @@ class RoutineRefreshTests(unittest.TestCase):
 
     def test_acquisition_seal_checked_before_any_fetch(self):
         baseline = self.prepare_refresh()
-        m.write(self.root / 'acquisition-seal.json', {'sha256': m.adapter.digest((self.root / 'acquisition.json').read_bytes())})
-        state = m.adapter.read(self.root / 'acquisition.json')
+        m.write(self.root / 'acquisition-seal.json', {'sha256': m.inputs.digest((self.root / 'acquisition.json').read_bytes())})
+        state = m.inputs.read(self.root / 'acquisition.json')
         state['sources'] = []
         state['requests'] = 0
         state['complete'] = False
@@ -238,7 +240,7 @@ class RoutineRefreshTests(unittest.TestCase):
                      'Records': {'Discovery///': {'FirstSeenAt': projection, 'LastSeenAt': projection,
                                   'CurrentVersionFirstSeenAt': projection}}}}}
         frozen = json.dumps(incoming, sort_keys=True)
-        normalized = m.adapter.capture_observation(incoming, health, acquisition)
+        normalized = m.inputs.capture_observation(incoming, health, acquisition)
         self.assertEqual(normalized['Origins']['Discovery///']['LastObservedAt'], finish)
         self.assertEqual(normalized['Runs'][0]['ObservedAt'], finish)
         self.assertEqual(normalized['Runs'][0]['RecordedAt'], projection)
@@ -248,7 +250,7 @@ class RoutineRefreshTests(unittest.TestCase):
         self.assertEqual(json.dumps(incoming, sort_keys=True), frozen)
         health['collectedAt'] = (now + timedelta(minutes=10)).isoformat()
         with self.assertRaisesRegex(ValueError, 'capture window'):
-            m.adapter.capture_observation(incoming, health, acquisition)
+            m.inputs.capture_observation(incoming, health, acquisition)
 
     def test_edited_cached_result_cannot_claim_publishable(self):
         baseline = self.prepare_refresh()

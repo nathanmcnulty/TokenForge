@@ -1,41 +1,24 @@
 #!/usr/bin/env python3
 """Verify a private Linux evidence staging directory and rename it to a fresh sibling."""
 
-import ctypes
-from importlib import import_module
 import json
 import os
 import sys
 
 
-sys.dont_write_bytecode = True
-archive = import_module("Verify-TokenForgeEvidenceArchive")
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-
-def valid_basename(name):
-    return name not in ("", ".", "..") and "/" not in name and "\0" not in name
-
-
-def rename_noreplace(parent, source, destination):
-    # The other packaging CLIs use renameat2 with AT_FDCWD. Both names here
-    # must resolve relative to the parent opened before verification.
-    try:
-        rename = ctypes.CDLL(None, use_errno=True).renameat2
-    except AttributeError as error:
-        raise archive.VerificationError("atomic promotion requires Linux renameat2") from error
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    source, destination = os.fsencode(source), os.fsencode(destination)
-    if rename(parent, source, parent, destination, 1):  # RENAME_NOREPLACE
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
+from tokenforge_lib import evidence_archive as archive
+from tokenforge_lib import evidence_rename as publication
 
 
 def promote(path, pin, name):
     parent_path, separator, source = path.rstrip("/").rpartition("/")
-    if not valid_basename(source):
+    if not publication.valid_basename(source):
         raise archive.VerificationError("staging path must name a directory entry")
-    if not valid_basename(name) or name == source:
+    if not publication.valid_basename(name) or name == source:
         raise archive.VerificationError("choose a fresh sibling basename")
     pin = archive.normalize_pin(pin)
     with archive.archive_root(parent_path or ("/" if separator else ".")) as parent:
@@ -48,7 +31,7 @@ def promote(path, pin, name):
             current = os.stat(source, dir_fd=parent, follow_symlinks=False)
             if not os.path.samestat(opened, current):
                 raise archive.VerificationError("staging directory identity changed during verification")
-            rename_noreplace(parent, source, name)
+            publication.rename_noreplace(parent, source, name)
         finally:
             os.close(directory)
     return {"manifest_sha256": pin, "name": name}

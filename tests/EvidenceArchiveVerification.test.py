@@ -22,6 +22,10 @@ PROMOTE_SCRIPT = SCRIPT.with_name("Promote-TokenForgeEvidenceArchive.py")
 RESTORE_SCRIPT = SCRIPT.with_name("Restore-TokenForgeEvidenceArchive.py")
 INVENTORY_SCRIPT = SCRIPT.with_name("Verify-TokenForgeEvidenceInventory.py")
 DRAFT_SCRIPT = SCRIPT.with_name("New-TokenForgeEvidenceInventory.py")
+sys.path.insert(0, str(SCRIPT.parent))
+from tokenforge_lib import evidence_archive as archive
+from tokenforge_lib import evidence_copy, evidence_inventory, evidence_rename
+
 PAYLOAD = b"synthetic evidence"
 
 
@@ -39,7 +43,7 @@ class ArchiveVerificationTest(unittest.TestCase):
 
     def invoke(self, pin, root=None, extra=()):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), str(root or self.root), "--manifest-sha256", pin, *extra],
+            [sys.executable, "-I", "-B", "-S", str(SCRIPT), str(root or self.root), "--manifest-sha256", pin, *extra],
             capture_output=True, timeout=5, check=False,
         )
 
@@ -143,10 +147,10 @@ class ArchiveVerificationTest(unittest.TestCase):
             real_link(source, destination, **kwargs)
 
         with self.mock_unnamed_open(errno.EINVAL), patch.object(os, "link", side_effect=competing_link) as link:
-            with self.assertRaisesRegex(module["archive"].VerificationError, "already exists"):
+            with self.assertRaisesRegex(archive.VerificationError, "already exists"):
                 module["seal"](str(self.root))
             self.assertEqual(self.manifest.read_bytes(), b"winner")
-            with self.assertRaisesRegex(module["archive"].VerificationError, "already exists"):
+            with self.assertRaisesRegex(archive.VerificationError, "already exists"):
                 module["seal"](str(self.root))
             link.assert_called_once()
         self.assertCountEqual(self.root.parent.iterdir(), siblings)
@@ -182,7 +186,7 @@ class ArchiveVerificationTest(unittest.TestCase):
             return real_open(path, flags, *args, **kwargs)
 
         with patch.object(os, "open", side_effect=open_file), patch.object(os, "mkdir") as mkdir:
-            with self.assertRaisesRegex(module["archive"].VerificationError, "outside the source archive"):
+            with self.assertRaisesRegex(archive.VerificationError, "outside the source archive"):
                 module["seal"](str(self.root))
             mkdir.assert_not_called()
         self.assertFalse(self.manifest.exists())
@@ -371,7 +375,7 @@ class ArchiveVerificationTest(unittest.TestCase):
             real_link(source, destination, **kwargs)
 
         with patch.object(os, "link", side_effect=competing_link):
-            with self.assertRaisesRegex(module["archive"].VerificationError, "already exists"):
+            with self.assertRaisesRegex(archive.VerificationError, "already exists"):
                 module["seal"](str(self.root))
         self.assertEqual(self.manifest.read_bytes(), b"winner")
         self.assertCountEqual(self.root.iterdir(), [entry, self.manifest])
@@ -384,11 +388,11 @@ class ArchiveVerificationTest(unittest.TestCase):
         entry = self.root / "private-name\n"
         entry.write_bytes(PAYLOAD)
         expected = b"\\" + record(b"./private-name\\n")
-        with patch.object(module["archive"], "MANIFEST_LIMIT", len(expected) - 1):
-            with self.assertRaisesRegex(module["archive"].VerificationError, "16 MiB"):
+        with patch.object(archive, "MANIFEST_LIMIT", len(expected) - 1):
+            with self.assertRaisesRegex(archive.VerificationError, "16 MiB"):
                 module["seal"](str(self.root))
         self.assertEqual(list(self.root.iterdir()), [entry])
-        with patch.object(module["archive"], "MANIFEST_LIMIT", len(expected)):
+        with patch.object(archive, "MANIFEST_LIMIT", len(expected)):
             module["seal"](str(self.root))
         self.assertEqual(self.manifest.read_bytes(), expected)
 
@@ -468,13 +472,14 @@ class ArchiveVerificationTest(unittest.TestCase):
         pin = self.staged()
         module = self.load_promoter()
         promote = module["promote"]
+        rename = evidence_rename.rename_noreplace
         final = self.root.with_name("final")
 
         def competing_rename(parent, source, name):
             final.write_bytes(b"winner")
-            module["rename_noreplace"](parent, source, name)
+            rename(parent, source, name)
 
-        with patch.dict(promote.__globals__, rename_noreplace=competing_rename):
+        with patch.object(evidence_rename, "rename_noreplace", competing_rename):
             with self.assertRaises(FileExistsError):
                 promote(str(self.root), pin, final.name)
         self.assertEqual(final.read_bytes(), b"winner")
@@ -483,7 +488,6 @@ class ArchiveVerificationTest(unittest.TestCase):
     def test_promote_rejects_replaced_source_after_verification(self):
         pin = self.staged()
         module = self.load_promoter()
-        archive = module["archive"]
         verify = archive.verify_open_directory
         original = self.root.with_name("original")
 
@@ -507,7 +511,6 @@ class ArchiveVerificationTest(unittest.TestCase):
         self.manifest = self.root / "SHA256SUMS"
         pin = self.staged()
         module = self.load_promoter()
-        archive = module["archive"]
         verify = archive.verify_open_directory
         moved_parent = parent.with_name("moved-parent")
 
@@ -547,7 +550,7 @@ class ArchiveVerificationTest(unittest.TestCase):
 
     def restore_archive(self, pin, output=None, source=None, umask=0o077):
         return subprocess.run(
-            [sys.executable, str(RESTORE_SCRIPT), str(source or self.root),
+            [sys.executable, "-I", "-B", "-S", str(RESTORE_SCRIPT), str(source or self.root),
              str(output or self.root.with_name("restored")), "--manifest-sha256", pin],
             capture_output=True, timeout=5, check=False, umask=umask,
         )
@@ -574,7 +577,7 @@ class ArchiveVerificationTest(unittest.TestCase):
         self.assertEqual(restored.stderr, b"")
         verified = self.invoke(pin, root=output)
         self.assertEqual(verified.returncode, 0, verified.stderr)
-        self.assertEqual(json.loads(restored.stdout), json.loads(verified.stdout))
+        self.assertEqual(restored.stdout, verified.stdout)
         self.assertEqual((output / "SHA256SUMS").read_bytes(), data)
         self.assertEqual(self.manifest.read_bytes(), data)
         self.assertEqual(self.manifest.stat().st_mode & 0o7777, 0o644)
@@ -678,8 +681,6 @@ class ArchiveVerificationTest(unittest.TestCase):
         pin = hashlib.sha256(b"").hexdigest()
         child_identity = child.stat()
         open_entry = os.open
-        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(RESTORE_SCRIPT))
 
         def open_with_mount_boundary(path, flags, mode=0o777, *, dir_fd=None):
             # A bind mount opens the same directory inode, but ".." from
@@ -692,8 +693,8 @@ class ArchiveVerificationTest(unittest.TestCase):
 
         with patch.object(os, "open", side_effect=open_with_mount_boundary), \
                 patch.object(os, "mkdir") as mkdir:
-            with self.assertRaisesRegex(module["archive"].VerificationError, "outside the source"):
-                module["restore"](str(self.root), pin, str(child / "restored"))
+            with self.assertRaisesRegex(archive.VerificationError, "outside the source"):
+                evidence_copy.restore(str(self.root), pin, str(child / "restored"))
             mkdir.assert_not_called()
         self.assertEqual(list(child.iterdir()), [])
 
@@ -704,19 +705,16 @@ class ArchiveVerificationTest(unittest.TestCase):
         data = record(b"nested/private-name")
         self.manifest.write_bytes(data)
         pin = hashlib.sha256(data).hexdigest()
-        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(RESTORE_SCRIPT))
-        promotion = module["promotion"]
-        rename = promotion.rename_noreplace
+        rename = evidence_rename.rename_noreplace
         final = self.root.with_name("restored")
 
         def competing_rename(parent, source, name):
             final.write_bytes(b"winner")
             rename(parent, source, name)
 
-        with patch.object(promotion, "rename_noreplace", competing_rename):
+        with patch.object(evidence_rename, "rename_noreplace", competing_rename):
             with self.assertRaises(FileExistsError):
-                module["restore"](str(self.root), pin, str(final))
+                evidence_copy.restore(str(self.root), pin, str(final))
         self.assertEqual(final.read_bytes(), b"winner")
         self.assertEqual((directory / "private-name").read_bytes(), PAYLOAD)
         self.assertCountEqual(self.root.parent.iterdir(), [self.root, final])
@@ -801,7 +799,7 @@ class ArchiveVerificationTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["bytes_verified"], size)
 
     def test_growing_payload_cannot_extend_read(self):
-        module = runpy.run_path(str(SCRIPT))
+        original_regular_file = archive.regular_file
         path = self.root / "private-name"
         path.write_bytes(PAYLOAD)
         data = record(b"private-name")
@@ -823,13 +821,12 @@ class ArchiveVerificationTest(unittest.TestCase):
 
         @contextmanager
         def growing_file(directory, name):
-            with module["regular_file"](directory, name) as (stream, metadata):
+            with original_regular_file(directory, name) as (stream, metadata):
                 yield (GrowingStream(stream) if name == b"private-name" else stream), metadata
 
-        verify = module["verify"]
-        with patch.dict(verify.__globals__, regular_file=growing_file):
-            with self.assertRaisesRegex(module["VerificationError"], "size changed"):
-                verify(str(self.root), hashlib.sha256(data).hexdigest())
+        with patch.object(archive, "regular_file", growing_file):
+            with self.assertRaisesRegex(archive.VerificationError, "size changed"):
+                archive.verify(str(self.root), hashlib.sha256(data).hexdigest())
         self.assertEqual(reads, [len(PAYLOAD)])
 
 
@@ -1064,10 +1061,7 @@ class EvidenceInventoryTest(unittest.TestCase):
         self.assert_failure(self.invoke(pin), b"could not read a regular snapshot file")
 
     def test_repeated_directory_identity_is_rejected(self):
-        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(INVENTORY_SCRIPT))
-        archive = module["archive"]
-        rows = module["snapshot_rows"](self.data)
+        rows = evidence_inventory.snapshot_rows(self.data)
         open_entry = os.open
 
         def open_alias(name, flags, *, dir_fd):
@@ -1079,7 +1073,7 @@ class EvidenceInventoryTest(unittest.TestCase):
         with archive.archive_root(str(self.root)) as root:
             with patch.object(os, "open", side_effect=open_alias):
                 with self.assertRaisesRegex(archive.VerificationError, "row 2: archive directory aliases"):
-                    module["verify_archives"](root, rows)
+                    evidence_inventory.verify_archives(root, rows)
 
     def test_snapshot_structure_and_limits(self):
         valid = json.dumps(self.data).encode()

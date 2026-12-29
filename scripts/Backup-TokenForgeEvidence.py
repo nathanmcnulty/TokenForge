@@ -2,20 +2,20 @@
 """Make a read-only, verified Linux backup or restore of one pinned evidence inventory."""
 
 from contextlib import contextmanager
-from importlib import import_module
 import json
 import os
-from pathlib import Path
 import sys
 import uuid
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tokenforge_lib.fs_safe import DIRECTORY_FLAGS, open_checked_file, open_dir_nofollow, single_file_info
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-restore = import_module("Restore-TokenForgeEvidenceArchive")
-inventory = import_module("Verify-TokenForgeEvidenceInventory")
-archive = restore.archive
+from tokenforge_lib import evidence_archive as archive
+from tokenforge_lib import evidence_copy as archive_copy
+from tokenforge_lib import evidence_inventory as inventory
+from tokenforge_lib import evidence_rename as publication
+from tokenforge_lib.fs_safe import DIRECTORY_FLAGS, open_checked_file, open_dir_nofollow, single_file_info
 
 
 def require(condition):
@@ -25,7 +25,7 @@ def require(condition):
 
 def check_sources(root, records, parent):
     """Tighten the ordinary archive verifier's link policy for backups."""
-    restore.require_outside_source(root, parent)
+    archive_copy.require_outside_source(root, parent)
     destination = os.fstat(parent)
     devices = {os.fstat(root).st_dev}
     identities = {inventory.directory_identity(root)}
@@ -64,7 +64,7 @@ def make_read_only(stage):
 
 @contextmanager
 def staging(parent, name):
-    require(restore.promotion.valid_basename(name))
+    require(publication.valid_basename(name))
     try:
         os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
@@ -81,7 +81,7 @@ def staging(parent, name):
             yield scratch, stage
             current = os.stat(scratch, dir_fd=parent, follow_symlinks=False)
             require(os.path.samestat(current, os.fstat(stage)))
-            restore.promotion.rename_noreplace(parent, scratch, name)
+            publication.rename_noreplace(parent, scratch, name)
             installed = True
             os.fsync(parent)
         finally:
@@ -89,7 +89,7 @@ def staging(parent, name):
                 if not installed:
                     for _, _, _, directory in os.fwalk(".", dir_fd=stage, onerror=walk_error):
                         os.fchmod(directory, 0o700)
-                    restore.clear_stage(stage)
+                    archive_copy.clear_stage(stage)
             finally:
                 os.close(stage)
     finally:
@@ -111,12 +111,12 @@ def backup(source_path, output_path, snapshot, pin):
         same_volume = check_sources(source, records, parent) or snapshot_device == os.fstat(parent).st_dev
         with staging(parent, name) as (scratch, stage):
             stage_path = os.path.join(parent_path, scratch)
-            with restore.open_copy(stage, b"snapshot.json") as stream:
+            with archive_copy.open_copy(stage, b"snapshot.json") as stream:
                 stream.write(data)
             os.mkdir("archives", 0o700, dir_fd=stage)
             copies = os.path.join(stage_path, "archives")
             for basename, manifest_pin in records:
-                restore.restore(os.path.join(source_path, basename), manifest_pin, os.path.join(copies, basename))
+                archive_copy.restore(os.path.join(source_path, basename), manifest_pin, os.path.join(copies, basename))
             make_read_only(stage)
 
             # Restore hashes the source stream. Independently reopen the destination.

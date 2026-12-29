@@ -4,15 +4,17 @@
 from contextlib import closing, contextmanager
 import errno
 import hashlib
-from importlib import import_module
 import json
 import os
 import secrets
 import sys
 
 
-sys.dont_write_bytecode = True
-archive = import_module("Verify-TokenForgeEvidenceArchive")
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from tokenforge_lib import evidence_archive as archive
 
 # Linux pathname arguments allow 4096 bytes including the terminating NUL.
 LINUX_PATH_MAX = 4096

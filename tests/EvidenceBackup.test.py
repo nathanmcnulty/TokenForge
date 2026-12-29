@@ -15,6 +15,8 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 SCRIPT = SCRIPTS / "Backup-TokenForgeEvidence.py"
 VERIFY = SCRIPTS / "Verify-TokenForgeEvidenceInventory.py"
 sys.path.insert(0, str(SCRIPTS))
+from tokenforge_lib import evidence_archive, evidence_copy, evidence_inventory
+
 backup = import_module(SCRIPT.stem)
 PRIVATE = "private-archive-never-emit"
 DATA = b"private synthetic payload"
@@ -142,7 +144,7 @@ class EvidenceBackup(unittest.TestCase):
         self.assertTrue(self.target.is_symlink())
 
     def test_destination_corruption_and_late_collision_fail_closed(self):
-        real_restore = backup.restore.restore
+        real_restore = evidence_copy.restore
 
         def corrupt(source, pin, output):
             real_restore(source, pin, output)
@@ -151,16 +153,16 @@ class EvidenceBackup(unittest.TestCase):
         def run():
             backup.backup(str(self.source), str(self.target), str(self.snapshot), self.pin)
 
-        with patch.object(backup.restore, "restore", corrupt), self.assertRaises(backup.archive.VerificationError):
+        with patch.object(evidence_copy, "restore", corrupt), self.assertRaises(evidence_archive.VerificationError):
             run()
         self.assertFalse(self.target.exists())
-        verify = backup.inventory.verify_archives
+        verify = evidence_inventory.verify_archives
 
         def collide(root, rows):
             self.target.mkdir()
             return verify(root, rows)
 
-        with patch.object(backup.inventory, "verify_archives", collide), self.assertRaises(FileExistsError):
+        with patch.object(evidence_inventory, "verify_archives", collide), self.assertRaises(FileExistsError):
             run()
         self.assertEqual(list(self.target.iterdir()), [])
         self.assertFalse(list(self.base.glob(".tokenforge-backup-*")))

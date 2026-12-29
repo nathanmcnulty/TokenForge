@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Draft a v1 inventory snapshot from explicit selections in a pinned index export."""
 
-import argparse
 from bisect import bisect_right
-from importlib import import_module
 import json
+import os
 import re
 import sys
 
 
-sys.dont_write_bytecode = True
-inventory = import_module("Verify-TokenForgeEvidenceInventory")
-archive = inventory.archive
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from tokenforge_lib import evidence_archive as archive
+from tokenforge_lib import evidence_inventory as inventory
+
 
 WHOLE_SHA256 = re.compile(r"(?<!\w)[0-9a-fA-F]{64}(?!\w)")
 HEADING = re.compile(r"^ {0,3}#{1,6}(?=$|[ \t])(.*)$")

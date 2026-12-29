@@ -8,22 +8,23 @@ import math
 import os
 from pathlib import Path
 import platform
-import runpy
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 
-# Reuse the bounded stdio client, including its text/structured result parity check.
-MCP = runpy.run_path(str(Path(__file__).with_name("Measure-TokenForgeOfflineCatalog.py")))
-require = MCP["require"]
-sha256 = MCP["file_sha256"]
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tokenforge_lib.catalog_benchmark import (
+    CATALOG_PATHS, PAGE_SIZE, PROTOCOL, McpClient, canonical_response, file_sha256, peak_rss_kib, require,
+)
+
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 RESOURCE = "aaaaaaaa-0000-0000-0000-000000000001"
 NAMES = ["Synthetic Alpha", "Synthetic Beta", "Synthetic Gamma"]
 SCOPES = ["Sample.Read", "Sample.Write"]
-PAGE_SIZE = 25
 FILTERS = {
     "broad_name": {"name": "synthetic"},
     "broad_resource_scope": {"resourceId": RESOURCE, "scopes": SCOPES},
@@ -39,7 +40,7 @@ def write_json(path, data):
 
 
 def generate_fixture(root, ids):
-    applications, rejected, evidence = MCP["FILES"]
+    applications, rejected, evidence = CATALOG_PATHS
     claims = [{"Name": name, "Grants": [{"ResourceId": RESOURCE, "Scopes": SCOPES}]} for name in NAMES]
     records = {"Synthetic": {"Attributes": {"SourceClaims": claims}}}
     write_json(root / applications, {
@@ -54,7 +55,7 @@ def generate_fixture(root, ids):
         "Applications": {key: {"EvidenceSource": "synthetic", "ObservedAtUtc": "2026-01-01"}
                          for key in ids},
     })
-    files = {name: sha256(root / name) for name in MCP["FILES"]}
+    files = {name: file_sha256(root / name) for name in CATALOG_PATHS}
     source = {"path": "synthetic.json", "sha256": "7" * 64}
 
     def pair(key):
@@ -82,9 +83,9 @@ def generate_fixture(root, ids):
     })
     write_json(root / "manifest.json", {
         "SchemaVersion": 3, "CatalogRevision": REVISION, "Files": files,
-        "PrivateAuditSha256": sha256(root / "audit.json"),
+        "PrivateAuditSha256": file_sha256(root / "audit.json"),
     })
-    return {file.name: {"bytes": file.stat().st_size, "sha256": sha256(file)} for file in sorted(root.iterdir())}
+    return {file.name: {"bytes": file.stat().st_size, "sha256": file_sha256(file)} for file in sorted(root.iterdir())}
 
 
 def search(client, ids, filters, offset, projection):
@@ -115,16 +116,16 @@ def measure(binary, case, root, env, ids, args):
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
                           env=env, cwd=root) as process:
         try:
-            client = MCP["McpClient"](process, args.timeout)
+            client = McpClient(process, args.timeout)
             init, startup = client.send("initialize", {
-                "protocolVersion": MCP["PROTOCOL"], "capabilities": {},
+                "protocolVersion": PROTOCOL, "capabilities": {},
                 "clientInfo": {"name": "synthetic-catalog-regression", "version": "1"},
             }, start=start)
-            require(init["protocolVersion"] == MCP["PROTOCOL"], "Unexpected MCP protocol")
+            require(init["protocolVersion"] == PROTOCOL, "Unexpected MCP protocol")
             client.send("notifications/initialized", notification=True)
             results, timings = [], []
             if case == "private_audit_load":
-                peak = MCP["peak_rss_kib"](process.pid)
+                peak = peak_rss_kib(process.pid)
                 timings.append(startup["elapsed_ns"])
                 # Exercise the final pair after measuring load, outside the timing window.
                 result, _ = client.tool("get_scope_evidence", {"appId": ids[-1], "resourceId": RESOURCE})
@@ -144,7 +145,7 @@ def measure(binary, case, root, env, ids, args):
                     result, elapsed = search(client, ids, filters, offset, "full" if index % 2 else "compact")
                     timings.append(elapsed)
                     results.append(result)
-                peak = MCP["peak_rss_kib"](process.pid)
+                peak = peak_rss_kib(process.pid)
             require(peak and peak > 0, "Linux VmHWM unavailable")
             process.stdin.close()
             require(process.wait(timeout=args.timeout) == 0, "MCP failed on shutdown")
@@ -152,14 +153,14 @@ def measure(binary, case, root, env, ids, args):
             if process.poll() is None:
                 process.kill()
                 process.wait()
-    digest = hashlib.sha256(MCP["canonical_response"](results).encode()).hexdigest()
+    digest = hashlib.sha256(canonical_response(results).encode()).hexdigest()
     return digest, {"peak_rss_kib": peak, "elapsed_ns": timings,
                     "latency_ms": statistics.median(timings) / 1e6,
                     "operations_per_second": len(timings) * 1e9 / sum(timings)}
 
 
 def profile(binary, label):
-    return {"label": label, "sha256": sha256(binary),
+    return {"label": label, "sha256": file_sha256(binary),
             "cases": {case: {"samples": []} for case in CASES}}
 
 
@@ -183,7 +184,7 @@ def compare(candidate, baseline, limit):
 def benchmark(args, root):
     ids = [f"00000001-0000-0000-0000-{index:012d}" for index in range(1, args.apps + 1)]
     workload = {"applications": args.apps, "page_size": PAGE_SIZE, "warm_pages": args.pages,
-                "files": generate_fixture(root, ids), "protocol": MCP["PROTOCOL"]}
+                "files": generate_fixture(root, ids), "protocol": PROTOCOL}
     candidate = profile(args.binary, args.label)
     report = {"schema_version": 1, "created_utc": datetime.now(timezone.utc).isoformat(),
               "host": {"kernel": platform.release(), "machine": platform.machine(), "python": platform.python_version()},

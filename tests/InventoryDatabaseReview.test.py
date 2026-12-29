@@ -4,11 +4,13 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'scripts'))
 spec = importlib.util.spec_from_file_location('review', REPO / 'scripts/New-TokenForgeInventoryDatabaseReview.py')
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)

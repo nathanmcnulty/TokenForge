@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/Measure-TokenForgeCatalogRegression.py"
+sys.path.insert(0, str(SCRIPT.parent))
 SUITE = runpy.run_path(str(SCRIPT))
 
 

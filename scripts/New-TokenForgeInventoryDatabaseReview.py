@@ -2,18 +2,19 @@
 """Prepare a private database review and public-input-only candidate; never collect or publish."""
 import argparse
 import collections
-import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import sys
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tokenforge_lib.inventory_inputs import sha, unique
+from tokenforge_lib.inventory_projection import INVENTORY_COMMAND, INVENTORY_MODULES, build
 
 REPO = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('inventory', REPO / 'scripts/New-TokenForgeFirstPartyInventory.py')
-inventory = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(inventory)
-sha = lambda data: hashlib.sha256(data).hexdigest()
 GUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 PUBLIC_INPUTS = ('Baseline', 'Candidate', 'Merill', 'PreviousMerill', 'Graph', 'Definitions', 'Acquisition')
 
@@ -30,7 +31,7 @@ def read_bytes(path):
 
 
 def read(data):
-    return json.loads(data, object_pairs_hook=inventory.unique)
+    return json.loads(data, object_pairs_hook=unique)
 
 
 def files(root):
@@ -107,7 +108,7 @@ def claim_versions(app):
 def public_review(baseline, candidate, graph, definitions, merill, previous_merill, bindings):
     """This function has NO private input. Never derive a public decision by redaction."""
     preserve_history(baseline, candidate)
-    projected, _ = inventory.build(candidate, graph, definitions=(definitions,))
+    projected, _ = build(candidate, graph, definitions=(definitions,))
     positive = {r['Identifier']: r['NonAppDefinitions'] for r in projected['Identifiers'].values()
                 if r['Namespace'] == 'Identifier' and r['NonAppDefinitions']}
     rows = {}
@@ -248,7 +249,7 @@ def render_review(private, public):
 
 
 def _prepare(manifest_path, output):
-    source_paths = (Path(__file__), REPO / 'scripts/New-TokenForgeFirstPartyInventory.py')
+    source_paths = (Path(__file__), INVENTORY_COMMAND, *INVENTORY_MODULES)
     source_pins = {p: sha(p.read_bytes()) for p in source_paths}
     manifest_bytes = read_bytes(manifest_path)
     manifest = read(manifest_bytes)
@@ -266,7 +267,10 @@ def _prepare(manifest_path, output):
         raise ValueError('Retained inventory receipt mismatch.')
     if retained['Bindings']['0']['Sha256'] != sha(inputs['Baseline']):
         raise ValueError('Inventory refers to a different historical public baseline.')
-    if retained['Bindings']['Execution']['EngineSha256'] != source_pins[source_paths[1]]:
+    execution = retained['Bindings']['Execution']
+    if (execution['EngineSha256'] != source_pins[INVENTORY_COMMAND]
+            or any(execution.get('SourceOverlaySha256', {}).get(str(path.relative_to(REPO))) != source_pins[path]
+                   for path in INVENTORY_MODULES)):
         raise ValueError('Retained inventory engine changed; review equivalence before reuse.')
     if data['AcquisitionSeal'] != {'sha256': sha(inputs['Acquisition'])}:
         raise ValueError('Frozen acquisition seal mismatch.')
@@ -297,7 +301,7 @@ def _prepare(manifest_path, output):
         raise ValueError('Data tree/application binding mismatch.')
     bindings = {key: {'Sha256': sha(inputs[key]), 'Bytes': len(inputs[key])} for key in PUBLIC_INPUTS}
     bindings.update({'BaselineCommit': manifest['BaselineCommit'], 'PreparedReleaseCommit': manifest['PreparedReleaseCommit'],
-                     'GeneratorSha256': sha(Path(__file__).read_bytes()), 'InventoryEngineSha256': sha((REPO / 'scripts/New-TokenForgeFirstPartyInventory.py').read_bytes())})
+                     'GeneratorSha256': sha(Path(__file__).read_bytes()), 'InventoryEngineSha256': source_pins[INVENTORY_COMMAND]})
     public = public_review(baseline, candidate, data['Graph'], data['Definitions'], data['Merill'], data['PreviousMerill'], bindings)
     private = private_review(retained, public, {'InputManifestSha256': sha(manifest_bytes),
                               'InventorySha256': sha(inputs['Inventory']), 'InventoryExecution': retained['Bindings']['Execution'],

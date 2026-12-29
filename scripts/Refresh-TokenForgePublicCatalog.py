@@ -4,19 +4,22 @@ import argparse
 from datetime import datetime, timezone
 import fcntl
 import gzip
-import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tokenforge_lib import catalog_reconciliation as adapter
+from tokenforge_lib import catalog_reconciliation_inputs as inputs
+
 REPO = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('reconciliation', REPO / 'scripts/Reconcile-TokenForgePublicApplications.py')
-adapter = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(adapter)
 SOURCES = {
     'roadtools': 'https://raw.githubusercontent.com/dirkjanm/ROADtools/master/roadtx/roadtools/roadtx/firstpartyscopes.json',
     'microsoftApps': 'https://raw.githubusercontent.com/merill/microsoft-info/main/_info/MicrosoftApps.json',
@@ -52,7 +55,7 @@ def utc():
 
 def write(path, value):
     """Atomically persist the journal before dispatch; never truncate its old copy."""
-    data = adapter.encoded(value)
+    data = inputs.encoded(value)
     fd, temporary = tempfile.mkstemp(prefix='.journal-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
@@ -77,7 +80,7 @@ def git(root, *args, env=None):
 def inventory(root):
     if root.is_symlink() or any(p.is_symlink() for p in root.rglob('*') if '.git' not in p.relative_to(root).parts):
         raise ValueError('Linked input/output files are refused.')
-    return {str(p.relative_to(root)): {'sha256': adapter.digest(p.read_bytes()), 'bytes': p.stat().st_size}
+    return {str(p.relative_to(root)): {'sha256': inputs.digest(p.read_bytes()), 'bytes': p.stat().st_size}
             for p in sorted(root.rglob('*')) if p.is_file() and '.git' not in p.relative_to(root).parts}
 
 
@@ -105,7 +108,7 @@ def ps(pwsh, script, args, log, timeout=300):
 
 
 def validate_acquisition(root, state):
-    job = adapter.read(adapter.regular(root / 'job.json'))
+    job = inputs.read(inputs.regular(root / 'job.json'))
     if (state['startedAt'] != job['acquisitionStartedAt'] or
             state['deadlineEpoch'] != job['acquisitionDeadlineEpoch'] or
             state['sourceRevision'] != job['sourceRevision'] or
@@ -144,8 +147,8 @@ def acquire(root, state, pwsh, offline=False):
         if prior:
             if prior['status'] != 'Captured':
                 raise ValueError('Uncertain/failed source attempt remains charged; no automatic retry: ' + name)
-            data = adapter.regular(raw / (name + '.json')).read_bytes()
-            if len(data) != prior['bytes'] or adapter.digest(data) != prior['sha256']:
+            data = inputs.regular(raw / (name + '.json')).read_bytes()
+            if len(data) != prior['bytes'] or inputs.digest(data) != prior['sha256']:
                 raise ValueError('Retained public input changed: ' + name)
             continue
         if offline:
@@ -161,13 +164,13 @@ def acquire(root, state, pwsh, offline=False):
         # A crash anywhere after intent leaves the attempt charged and terminal.
         temporary = raw / (name + '.partial')
         ps(pwsh, script, [REPO, name, temporary, min(remaining, 180)], root / ('get-' + name), timeout=min(remaining, 180) + 2)
-        data = adapter.regular(temporary).read_bytes()
+        data = inputs.regular(temporary).read_bytes()
         if len(data) > 8388608:
             raise ValueError('Source exceeds 8 MiB.')
         os.replace(temporary, raw / (name + '.json'))
         if time.time() > state['deadlineEpoch']:
             raise ValueError('Capture exceeded original deadline; uncertain intent remains charged.')
-        row.update(status='Captured', sha256=adapter.digest(data), bytes=len(data), retrievedAt=utc())
+        row.update(status='Captured', sha256=inputs.digest(data), bytes=len(data), retrievedAt=utc())
         state['finishedAt'] = row['retrievedAt']
         state['complete'] = len(state['sources']) == 3
         write(root / 'acquisition.json', state)
@@ -175,26 +178,28 @@ def acquire(root, state, pwsh, offline=False):
 
 def initialize(root, baseline, expected, native, pwsh):
     checked_baseline(baseline, expected)
-    if adapter.digest(adapter.regular(baseline / GRAPH).read_bytes()) != GRAPH_SHA256:
+    if inputs.digest(inputs.regular(baseline / GRAPH).read_bytes()) != GRAPH_SHA256:
         raise ValueError('Pinned Graph definitions changed.')
     for path, key in [(native, 'nativeSha256'), (native.parent / 'src/TokenForge/lib/net10.0/TokenForge.Credentials.dll', 'credentialSha256'),
                       (pwsh, 'powerShellSha256')]:
-        if adapter.digest(adapter.regular(path).read_bytes()) != PINNED[key]:
+        if inputs.digest(inputs.regular(path).read_bytes()) != PINNED[key]:
             raise ValueError('Approved runtime unavailable or changed; no build/download fallback.')
-    source = {str(p.relative_to(REPO)): adapter.digest(p.read_bytes()) for p in sorted((REPO / 'src/TokenForge').rglob('*')) if p.is_file()}
+    source = {str(p.relative_to(REPO)): inputs.digest(p.read_bytes()) for p in sorted((REPO / 'src/TokenForge').rglob('*')) if p.is_file()}
     for name in ['TokenForgePublicHealth.ps1', 'Invoke-TokenForgePublicHealth.ps1', 'Export-TokenForgeCatalogDownload.ps1',
                  'Compare-TokenForgePermissionIdentifiers.ps1', 'TokenForgePublicPermissions.ps1',
-                 'Reconcile-TokenForgePublicApplications.py', 'Refresh-TokenForgePublicCatalog.py']:
-        source['scripts/' + name] = adapter.digest((REPO / 'scripts' / name).read_bytes())
+                 'Refresh-TokenForgePublicCatalog.py']:
+        source['scripts/' + name] = inputs.digest((REPO / 'scripts' / name).read_bytes())
+    for name in adapter.RECONCILIATION_SOURCES:
+        source[name] = inputs.digest((REPO / name).read_bytes())
     files = inventory(baseline)
     ledger_sha = files['applications.json']['sha256']
-    manifests = [(p, adapter.read(p)) for p in (baseline / 'downloads').glob('*.manifest.json')]
+    manifests = [(p, inputs.read(p)) for p in (baseline / 'downloads').glob('*.manifest.json')]
     blob = git(baseline, 'rev-parse', 'HEAD:applications.json')
     matches = [(p, m) for p, m in manifests if m.get('SourceSha256') == ledger_sha and m.get('SourceGitBlob') == blob]
     if len(matches) != 1:
         raise ValueError('Exactly one source-byte-bound baseline download manifest is required.')
     manifest_path, manifest = matches[0]
-    adapter.select_permission_overlap(baseline, manifest['ContentSha256'])
+    inputs.select_permission_overlap(baseline, manifest['ContentSha256'])
     root.mkdir(mode=0o700)
     shutil.copytree(baseline, root / 'baseline', ignore=shutil.ignore_patterns('.git'))
     pin = {'mainCommit': git(REPO, 'rev-parse', 'HEAD'), 'dataCommit': expected,
@@ -205,28 +210,28 @@ def initialize(root, baseline, expected, native, pwsh):
     deadline = datetime.fromisoformat(now).timestamp() + 180
     write(root / 'job.json', {'acquisitionStartedAt': now, 'acquisitionDeadlineEpoch': deadline, 'baseline': str(baseline), 'expectedBaseline': expected,
                              'sourceRevision': pin['mainCommit'], 'sourceFiles': source,
-                             'pinSha256': adapter.digest((root / 'baseline-pin.json').read_bytes()),
-                             'runtimeSha256': adapter.digest((root / 'runtime-equivalence.json').read_bytes())})
+                             'pinSha256': inputs.digest((root / 'baseline-pin.json').read_bytes()),
+                             'runtimeSha256': inputs.digest((root / 'runtime-equivalence.json').read_bytes())})
     write(root / 'acquisition.json', {'kind': 'FrozenAnonymousPublicInputs', 'schemaVersion': 1,
           'sourceRevision': pin['mainCommit'], 'authentication': False, 'startedAt': now, 'finishedAt': now,
           'deadlineEpoch': deadline, 'requests': 0, 'sources': [], 'complete': False})
 
 
 def assert_job(root, baseline, expected, native, pwsh):
-    job = adapter.read(adapter.regular(root / 'job.json'))
+    job = inputs.read(inputs.regular(root / 'job.json'))
     if job['baseline'] != str(baseline) or job['expectedBaseline'] != expected:
         raise ValueError('Existing job is bound to a different baseline.')
     checked_baseline(baseline, expected)
     for path, digest in job['sourceFiles'].items():
-        if adapter.digest(adapter.regular(REPO / path).read_bytes()) != digest:
+        if inputs.digest(inputs.regular(REPO / path).read_bytes()) != digest:
             raise ValueError('Executed source changed during job: ' + path)
     for path, key in [('baseline-pin.json', 'pinSha256'), ('runtime-equivalence.json', 'runtimeSha256')]:
-        if adapter.digest(adapter.regular(root / path).read_bytes()) != job[key]:
+        if inputs.digest(inputs.regular(root / path).read_bytes()) != job[key]:
             raise ValueError('Frozen job binding changed.')
-    check_inventory(root / 'baseline', adapter.read(root / 'baseline-pin.json')['files'])
-    check_inventory(baseline, adapter.read(root / 'baseline-pin.json')['files'])
+    check_inventory(root / 'baseline', inputs.read(root / 'baseline-pin.json')['files'])
+    check_inventory(baseline, inputs.read(root / 'baseline-pin.json')['files'])
     for path, key in [(native, 'nativeSha256'), (native.parent / 'src/TokenForge/lib/net10.0/TokenForge.Credentials.dll', 'credentialSha256'), (pwsh, 'powerShellSha256')]:
-        if adapter.digest(adapter.regular(path).read_bytes()) != PINNED[key]:
+        if inputs.digest(inputs.regular(path).read_bytes()) != PINNED[key]:
             raise ValueError('Runtime changed during job.')
     return job
 
@@ -237,9 +242,9 @@ def release(root, baseline, native, pwsh, counts):
     if target.exists():
         raise ValueError('Partial release exists; retain it and inspect; no overwrite/reset.')
     subprocess.run(['git', 'clone', '--quiet', '--no-checkout', '--shared', str(baseline), str(target)], check=True)
-    git(target, 'checkout', '--quiet', '--detach', adapter.read(root / 'job.json')['expectedBaseline'])
+    git(target, 'checkout', '--quiet', '--detach', inputs.read(root / 'job.json')['expectedBaseline'])
     shutil.copyfile(reconciled / 'discovery-data/applications.json', target / 'applications.json')
-    stamp = adapter.read(root / 'acquisition.json')['finishedAt']
+    stamp = inputs.read(root / 'acquisition.json')['finishedAt']
     env = {**os.environ, 'GIT_AUTHOR_NAME': 'TokenForge catalog preparation', 'GIT_AUTHOR_EMAIL': 'catalog@invalid',
            'GIT_COMMITTER_NAME': 'TokenForge catalog preparation', 'GIT_COMMITTER_EMAIL': 'catalog@invalid',
            'GIT_AUTHOR_DATE': stamp, 'GIT_COMMITTER_DATE': stamp}
@@ -250,19 +255,19 @@ def release(root, baseline, native, pwsh, counts):
     name = 'applications-' + blob
     z = (reconciled / 'candidate-download.json.gz').read_bytes()
     content = gzip.decompress(z)
-    ledger = adapter.read(target / 'applications.json')
+    ledger = inputs.read(target / 'applications.json')
     if json.loads(content) != ledger:
         raise ValueError('Download differs from validated ledger.')
     manifest = {'SchemaVersion': 1, 'Format': 'TokenForgeCatalogSnapshot', 'File': name + '.json.gz',
                 'CatalogSchemaVersion': 2, 'Applications': len(ledger['Applications']), 'CatalogUpdatedAt': ledger['UpdatedAt'],
                 'SourceCommit': source_commit, 'SourcePath': 'applications.json', 'SourceGitBlob': blob,
-                'SourceSha256': adapter.digest((target / 'applications.json').read_bytes()),
-                'ContentSha256': adapter.digest(content), 'CompressedSha256': adapter.digest(z),
+                'SourceSha256': inputs.digest((target / 'applications.json').read_bytes()),
+                'ContentSha256': inputs.digest(content), 'CompressedSha256': inputs.digest(z),
                 'UncompressedBytes': len(content), 'CompressedBytes': len(z),
                 'Evidence': 'PublicSourceMetadataNotCompletedTokenDiscovery'}
     (target / 'downloads' / (name + '.json.gz')).write_bytes(z)
     write(target / 'downloads' / (name + '.manifest.json'), manifest)
-    diff = adapter.read(reconciled / 'diff.json')
+    diff = inputs.read(reconciled / 'diff.json')
     lines = ['# Public metadata classification changes', '', json.dumps(counts, sort_keys=True), '',
              'Public claims are not verified apps, consent, issuance or API-access proof.', '',
              '| ID | Name | Evidence strength |', '| --- | --- | --- |']
@@ -280,7 +285,7 @@ def release(root, baseline, native, pwsh, counts):
     if report.exists():
         raise ValueError('New report would overwrite historical content.')
     ps(pwsh, comparator, [REPO, target / 'applications.json', target / GRAPH, native, report], root / 'compare')
-    if adapter.read(report)['Catalog']['ContentSha256'] != manifest['ContentSha256']:
+    if inputs.read(report)['Catalog']['ContentSha256'] != manifest['ContentSha256']:
         raise ValueError('Generated overlap report differs from candidate content.')
     git(target, 'add', 'downloads', 'identifier-overlaps')
     git(target, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Prepare immutable public catalog download and classification summary', env=env)
@@ -299,17 +304,17 @@ def refresh(baseline, expected, root, native, pwsh, offline=False, replay_output
     with (root / '.lock').open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         job = assert_job(root, baseline, expected, native, pwsh)
-        state = adapter.read(root / 'acquisition.json')
+        state = inputs.read(root / 'acquisition.json')
         seal = root / 'acquisition-seal.json'
-        if seal.exists() and adapter.read(adapter.regular(seal)) != {'sha256': adapter.digest((root / 'acquisition.json').read_bytes())}:
+        if seal.exists() and inputs.read(inputs.regular(seal)) != {'sha256': inputs.digest((root / 'acquisition.json').read_bytes())}:
             raise ValueError('Completed acquisition evidence changed.')
         acquire(root, state, pwsh, offline)
         if not state['complete']:
             raise ValueError('Incomplete input cannot produce a publishable candidate.')
         seal = root / 'acquisition-seal.json'
-        capture_hash = adapter.digest((root / 'acquisition.json').read_bytes())
+        capture_hash = inputs.digest((root / 'acquisition.json').read_bytes())
         if seal.exists():
-            if adapter.read(adapter.regular(seal)) != {'sha256': capture_hash}:
+            if inputs.read(inputs.regular(seal)) != {'sha256': capture_hash}:
                 raise ValueError('Completed acquisition evidence changed.')
         else:
             write(seal, {'sha256': capture_hash})
@@ -321,18 +326,18 @@ def refresh(baseline, expected, root, native, pwsh, offline=False, replay_output
                ['-OutputPath', exchange, '-NativeExecutablePath', native, '-SourceRevision', job['sourceRevision'],
                 '-FixturePath', root / 'raw-public-inputs', '-MaxSeconds', '180'], root / 'collector')
             write(root / 'exchange-inventory.json', inventory(exchange))
-        check_inventory(exchange, adapter.read(root / 'exchange-inventory.json'))
-        if not adapter.read(exchange / 'health.json')['complete']:
+        check_inventory(exchange, inputs.read(root / 'exchange-inventory.json'))
+        if not inputs.read(exchange / 'health.json')['complete']:
             raise ValueError('Incomplete or invalid source projection cannot produce a publishable candidate.')
         if replay_output:
             receipt = adapter.reconcile(root, replay_output, native, pwsh)
             assert_job(root, baseline, expected, native, pwsh)
             return receipt
         if (root / 'result.json').exists():
-            if adapter.read(adapter.regular(root / 'result-seal.json')) != {'sha256': adapter.digest((root / 'result.json').read_bytes())}:
+            if inputs.read(inputs.regular(root / 'result-seal.json')) != {'sha256': inputs.digest((root / 'result.json').read_bytes())}:
                 raise ValueError('Completed result receipt changed.')
-            result = adapter.read(root / 'result.json')
-            retained = adapter.read(adapter.regular(root / 'reconciled/receipt.json'))
+            result = inputs.read(root / 'result.json')
+            retained = inputs.read(inputs.regular(root / 'reconciled/receipt.json'))
             changed = bool(retained['counts']['additions'] or retained['counts']['contentChanges'])
             if (result['counts'] != retained['counts'] or result['publishable'] is not changed or
                     result['status'] != ('CandidatePrepared' if changed else 'NoChange') or
@@ -360,7 +365,7 @@ def refresh(baseline, expected, root, native, pwsh, offline=False, replay_output
             result['releaseInventory'] = inventory(root / 'release')
         assert_job(root, baseline, expected, native, pwsh)
         write(root / 'result.json', result)
-        write(root / 'result-seal.json', {'sha256': adapter.digest((root / 'result.json').read_bytes())})
+        write(root / 'result-seal.json', {'sha256': inputs.digest((root / 'result.json').read_bytes())})
         return result
 
 

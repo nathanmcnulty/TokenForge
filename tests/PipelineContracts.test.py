@@ -82,6 +82,19 @@ class PipelineContracts(unittest.TestCase):
             with self.subTest(files=files), self.assertRaises(ValueError):
                 python_suites(files)
 
+    def test_invalid_offline_requirements_fail_before_collection(self):
+        with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
+            runner = import_module('Invoke-TokenForgeOfflineReviewValidation')
+        valid = runner.PRESETS['Regression']
+        for key, value in [('failOnSkips', None), ('requiresNative', 0), ('requiresSshKeygen', 'false'),
+                           ('minPython', [3]), ('minPython', [3, True]), ('files', [])]:
+            for entry in (valid | {key: value}, {k: v for k, v in valid.items() if k != key}):
+                with self.subTest(entry=entry), patch.dict(runner.PRESETS, Regression=entry), \
+                        patch.object(runner, 'configure_environment') as setup, patch.object(runner.traceback, 'print_exc'):
+                    summary = runner.validate('Regression')
+                    self.assertEqual((summary['status'], summary['tests_run']), ('setup_error', 0))
+                    setup.assert_not_called()
+
     def invoke(self, *args, env=None):
         return subprocess.run(
             ['pwsh', '-NoProfile', '-File', './scripts/Invoke-TokenForgeLocalValidation.ps1',

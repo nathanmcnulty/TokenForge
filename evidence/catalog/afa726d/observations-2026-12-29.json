@@ -1,0 +1,15 @@
+{
+  "microsoftApps": {
+    "checkedAt": "2026-12-29T04:21:01Z",
+    "revision": "e75753f80da663631681955d2260b226d8e72d88",
+    "sha256": "85ea9a81015d368d47e61c27f82a762b5ebfd061a49a63e325850ed4ebf0665b"
+  },
+  "resources": {
+    "checkedAt": "2026-12-29T04:21:01Z",
+    "revision": "5a7624739f81b83cbc5c8df41e52cbc908a28e61"
+  },
+  "roadtools": {
+    "checkedAt": "2026-12-29T04:21:01Z",
+    "revision": "3b975e832aa543d6d1b2466a3a5be0bd9e01d304"
+  }
+}

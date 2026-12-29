@@ -54,3 +54,36 @@ The correction replay checks the exact review SHA-256 for candidate
 three audience review fields change. The correction excludes all three
 unrelated discoveries. In a separate offline run, the ingestion policy
 staged two and deferred the third.
+
+## December 29 source check
+
+The published snapshot `1bd8e76` has 30 applications missing discovery
+claims. One now has a public match. The [December 28 MicrosoftApps
+revision](https://github.com/merill/microsoft-info/blob/e75753f80da663631681955d2260b226d8e72d88/_info/MicrosoftApps.json#L1580-L1585)
+adds Agent365Observability (`9b975845-388f-4429-889e-eab1ef63949c`).
+Its Graph row agrees with the existing verified owner. This is a later
+observation and cannot establish what was known at first discovery.
+The additions policy defers existing records. Review this one separately
+before changing any claims. The other 29 gaps include all three applications
+in the signed correction.
+
+The offline test inserts the single row at zero-based index 263 in the
+December 27 capture, checks the resulting file against the SHA-256 in
+`observations-2026-12-29.json` and compares exact IDs. ROADtools and
+resources still use the original revisions. The new file has 4,471 distinct
+nonzero IDs accepted by the membership reader. All prior rows are unchanged,
+so the 191 priority name disagreements persist.
+
+### Historical name evidence
+
+Four of the 191 IDs appear in the [April 2025 Microsoft support table](https://github.com/MicrosoftDocs/SupportArticles-docs/blob/804a78bc0ec4c48f3adf2889f62aadcac3ca4ce2/support/entra/entra-id/governance/verify-first-party-apps-sign-in.md#L102-L223).
+The [current article](https://learn.microsoft.com/en-us/troubleshoot/entra/entra-id/governance/verify-first-party-apps-sign-in)
+omits that table. These historical names help explain differences but do
+not establish a current preferred label.
+
+| AppId | Historical name | Exact match in retained sources |
+|---|---|---|
+| `3090ab82-f1c1-4cdf-af2c-5d7a6f3e2cc7` | Microsoft Defender for Cloud Apps | Neither |
+| `6253bca8-faf2-4587-8f2f-b056d80998a7` | Microsoft Edge Insider Addons Prod | MicrosoftApps |
+| `7ab7862c-4c57-491e-8a45-d52a7e023983` | App Service | resources |
+| `944f0bd1-117b-4b1c-af26-804ed95e767e` | Media Analysis and Transformation Service | resources |

@@ -248,6 +248,26 @@ def render_review(private, public):
     return '\n'.join(lines).encode()
 
 
+# Accepted single-file engine in first-party-inventory-v1-validation.json.
+LEGACY_ENGINE = '3ff4cbb2043f26c95a53bcd614f6fdf6d449828d681d1c877936b390c79923d8'
+
+
+def inventory_bindings(execution, source_pins):
+    """Check the retained engine separately from the current public projection."""
+    command = INVENTORY_COMMAND.relative_to(REPO).as_posix()
+    modules = {path.relative_to(REPO).as_posix(): source_pins[path] for path in INVENTORY_MODULES}
+    engine = execution['EngineSha256']
+    overlay = execution['SourceOverlaySha256']
+    if not isinstance(overlay, dict) or overlay.get(command) != engine:
+        raise ValueError('Retained inventory source identity mismatch.')
+    if engine == LEGACY_ENGINE:
+        if modules.keys() & overlay.keys():
+            raise ValueError('Historical inventory includes unexpected module bindings.')
+    elif engine != source_pins[INVENTORY_COMMAND] or not modules.items() <= overlay.items():
+        raise ValueError('Retained inventory engine changed; review equivalence before reuse.')
+    return {'InventoryEngineSha256': source_pins[INVENTORY_COMMAND], 'InventoryModulesSha256': modules}
+
+
 def _prepare(manifest_path, output):
     source_paths = (Path(__file__), INVENTORY_COMMAND, *INVENTORY_MODULES)
     source_pins = {p: sha(p.read_bytes()) for p in source_paths}
@@ -267,11 +287,7 @@ def _prepare(manifest_path, output):
         raise ValueError('Retained inventory receipt mismatch.')
     if retained['Bindings']['0']['Sha256'] != sha(inputs['Baseline']):
         raise ValueError('Inventory refers to a different historical public baseline.')
-    execution = retained['Bindings']['Execution']
-    if (execution['EngineSha256'] != source_pins[INVENTORY_COMMAND]
-            or any(execution.get('SourceOverlaySha256', {}).get(str(path.relative_to(REPO))) != source_pins[path]
-                   for path in INVENTORY_MODULES)):
-        raise ValueError('Retained inventory engine changed; review equivalence before reuse.')
+    engine_bindings = inventory_bindings(retained['Bindings']['Execution'], source_pins)
     if data['AcquisitionSeal'] != {'sha256': sha(inputs['Acquisition'])}:
         raise ValueError('Frozen acquisition seal mismatch.')
     if (data['Acquisition']['kind'] != 'FrozenAnonymousPublicInputs' or
@@ -301,7 +317,7 @@ def _prepare(manifest_path, output):
         raise ValueError('Data tree/application binding mismatch.')
     bindings = {key: {'Sha256': sha(inputs[key]), 'Bytes': len(inputs[key])} for key in PUBLIC_INPUTS}
     bindings.update({'BaselineCommit': manifest['BaselineCommit'], 'PreparedReleaseCommit': manifest['PreparedReleaseCommit'],
-                     'GeneratorSha256': sha(Path(__file__).read_bytes()), 'InventoryEngineSha256': source_pins[INVENTORY_COMMAND]})
+                     'GeneratorSha256': source_pins[Path(__file__)], **engine_bindings})
     public = public_review(baseline, candidate, data['Graph'], data['Definitions'], data['Merill'], data['PreviousMerill'], bindings)
     private = private_review(retained, public, {'InputManifestSha256': sha(manifest_bytes),
                               'InventorySha256': sha(inputs['Inventory']), 'InventoryExecution': retained['Bindings']['Execution'],

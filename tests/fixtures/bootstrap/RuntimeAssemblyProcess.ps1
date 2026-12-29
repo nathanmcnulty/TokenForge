@@ -10,7 +10,7 @@ $expectedFailure=$Case -match 'OldThenNew|NewThenOld|SourceThenNew|Replacement'
 $direct=$Case.StartsWith('Direct')
 $targetNative=$NewNative
 if($Case -match 'NewThenOld'){$targetNative=$OldNative}
-Copy-Item $(if($Case -match 'NewThenOld'){$oldDll}else{$newDll}) $dll
+if($Case -ne 'HealthSourceCheckout'){Copy-Item $(if($Case -match 'NewThenOld'){$oldDll}else{$newDll}) $dll}
 $scriptDir=Join-Path $Root scripts;$null=New-Item -ItemType Directory $scriptDir
 Copy-Item (Join-Path $Source scripts/TokenForgePublicHealth.ps1) $scriptDir
 Copy-Item (Join-Path $Source scripts/Invoke-TokenForgePublicHealth.ps1) $scriptDir
@@ -31,7 +31,7 @@ elseif($Case -match 'Replacement'){
  [IO.File]::Move($replacement,$dll,$true)
 }
 # Warm utility commands before instrumenting real module imports. No identity/hash mocks.
-$null=Get-FileHash $dll; $null=@{}|ConvertTo-Json
+$null=Get-FileHash $newDll; $null=@{}|ConvertTo-Json
 $global:RuntimeImports=0
 $bp=Set-PSBreakpoint -Command Import-Module -Action {$global:RuntimeImports++}
 $output=Join-Path $Root output;$failure=$null
@@ -45,6 +45,12 @@ try{
   }
   if($expectedFailure){$null=& (Join-Path $scriptDir Invoke-TokenForgePublicHealth.ps1) -OutputPath $output -NativeExecutablePath $targetNative -SourceRevision ('a'*40) -FixturePath (Join-Path $Source tests/fixtures/public-health)}
   else{Initialize-TokenForgeHealthRuntime $targetNative}
+ }
+ if($Case -eq 'HealthSourceCheckout'){
+  $value=& (Get-Module TokenForge) { ConvertFrom-TokenForgePublishedJson '{"Count":1,"count":2}' }
+  if($value['Count'] -ne 1 -or $value['count'] -ne 2 -or [TokenForge.Core.CredentialRuntime].Assembly.Location -cne $newDll){
+   throw 'Projection or verified assembly identity changed.'
+  }
  }
  if($Case -match 'Repeated'){
   if($direct){Import-Module (Join-Path $moduleRoot TokenForge.psd1) -Force}else{Initialize-TokenForgeHealthRuntime $targetNative}

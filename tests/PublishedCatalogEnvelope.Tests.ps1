@@ -45,6 +45,21 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
         }
     }
 
+    It 'omits the reason when an earlier converter can only discard stderr' {
+        $helper = Join-Path $PSScriptRoot '../src/TokenForge/Private/NativeEvidence.ps1'
+        $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -Command {
+            param($Helper)
+            Add-Type 'namespace TokenForge.Core { public static class PublishedJsonConverter {} }'
+            . $Helper
+            try {
+                Invoke-TokenForgePublishedCatalog -NativeExecutablePath /bin/false -ArgumentList @('catalog','check') -Check
+            } catch {
+                if (!$_.Exception.Data.Contains('Reason')) { $_.Exception.Data['Code'] }
+            }
+        } -args $helper
+        $result | Should -BeExactly 'OperationFailed'
+    }
+
     It 'checks partition counts and trust flags for the requested inputs' {
         $summary = @{
             SchemaVersion = 1; Succeeded = $true; CatalogRevision = $revision; ManifestValidated = $false

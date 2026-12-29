@@ -55,7 +55,8 @@ function Invoke-TokenForgeNativeJsonProcess {
         $stdout = $process.StandardOutput.BaseStream
         $errors = $process.StandardError.BaseStream
         # Previously loaded runtimes can lack the optional diagnostic reader.
-        if ($CheckReason -and [TokenForge.Core.PublishedJsonConverter].GetMethod('ReadCheckReasonAsync')) {
+        $readReason = $CheckReason -and [TokenForge.Core.PublishedJsonConverter].GetMethod('ReadCheckReasonAsync')
+        if ($readReason) {
             $stderr = [TokenForge.Core.PublishedJsonConverter]::ReadCheckReasonAsync($errors, $deadline.Token)
         } else {
             $stderr = $errors.CopyToAsync([IO.Stream]::Null, $deadline.Token)
@@ -77,7 +78,7 @@ function Invoke-TokenForgeNativeJsonProcess {
         $null = $process.WaitForExitAsync($deadline.Token).GetAwaiter().GetResult()
         $reason = $stderr.WaitAsync($deadline.Token).GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) {
-            if ($CheckReason -and $process.ExitCode -eq 1 -and !$outputBuffer.Length -and $reason) {
+            if ($readReason -and $process.ExitCode -eq 1 -and !$outputBuffer.Length -and $reason) {
                 $CheckReason.Value = $reason
             }
             throw "Native $Operation operation failed; details suppressed."

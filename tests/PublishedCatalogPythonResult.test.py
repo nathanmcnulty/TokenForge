@@ -38,6 +38,7 @@ class CatalogResultTests(unittest.TestCase):
         raw = json.dumps(failure).encode()
         for stderr, expected in (
             (raw, "MissingCatalogInput"),
+            (raw.ljust(4096), "MissingCatalogInput"),
             (raw.replace(b"Missing", b"Invalid"), "InvalidCatalogInput"),
             (raw.replace(b"Missing", b"private"), None),
             (raw.replace(b"false", b"0"), None),

@@ -29,6 +29,9 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
         $raw = '{"SchemaVersion":1,"Succeeded":false,"Code":"OperationFailed","Reason":"MissingCatalogInput","Message":"private"}'
         foreach ($case in @(
             @{ Text = $raw; Expected = 'MissingCatalogInput' }
+            # The stub's here-document adds one LF.
+            @{ Text = $raw.PadRight(4095); Expected = 'MissingCatalogInput' }
+            @{ Text = $raw.PadRight(4096) }
             @{ Text = $raw.Replace('Missing','Invalid'); Expected = 'InvalidCatalogInput' }
             @{ Text = $raw.Replace('Missing','private') }
             @{ Text = $raw.Replace('false','0') }

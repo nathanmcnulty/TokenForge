@@ -1,34 +1,22 @@
 #!/usr/bin/env python3
 """Gate two pinned public catalog snapshots locally, without Git transport."""
 
-import argparse
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
-from hashlib import sha256
-from importlib import import_module
 import json
 from pathlib import Path
 import subprocess
 import sys
 from urllib.parse import urlsplit
 
-from tokenforge_offline_catalog import claim_ledger, unique
+from tokenforge_lib import catalog_quality as quality
+from tokenforge_lib.json_io import RedactedArgumentParser, decode_json, digest, is_sha256, load_script, sha256_bytes
 
-quality = import_module('Report-TokenForgeCatalogEvidenceQuality')
-delta = quality.delta
-publisher = quality.publisher
-SOURCES = import_module('Invoke-TokenForgePublicCatalogIngestion').SOURCES
-LOCATIONS = {f'https://raw.githubusercontent.com/{repo}/{branch}/{path}': name
-             for name, (repo, branch, path) in SOURCES.items()}
+delta = load_script('Diff-TokenForgePublicCatalog')
 AUDIENCE_PINS = {'SourceSha256', 'ClaimSha256', 'CaseEvidenceSha256', 'AcceptanceSha256'}
 FORMAT = 'TokenForgeCatalogQuality'
 VERSION = 1
-
-
-def digest(value):
-    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    return sha256(raw.encode()).hexdigest()
 
 
 def nonblank(value):
@@ -70,7 +58,7 @@ class Subject:
 
 
 def claim_pin(claim, app, stamps):
-    source = LOCATIONS.get(claim.get('Location'))
+    source = quality.LOCATIONS.get(claim.get('Location'))
     if source:
         pin = delta.claim_pin(stamps[source], app)
         return pin['revision'], pin['sha256']
@@ -105,7 +93,7 @@ def check_evidence(evidence, admission):
     for key in ('ReviewedEvidenceIds', 'AudienceReviewedEvidenceIds'):
         if key in evidence:
             ids = evidence[key]
-            if (not isinstance(ids, list) or not ids or not all(delta.hex_id(i, 64) for i in ids)
+            if (not isinstance(ids, list) or not ids or not all(is_sha256(i) for i in ids)
                     or len(set(ids)) != len(ids)):
                 raise ValueError('Invalid receipt IDs')
     if evidence.get('AudienceReviewedEvidenceIds') and not evidence.get('SignInAudience'):
@@ -125,7 +113,7 @@ def check_evidence(evidence, admission):
         if quality.observation(review['ObservedOn']) is None:
             raise ValueError('Undated review')
         for key in AUDIENCE_PINS:
-            if key in review and not delta.hex_id(review[key], 64):
+            if key in review and not is_sha256(review[key]):
                 raise ValueError('Invalid review pin')
 
 
@@ -137,7 +125,7 @@ def application(app, record, evidence, verified, stamps, admissions):
     # pending evidence can still cite the archived capture.
     check_evidence(evidence, admissions.get(app, stamps['microsoftApps']))
     history = quality.History()
-    seen, fields, _ = quality.discovery_history(history, app, discovery, 'snapshot', LOCATIONS)
+    seen, fields, _ = quality.discovery_history(history, app, discovery, 'snapshot', quality.LOCATIONS)
     observed, reviewed, facts = quality.evidence_history(history, app, evidence, 'snapshot')
     claims = discovery['Attributes'].get('SourceClaims') or []
     # Bind exceptions to actual bytes of the normalized row and its effective
@@ -158,7 +146,7 @@ def application(app, record, evidence, verified, stamps, admissions):
         origin = (public_url(location), nonblank(claim.get('SourceName')), nonblank(claim.get('Evidence')))
         if not all(origin):
             missing_origins.append(digest([claim, claim_pin(claim, app, stamps)]))
-        source = LOCATIONS.get(location)
+        source = quality.LOCATIONS.get(location)
         if source:
             pins[source] = claim_pin(claim, app, stamps)
             subject.coverage.add(source)
@@ -211,26 +199,19 @@ def application(app, record, evidence, verified, stamps, admissions):
 
 
 def snapshot(repo, commit, as_of, days):
-    documents, hashes = publisher.PublicCatalogReview(repo, commit).snapshot()
+    documents, hashes, ledger, stamps = quality.load_quality_snapshot(repo, commit)
     verified, excluded, evidence = (doc['Applications'] for doc in documents)
-    ledger = claim_ledger(verified, excluded)
     if not ledger:
         raise ValueError('Empty catalog')
-    stamps = delta.pinned_sources(documents[1])
-    delta.validate_additions(stamps['microsoftApps'], ledger)
     subjects = {}
     counts = {}
     for name, stamp in stamps.items():
-        if LOCATIONS.get(stamp['url']) != name:
+        if quality.LOCATIONS.get(stamp['url']) != name:
             raise ValueError('Invalid upstream location')
         subject = subjects[name] = Subject(digest(stamp))
         capture = (stamp['revision'], stamp['sha256'])
         subject.observe('checkedAt', quality.observation(stamp.get('checkedAt')), capture)
-        expected = stamp.get('currentIdCount')
-        if expected is not None and (type(expected) is not int or expected < 0):
-            raise ValueError('Invalid upstream count')
-        retained = sum(app not in stamp['additions'] and any(c.get('Location') == stamp['url']
-                       for c in claims or []) for app, claims in ledger.items())
+        expected, retained = quality.source_counts(stamp, ledger)
         counts[name] = {'published': expected, 'retained': retained}
         if expected is None:
             subject.gap('MissingProvenance', 'currentIdCount', capture)
@@ -258,7 +239,7 @@ def exceptions(path, policy):
     if path is None:
         return {}, None
     raw = path.read_bytes()
-    document = json.loads(raw.decode(), object_pairs_hook=unique, parse_constant=publisher.reject_json_constant)
+    document = decode_json(raw)
     entries = document.pop('exceptions')
     if (digest(document) != digest(dict(policy, format=FORMAT + 'Exceptions'))
             or not isinstance(entries, list)):
@@ -268,12 +249,12 @@ def exceptions(path, policy):
         if entry.keys() != {'issueSha256', 'expiresOn', 'justification'}:
             raise ValueError('Invalid review fields')
         issue, expiry = entry['issueSha256'], entry['expiresOn']
-        if (not delta.hex_id(issue, 64) or issue in approvals or not nonblank(entry['justification'])
+        if (not is_sha256(issue) or issue in approvals or not nonblank(entry['justification'])
                 or date.fromisoformat(expiry).isoformat() != expiry or expiry < policy['asOf'][:10]):
             raise ValueError('Invalid or expired review')
         entry['justification'].encode()
         approvals[issue] = expiry
-    return approvals, sha256(raw).hexdigest()
+    return approvals, sha256_bytes(raw)
 
 
 def compare(before, after, old_stamps, new_stamps, policy, approvals):
@@ -282,7 +263,7 @@ def compare(before, after, old_stamps, new_stamps, policy, approvals):
     old_stamp, new_stamp = old_stamps['microsoftApps'], new_stamps['microsoftApps']
     for key in sorted(before.keys() | after.keys()):
         old, new = before.get(key), after.get(key)
-        identity = {'source' if key in SOURCES else 'appId': key}
+        identity = {'source' if key in quality.SOURCES else 'appId': key}
 
         def block(code, name, inherited=False, **details):
             findings.append(dict(identity, code=code, field=name, inherited=inherited, **details))
@@ -290,7 +271,7 @@ def compare(before, after, old_stamps, new_stamps, policy, approvals):
         if new is None:
             block('Removed', 'Application')
             continue
-        if key in SOURCES and old_stamps[key]['revision'] == new_stamps[key]['revision']:
+        if key in quality.SOURCES and old_stamps[key]['revision'] == new_stamps[key]['revision']:
             if old_stamps[key]['sha256'] != new_stamps[key]['sha256']:
                 block('CaptureChanged', 'sha256')
         if key in old_stamp['additions'] and old_stamp['sha256'] == new_stamp['sha256']:
@@ -334,9 +315,7 @@ def compare(before, after, old_stamps, new_stamps, policy, approvals):
 
 def evaluate(repo, baseline, candidate, as_of, max_age_days=30, exceptions_path=None):
     """Return the strict offline report. Invalid input raises without a decision."""
-    as_of = quality.observation(as_of)
-    if len(as_of) == 10:
-        as_of += 'T23:59:59.9999999Z'
+    as_of = quality.expand_as_of(as_of)
     if max_age_days < 0:
         raise ValueError('Invalid policy')
     policy = {'schemaVersion': VERSION, 'baseline': baseline, 'candidate': candidate, 'asOf': as_of,
@@ -354,13 +333,8 @@ def evaluate(repo, baseline, candidate, as_of, max_age_days=30, exceptions_path=
     return report
 
 
-class Parser(argparse.ArgumentParser):
-    def error(self, message):
-        self.exit(2, 'error: invalid arguments, see --help\n')
-
-
 def main():
-    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser = RedactedArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--catalog-repo', required=True, type=Path)
     parser.add_argument('--baseline', required=True, help='Full local baseline commit ID')
     parser.add_argument('--candidate', required=True, help='Full local candidate commit ID')

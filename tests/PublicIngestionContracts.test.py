@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
+from tokenforge_lib.catalog_quality import SOURCES
+
 ingest = import_module('Invoke-TokenForgePublicCatalogIngestion')
 NATIVE = os.getenv('TOKENFORGE_TEST_NATIVE')
 requires_projector = unittest.skipUnless(NATIVE and shutil.which('pwsh'), 'Requires reviewed Linux package and pwsh')
@@ -47,11 +49,11 @@ class PublicIngestion(unittest.TestCase):
         self.repo.mkdir()
         subprocess.check_call([*self.git, 'init', '-q'])
         stamps = []
-        for name, (repo, branch, path) in ingest.SOURCES.items():
+        for name, url in SOURCES.items():
             value = {'apps': {}, 'resourceidentifiers': {}} if name == 'roadtools' else []
             pin = save(self.base / (name + '.json'), value)
             stamps.append(dict(source=name, revision='1'*40, sha256=pin['sha256'], currentIdCount=0,
-                               url=f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'))
+                               url=url))
         for filename, kind, version in [('applications', 'ApplicationMetadata', 2),
                                         ('applications.non-verified', 'NonVerifiedApplications', 1),
                                         ('applications.verified-evidence', 'VerifiedApplicationEvidence', 1)]:
@@ -72,7 +74,7 @@ class PublicIngestion(unittest.TestCase):
 
     def observe(self, rows, revision):
         pin = save(self.inputs / 'microsoftApps.json', rows)['sha256']
-        observations = {name: dict(checkedAt=TIME, revision='1'*40) for name in ingest.SOURCES}
+        observations = {name: dict(checkedAt=TIME, revision='1'*40) for name in SOURCES}
         observations['microsoftApps'].update(revision=revision*40, sha256=pin)
         save(self.obs, observations)
         return pin

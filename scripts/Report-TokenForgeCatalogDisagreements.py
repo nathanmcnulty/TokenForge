@@ -3,17 +3,16 @@
 
 import argparse
 from collections import Counter, defaultdict
-from importlib import import_module
 from itertools import pairwise
 import json
 from pathlib import Path
 import re
 import subprocess
 
-quality = import_module('Report-TokenForgeCatalogEvidenceQuality')
-ingest = import_module('Invoke-TokenForgePublicCatalogIngestion')
-URLS = {name: f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
-        for name, (repo, branch, path) in ingest.SOURCES.items()}
+from tokenforge_lib.catalog_quality import CLAIM_FIELDS, SOURCES, History, expand_as_of
+from tokenforge_lib.json_io import load_script
+
+evidence_report = load_script('Report-TokenForgeCatalogEvidenceQuality')
 APP_EVIDENCE = ('PublishedGraph', 'PublishedLearn', 'PublishedGitHub', 'PublishedEntraDocs')
 KNOWN_EVIDENCE = (*APP_EVIDENCE, 'PublishedMetadata', 'PublishedResource')
 
@@ -24,7 +23,7 @@ def describe_claim(index, source, claim):
     role = 'Unknown'
     location = claim.get('Location')
     name = claim.get('SourceName')
-    if source in URLS and location == URLS[source]:
+    if source in SOURCES and location == SOURCES[source]:
         if source == 'roadtools' and name == 'ROADtoolsScopes' and evidence == 'PublishedMetadata':
             role = 'Client'
         elif source == 'microsoftApps' and name == location and evidence in APP_EVIDENCE:
@@ -70,34 +69,24 @@ def prepare(timelines, history):
     return requests
 
 
-def enrich(repo, snapshot, requests):
-    """Read validated blobs again for claim-level detail absent from the quality output."""
-    documents, hashes = quality.publisher.PublicCatalogReview(repo, snapshot['commit']).snapshot()
-    if hashes != snapshot['sha256']:
-        raise ValueError('Snapshot mismatch')
-    verified, excluded = (doc['Applications'] for doc in documents[:2])
-    locations = {stamp['url']: stamp['source'] for stamp in documents[1]['Upstream']}
+def enrich(snapshot, requests, history):
+    """Attach claim details retained while collecting the quality history."""
     additions = {pin['appId']: pin for pin in snapshot['publicAdditions']['active']}
+    commit = snapshot['commit']
     for app, field, value, origin in requests:
         source = origin['source']
-        _, version, *offset = origin['version'].split('/')
-        origin['partition'] = 'Verified' if app in verified else 'NonVerified'
+        version = origin['version']
+        origin['partition'] = history.partitions[commit, app]
         origin['revisionScope'] = 'Unavailable'
-        if field not in quality.CLAIM_FIELDS:
+        if field not in CLAIM_FIELDS:
             continue
-        record = verified[app] if app in verified else excluded[app]['CatalogRecord']
-        payload = record['Records']['Discovery///']
-        if version == 'previous':
-            payload = payload['PreviousVersions'][int(offset[0])]
-        elif source in snapshot['sources']:
+        if version.endswith('/current') and source in snapshot['sources']:
             additive = source == 'microsoftApps' and app in additions
             pin = additions[app] if additive else snapshot['sources'][source]
             origin.update(revisionScope='Addition' if additive else 'SnapshotBaseline',
                           revision=pin['revision'])
-        claims = payload['Attributes']['SourceClaims']
-        matches = [describe_claim(i, source, claim) for i, claim in enumerate(claims)
-                   if locations.get(claim.get('Location'), 'Other') == source
-                   and quality.fact(field, claim.get(field), app) == value]
+        matches = [describe_claim(index, source, claim)
+                   for index, claim in history.claims[app, field, value, version, source]]
         if not matches:
             raise ValueError('Unmatched quality origin')
         origin['claims'] = matches
@@ -217,18 +206,16 @@ def compare_events(row):
 
 
 def report(repo, commits, as_of, days):
-    as_of = quality.observation(as_of)
-    if len(as_of) == 10:
-        as_of += 'T23:59:59.9999999Z'
+    as_of = expand_as_of(as_of)
     if days < 0:
         raise ValueError('Invalid age')
-    history = quality.History()
-    snapshots = [quality.snapshot(repo, pin, history, as_of, days) for pin in sorted(set(commits))]
+    history = History(track_claims=True)
+    snapshots = [evidence_report.snapshot(repo, pin, history, as_of, days) for pin in sorted(set(commits))]
     summary = history.summarize(as_of, days)
     timelines = summary['differingFacts']
     requests = prepare(timelines, history)
     for snapshot in snapshots:
-        enrich(repo, snapshot, requests[snapshot['commit']])
+        enrich(snapshot, requests[snapshot['commit']], history)
 
     conflicts, others, changes, repeats = [], [], [], []
     for row in timelines:

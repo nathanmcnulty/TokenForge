@@ -76,6 +76,7 @@ os.execv({self.git!r}, [{self.git!r}, *args])
         self.scripts = self.base / 'scripts'
         self.scripts.mkdir(exist_ok=True)
         shutil.copyfile(SCRIPTS / MONITOR, self.scripts / MONITOR)
+        shutil.copytree(SCRIPTS / 'tokenforge_lib', self.scripts / 'tokenforge_lib', dirs_exist_ok=True)
         source = (SCRIPTS / REPORTER).read_text()
         if reporter:
             source = source.split("if __name__ == '__main__':")[0] + "if __name__ == '__main__':\n    " + reporter

@@ -3,8 +3,6 @@
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
-import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,19 +12,16 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+from tokenforge_lib.json_io import is_commit, is_sha256, load_script, sha256_bytes
+from tokenforge_lib.lab_state import (
+    CONFIRMED, JOURNAL_POLICY, LEGACY_TERMINAL, PARTIAL_FAILURES, RESOLUTIONS, RUN_NAME, attempt_matches,
+    authorization_candidate, preflight_report, result_matches,
+)
 
 
-def load_tool(filename):
-    spec = importlib.util.spec_from_file_location(filename, Path(__file__).with_name(filename))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-lab = load_tool('Invoke-TokenForgeLabAppIdReview.py')
-staging = load_tool('Stage-TokenForgePublicCatalogUpdate.py')
+lab = load_script('Invoke-TokenForgeLabAppIdReview')
+staging = load_script('Stage-TokenForgePublicCatalogUpdate')
 publisher, reviewer = staging.publisher, staging.reviewer
-RUN_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_-]+')
 REVIEW_PREFIX = '.legacy-empty-review-'
 CONTRARY_OUTCOMES = {'OwnerOutsideRegistry', 'ManagedIdentity', 'OtherPrincipalType'}
 
@@ -59,8 +54,7 @@ def read_run(run, config, now, *, index=None, empty_pins=None):
     fields = {'checkedAt', 'catalogCommit', 'issue', 'rows', 'failure'}
     selection = {'selectedAppIds', 'completedCount', 'issueSha256'}
     if (set(receipt) not in (fields, fields | selection) or receipt['issue'] != lab.ISSUE
-            or not isinstance(receipt['catalogCommit'], str)
-            or not re.fullmatch(r'[0-9a-f]{40}', receipt['catalogCommit'])
+            or not is_commit(receipt['catalogCommit'])
             or not isinstance(receipt['rows'], list)):
         raise CorruptReceipt(run / 'readback.json')
     try:
@@ -73,13 +67,13 @@ def read_run(run, config, now, *, index=None, empty_pins=None):
     legacy = set(receipt) == fields
     if legacy:
         # An older partial receipt cannot establish which ID failed or the original order.
-        if failure not in (None, 'LookupFailed', 'RegistrationUncertain') or (failure and len(rows) > 9):
+        if failure not in (None, *PARTIAL_FAILURES) or (failure and len(rows) > 9):
             raise ValueError('Unexpected readback completion status')
         selected = [row['appId'] for row in rows]
     else:
         selected = receipt['selectedAppIds']
         if (type(receipt['completedCount']) is not int or receipt['completedCount'] != len(rows)
-                or not re.fullmatch(r'[0-9a-f]{64}', receipt['issueSha256'])):
+                or not is_sha256(receipt['issueSha256'])):
             raise ValueError('Invalid selection binding')
     if (not isinstance(selected, list) or len(selected) > 10 or not all(map(lab.app_id_is_canonical, selected))
             or len(set(selected)) != len(selected) or (not selected and not (legacy and failure))):
@@ -129,7 +123,7 @@ def read_run(run, config, now, *, index=None, empty_pins=None):
 def index_digest(config, runs):
     # Bump the version whenever run validation or summary semantics change.
     payload = [1, config['issuer'], config['issueNodeId'], runs]
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    return sha256_bytes(json.dumps(payload, sort_keys=True, allow_nan=False).encode())
 
 
 def load_index(path, config, run_count):
@@ -272,37 +266,32 @@ def read_transaction(work):
             raise ValueError('Missing publication authorization')
         return None
     auth, pin = read_private(authorization)
-    candidate = auth['candidate']
-    if (auth['policy'] != 'PaseoMicrosoftOwnerV1' or auth.get('state', 'prepared') != 'prepared'
-            or not re.fullmatch(r'[0-9a-f]{40}', candidate)
-            or not re.fullmatch(r'[0-9a-f]{40}', auth['expectedParent'])
-            or not re.fullmatch(r'[0-9a-f]{64}', auth['reviewSha256'])):
-        raise ValueError('Invalid journal authorization')
+    candidate = authorization_candidate(auth)
     previous = None
     if (work / 'result.json').exists():
         previous, _ = read_private(work / 'result.json')
-        if previous['commit'] != candidate or previous['receipt'] != work.name:
+        if not result_matches(previous, candidate, work.name):
             raise ValueError('Journal result binding changed')
         status = previous['status']
-        if 'state' not in previous and 'state' not in auth and status in ('Published', 'AlreadyPublished', 'Ready'):
+        if 'state' not in previous and 'state' not in auth and status in LEGACY_TERMINAL:
             return None
-        if (previous['state'] == 'confirmed' and status in ('Published', 'AlreadyPublished', 'PublishedThenAdvanced')
+        if (previous['state'] == 'confirmed' and status in CONFIRMED
                 or previous['state'] == 'prepared' and status == 'Ready' and not attempt.exists()):
             return None
-        if (previous['state'] not in ('resolved-confirmed', 'resolved-abandoned')
+        if (previous['state'] not in RESOLUTIONS
                 and (previous['state'] != 'reconciliation-required' or status != 'ReconciliationRequired')):
             raise ValueError('Invalid journal result')
         if 'state' in auth and not attempt.exists():
             raise ValueError('Missing publication attempt')
     if attempt.exists():
         intent, _ = read_private(attempt)
-        if intent != {'state': 'attempted', 'authorizationSha256': pin}:
+        if not attempt_matches(intent, pin):
             raise ValueError('Publication attempt binding changed')
     return auth, pin, previous
 
 
 def verify_review(repo, auth):
-    digest = hashlib.sha256(publisher.review(repo, auth['expectedParent'], auth['candidate'])).hexdigest()
+    digest = sha256_bytes(publisher.review(repo, auth['expectedParent'], auth['candidate']))
     if digest != auth['reviewSha256']:
         raise ValueError('Recovered commit disagrees with authorized review')
 
@@ -318,7 +307,7 @@ def observe_transaction(repo, work, tip, *, preflight=False):
         audit, _ = read_private(work / 'resolution.json')
         original = audit.pop('previousResult')
         if (audit['authorizationSha256'] != pin or audit['receipt'] != work.name or audit['commit'] != candidate
-                or audit['state'] not in ('resolved-confirmed', 'resolved-abandoned')
+                or audit['state'] not in RESOLUTIONS
                 or original['state'] != 'reconciliation-required' or original['commit'] != candidate
                 or original['receipt'] != work.name or previous not in (original, audit)):
             raise ValueError('Invalid resolution binding')
@@ -401,7 +390,7 @@ def reconcile(repo, journal, tip):
 def legacy_review(run, pins, reviewed_at, note):
     audit = {'format': 'TokenForgeLegacyEmptyReviewV1', 'run': run.name, 'pins': pins,
              'reviewedAt': reviewed_at, 'note': note}
-    audit['sha256'] = hashlib.sha256(publisher.canonical_json(audit)).hexdigest()
+    audit['sha256'] = sha256_bytes(publisher.canonical_json(audit))
     return audit
 
 
@@ -414,7 +403,7 @@ def read_legacy_review(path, run, pins, checked, now):
             or not isinstance(note, str) or not 1 <= len(note) <= 1000 or note != note.strip()):
         raise ResolutionRefused('Invalid legacy empty review')
     expected = legacy_review(run, pins, stamp, note)
-    if digest != hashlib.sha256(publisher.canonical_json(expected)).hexdigest():
+    if digest != sha256_bytes(publisher.canonical_json(expected)):
         raise ResolutionRefused('Invalid legacy empty review')
     return audit
 
@@ -503,13 +492,7 @@ def preflight(args):
             result = {'receipt': work.name, 'status': 'ReconciliationRequired', 'reason': 'UnverifiableJournal'}
         if result:
             transactions.append(result)
-    blocked = pending or bool(runs) or any(row['status'] == 'ReconciliationRequired' for row in transactions)
-    report = {'status': 'Blocked' if blocked else 'Clear', 'catalogCommit': tip,
-              'registrationPending': pending, 'acknowledgedRuns': acknowledged,
-              'runs': runs, 'partialRuns': partial_runs, 'transactions': transactions}
-    if tip is None:
-        report.update(status='Blocked', reason='RemoteTipUnavailable')
-    return report
+    return preflight_report(tip, pending, acknowledged, runs, partial_runs, transactions)
 
 
 def publish_ready(args):
@@ -573,7 +556,7 @@ def publish_ready(args):
         diff = publisher.review(args.repo, parent, candidate)
         review = lab.decode(diff)
         assert_public_diff(review, app_ids, was_excluded, additions)
-        approval = hashlib.sha256(diff).hexdigest()
+        approval = sha256_bytes(diff)
         proposals = upstream_review(proposal_inputs, app_ids, candidate)
         work = None
 
@@ -598,7 +581,7 @@ def publish_ready(args):
                 lab.write_json(work / 'upstream-review.json', proposals)
             lab.sync_directory(journal)
             pin = journal_entry(work / 'authorization.json', {
-                'state': 'prepared', 'policy': 'PaseoMicrosoftOwnerV1',
+                'state': 'prepared', 'policy': JOURNAL_POLICY,
                 'candidate': candidate, 'expectedParent': parent, 'reviewSha256': approval,
                 'quality': decision, 'sourceRuns': {digest: sources[digest] for digest in sorted(source_pins)}})
             if args.publish:
@@ -644,7 +627,7 @@ def main():
     args = parser.parse_args()
     pins = (args.readback_sha256, args.issue_sha256, args.draft_sha256)
     if args.resolve_legacy_empty is not None:
-        if args.resolution is not None or not all(re.fullmatch('[0-9a-f]{64}', pin or '') for pin in pins):
+        if args.resolution is not None or not all(is_sha256(pin) for pin in pins):
             parser.error('--resolve-legacy-empty requires three lowercase SHA-256 pins and no --resolution')
     elif any(pin is not None for pin in pins):
         parser.error('receipt pins require --resolve-legacy-empty')

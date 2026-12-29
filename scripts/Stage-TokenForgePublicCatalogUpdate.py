@@ -5,7 +5,6 @@ from collections import Counter
 from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timezone
-import importlib.util
 import os
 from pathlib import Path
 import sqlite3
@@ -15,17 +14,11 @@ import sys
 sys.dont_write_bytecode = True
 from tokenforge_catalog_candidate import candidate_commit, compact_json, git_write
 from tokenforge_offline_catalog import app_id_is_canonical, bound_audience_review
+from tokenforge_lib.json_io import load_script
 
 
-def load_tool(filename):
-    spec = importlib.util.spec_from_file_location(filename, Path(__file__).with_name(filename))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-reviewer = load_tool('Review-TokenForgeAppIdBatch.py')
-publisher = load_tool('Publish-TokenForgePublicCatalog.py')
+reviewer = load_script('Review-TokenForgeAppIdBatch')
+publisher = load_script('Publish-TokenForgePublicCatalog')
 
 
 def stamp(value):

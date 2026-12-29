@@ -3,22 +3,21 @@
 
 import argparse
 from hashlib import sha256
-from importlib import import_module
 import json
 import os
 from pathlib import Path
 import subprocess
 
 from tokenforge_catalog_candidate import compact_json
+from tokenforge_lib.catalog_quality import CATALOG_CONTRACTS, SOURCES as URLS
+from tokenforge_lib.json_io import load_script
 from tokenforge_offline_catalog import CATALOG_PATHS
 
-ingest = import_module('Invoke-TokenForgePublicCatalogIngestion')
-stage = import_module('Stage-TokenForgePublicCatalogUpdate')
+ingest = load_script('Invoke-TokenForgePublicCatalogIngestion')
+stage = load_script('Stage-TokenForgePublicCatalogUpdate')
 ADDITION = '00000000-0000-4000-8000-000000000001'
 REVIEWED = '00000000-0000-4000-8000-000000000002'
 UNKNOWN = '00000000-0000-4000-8000-000000000003'
-URLS = {name: f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
-        for name, (repo, branch, path) in ingest.SOURCES.items()}
 
 
 def digest(label):
@@ -52,7 +51,7 @@ def generate(repo):
 
     git('init', '-q', '--initial-branch=synthetic', '--object-format=sha1', '--template=')
     documents = [{'Format': kind, 'SchemaVersion': version, 'Applications': {}}
-                 for kind, version in stage.publisher.CATALOG_CONTRACTS]
+                 for kind, version in CATALOG_CONTRACTS]
     verified, excluded, evidence = (doc['Applications'] for doc in documents)
     commits = {}
 

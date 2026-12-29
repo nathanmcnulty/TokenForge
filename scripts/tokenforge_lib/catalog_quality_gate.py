@@ -52,8 +52,10 @@ class Subject:
 
 
 def claim_pin(claim, app, stamps):
-    source = quality.LOCATIONS.get(claim.get('Location'))
-    if source:
+    source, revision = quality.claim_source(claim.get('Location'))
+    if revision:
+        return revision, None
+    if source in stamps:
         pin = delta.claim_pin(stamps[source], app)
         return pin['revision'], pin['sha256']
 
@@ -140,9 +142,10 @@ def application(app, record, evidence, verified, stamps, admissions):
         origin = (public_url(location), nonblank(claim.get('SourceName')), nonblank(claim.get('Evidence')))
         if not all(origin):
             missing_origins.append(digest([claim, claim_pin(claim, app, stamps)]))
-        source = quality.LOCATIONS.get(location)
-        if source:
-            pins[source] = claim_pin(claim, app, stamps)
+        source, revision = quality.claim_source(location)
+        if source in stamps:
+            # Several revisions and the rolling source can coexist on the same record.
+            pins[location if revision else source] = claim_pin(claim, app, stamps)
             subject.coverage.add(source)
             for name in quality.CLAIM_FIELDS:
                 if quality.fact(name, claim.get(name), app) is not None:
@@ -184,7 +187,7 @@ def application(app, record, evidence, verified, stamps, admissions):
             if when:
                 subject.events[name, when] = set(variants)
             current = any(version in ('snapshot/current', 'snapshot/evidence', 'snapshot/audience')
-                          for origins in variants.values() for version, _ in origins)
+                          for origins in variants.values() for version, _, _ in origins)
             if current and len(variants) > 1:
                 conflict = conflict_facts(app, name, when or None, discovery, evidence, stamps)
                 subject.gap('Contradiction', name, conflict)

@@ -10,7 +10,7 @@ import re
 import subprocess
 
 from tokenforge_lib.catalog_evidence import snapshot as evidence_snapshot
-from tokenforge_lib.catalog_quality import CLAIM_FIELDS, SOURCES, History, expand_as_of
+from tokenforge_lib.catalog_quality import CLAIM_FIELDS, SOURCES, History, claim_source, expand_as_of
 
 APP_EVIDENCE = ('PublishedGraph', 'PublishedLearn', 'PublishedGitHub', 'PublishedEntraDocs')
 KNOWN_EVIDENCE = (*APP_EVIDENCE, 'PublishedMetadata', 'PublishedResource')
@@ -22,7 +22,7 @@ def describe_claim(index, source, claim):
     role = 'Unknown'
     location = claim.get('Location')
     name = claim.get('SourceName')
-    if source in SOURCES and location == SOURCES[source]:
+    if source in SOURCES and claim_source(location)[0] == source:
         if source == 'roadtools' and name == 'ROADtoolsScopes' and evidence == 'PublishedMetadata':
             role = 'Client'
         elif source == 'microsoftApps' and name == location and evidence in APP_EVIDENCE:
@@ -60,7 +60,7 @@ def prepare(timelines, history):
             # when a single source supplies two different claims in one payload.
             ordered = sorted(variants.items(), key=lambda item: sorted(item[1]))
             for obs, (value, origins) in zip(observations, ordered, strict=True):
-                if sorted(origins) != [(o['version'], o['source']) for o in obs['origins']]:
+                if sorted(origins) != [(o['version'], o['source'], o.get('revision', '')) for o in obs['origins']]:
                     raise ValueError('Inconsistent quality history')
                 for origin in obs['origins']:
                     commit = origin['version'].split('/')[0]
@@ -79,13 +79,16 @@ def enrich(snapshot, requests, history):
         origin['revisionScope'] = 'Unavailable'
         if field not in CLAIM_FIELDS:
             continue
-        if version.endswith('/current') and source in snapshot['sources']:
+        revision = origin.get('revision', '')
+        if revision:
+            origin['revisionScope'] = 'ClaimUrl'
+        elif version.endswith('/current') and source in snapshot['sources']:
             additive = source == 'microsoftApps' and app in additions
             pin = additions[app] if additive else snapshot['sources'][source]
             origin.update(revisionScope='Addition' if additive else 'SnapshotBaseline',
                           revision=pin['revision'])
         matches = [describe_claim(index, source, claim)
-                   for index, claim in history.claims[app, field, value, version, source]]
+                   for index, claim in history.claims[app, field, value, version, source, revision]]
         if not matches:
             raise ValueError('Unmatched quality origin')
         origin['claims'] = matches
@@ -175,7 +178,8 @@ def classify(event):
 def attribution(event):
     # Ignore commit repetition and payload positions. A role or evidence
     # channel may change even when the set of opaque variants stays fixed.
-    return {(obs['variant'], origin['source'], claim.get('evidence'), claim.get('role'))
+    return {(obs['variant'], origin['source'], origin.get('revision') if origin['revisionScope'] == 'ClaimUrl' else None,
+             claim.get('evidence'), claim.get('role'))
             for obs in event['observations'] for origin in obs['origins']
             for claim in origin.get('claims', [{}])}
 

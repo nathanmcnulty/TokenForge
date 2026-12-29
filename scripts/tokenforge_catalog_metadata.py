@@ -1,8 +1,6 @@
 """Select metadata from the review audit or its pinned published catalog."""
 
-from importlib import import_module
-
-audit_tool = import_module("Measure-TokenForgeObservedClientAudit")
+from tokenforge_lib.metadata_claims import catalog_configuration, describe
 
 
 def discovery_attributes(clients, app_ids):
@@ -15,7 +13,7 @@ def app_metadata(catalog, attributes, audited_fields):
     for app, attrs in attributes.items():
         fields = audited_fields.get(app)
         if fields is None:
-            fields = audit_tool.describe(audit_tool.catalog_configuration(verification[app], attrs))
+            fields = describe(catalog_configuration(verification[app], attrs))
         yield {
             'appId': app,
             'metadataBasis': 'reviewAudit' if app in audited_fields else 'publishedCatalog',

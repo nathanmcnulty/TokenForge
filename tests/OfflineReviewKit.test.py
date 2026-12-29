@@ -1,8 +1,9 @@
 """Qualify source selection and run the fictional review from an extracted kit."""
 
 import ast
+from graphlib import TopologicalSorter
 import hashlib
-from importlib.util import module_from_spec, spec_from_file_location
+from importlib.util import module_from_spec, resolve_name, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,15 @@ REVIEW = 'scripts/Run-TokenForgeCatalogReview.py'
 REPORT = 'scripts/Report-TokenForgeCatalogRefresh.py'
 AUDIENCE = 'scripts/Stage-TokenForgeCatalogAudienceReview.py'
 FIXTURE = 'examples/offline-catalog-review/make_fixture.py'
+KIT_COMMANDS = {
+    'Compare-TokenForgeObservedClientAudits',
+    'Measure-TokenForgeObservedClientAudit',
+    'Measure-TokenForgeVerifiedCoverage',
+    'Replay-TokenForgeGrantConsentAudit',
+    Path(REVIEW).stem,
+    Path(REPORT).stem,
+    Path(AUDIENCE).stem,
+}
 
 DATA = {
     'THIRD-PARTY-NOTICES.md',
@@ -54,27 +64,52 @@ def local_env(root):
     }
 
 
-def review_source_paths():
-    by_module = {path.stem: path for path in (ROOT / 'scripts').glob('*.py')}
-    pending = [ROOT / REVIEW, ROOT / REPORT, by_module['Measure-TokenForgeObservedClientAudit']]
-    visited = set()
-    while pending:
-        path = pending.pop()
-        if path in visited:
+def review_import_graph(entries):
+    scripts = ROOT / 'scripts'
+    by_module = {}
+    for path in scripts.rglob('*.py'):
+        parts = path.relative_to(scripts).with_suffix('').parts
+        if any(not (scripts.joinpath(*parts[:index]) / '__init__.py').is_file()
+               for index in range(1, len(parts))):
             continue
-        visited.add(path)
+        name = '.'.join(parts[:-1] if path.stem == '__init__' else parts)
+        by_module[name] = path
+    pending = list(entries)
+    graph = {}
+    while pending:
+        module = pending.pop()
+        path = by_module[module]
+        if path in graph:
+            continue
+        dependencies = set()
         for node in ast.walk(ast.parse(path.read_bytes())):
             if isinstance(node, ast.ImportFrom):
-                names = [node.module]
+                name = node.module or ''
+                if node.level:
+                    package = module if path.stem == '__init__' else module.rpartition('.')[0]
+                    name = resolve_name('.' * node.level + name, package)
+                names = [name, *(f'{name}.{alias.name}' for alias in node.names)]
             elif isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
-            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                  and node.func.id in {'import_module', 'load_tool'}):
-                names = [Path(node.args[0].value).stem] if node.func.id == 'load_tool' else [node.args[0].value]
             else:
                 continue
-            pending.extend(by_module[name] for name in names if name in by_module)
-    return {path.relative_to(ROOT).as_posix() for path in visited}
+            for name in names:
+                if name.split('.')[0] in {'importlib', 'runpy'}:
+                    raise AssertionError(f'Dynamic imports in {path.name}: {name}')
+                parts = name.split('.')
+                for index in range(1, len(parts) + 1):
+                    dependency = '.'.join(parts[:index])
+                    if dependency in by_module and dependency != module:
+                        if not all(part.isidentifier() for part in parts[:index]):
+                            raise AssertionError(f'CLI imported by {path.name}: {dependency}')
+                        dependencies.add(dependency)
+        graph[path] = {by_module[name] for name in dependencies}
+        pending.extend(dependencies)
+    return graph
+
+
+def review_source_paths():
+    return {path.relative_to(ROOT).as_posix() for path in review_import_graph(KIT_COMMANDS)}
 
 
 def fictional_workflow(kit, work):
@@ -322,6 +357,38 @@ class OfflineReviewKitTests(unittest.TestCase):
                     raw = zipfile.read(entry)
                     self.assertEqual(raw, (ROOT / entry.filename).read_bytes())
                     self.assertEqual(manifest['files'][entry.filename], {'bytes': len(raw), 'sha256': sha(raw)})
+
+    def test_local_review_dependencies_are_normal_modules_without_cycles(self):
+        graph = review_import_graph(KIT_COMMANDS | {
+            PRODUCER.stem, RECEIVER.stem, 'Compare-TokenForgeRoadtoolsCatalog', 'New-TokenForgeRuntimePackages',
+        })
+        self.assertEqual(set(TopologicalSorter(graph).static_order()), set(graph))
+
+    def test_legacy_source_layout_uses_its_original_allowlist(self):
+        legacy = DATA | {f'scripts/{name}.py' for name in KIT_COMMANDS} | {
+            'scripts/tokenforge_catalog_candidate.py', 'scripts/tokenforge_catalog_metadata.py',
+            'scripts/tokenforge_offline_catalog.py', 'scripts/tokenforge_refresh_sources.py',
+        }
+        for name in self.expected - legacy:
+            (self.source / name).unlink()
+        # The shared package can already exist at a legacy source pin.
+        initializer = 'scripts/tokenforge_lib/__init__.py'
+        (self.source / initializer).write_bytes((ROOT / initializer).read_bytes())
+        packaging = 'scripts/New-TokenForgeRuntimePackages.py'
+        (self.source / packaging).write_bytes(b'# Historical packaging source fixture\n')
+        incomplete = self.seal('Remove modular dependencies')
+        process = self.produce(incomplete, 'incomplete-modular')
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual(process.stdout, b'')
+        self.assertIn(b'missing kit files', process.stderr)
+        self.assertFalse((self.root / 'incomplete-modular').exists())
+
+        (self.source / REVIEW).write_bytes(
+            b"# Historical review source fixture\n"
+            b"promote_output = import_module('New-TokenForgeRuntimePackages').promote_output\n")
+        self.commit = self.seal('Seal historical source layout')
+        with ZipFile(self.build('historical')) as archive:
+            self.assertEqual(set(archive.namelist()), legacy | {packaging, 'MANIFEST.json'})
 
     def test_failed_requests_leave_existing_data_and_no_staging(self):
         existing = self.root / 'collision'

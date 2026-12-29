@@ -4,20 +4,22 @@
 Pins describe historical local artifacts, not signatures or release authorization.
 Only Git blobs from the selected owning HEAD may replace source-backed files.
 """
+
 import argparse
-import ctypes
 import gzip
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
 import zipfile
+from pathlib import Path
+
+from tokenforge_lib.output_promotion import promote_output
 
 PRIOR_SOURCE = '58203ecdcee47c4bdaaef0801d0b496d22daa35f'
 NATIVE_SOURCE = 'c32cd7b27e98fdeac9f376807999205d99133a38'
@@ -183,20 +185,6 @@ def write_archive(path, files, zipped):
                     archive.addfile(entry, io.BytesIO(value))
     return dict(path=path.name, sha256=sha(path.read_bytes()), bytes=path.stat().st_size,
                 payloadFiles=len(files), payloadHashes={n: sha(v) for n, v in sorted(files.items())})
-
-
-def promote_output(staging, output):
-    at_fdcwd = -100
-    rename_noreplace = 1
-    try:
-        rename = ctypes.CDLL(None, use_errno=True).renameat2
-    except AttributeError as error:
-        raise RuntimeError('Atomic output promotion requires Linux renameat2') from error
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    if rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(output), rename_noreplace):
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), output)
 
 
 def assemble_output(output, revision, linux, module):

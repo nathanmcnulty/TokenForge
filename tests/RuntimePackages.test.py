@@ -16,7 +16,9 @@ import zipfile
 
 spec = importlib.util.spec_from_file_location('repack', Path(__file__).resolve().parents[1] / 'scripts/New-TokenForgeRuntimePackages.py')
 repack = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(repack)
+with patch.object(sys, 'path', [str(Path(spec.origin).parent), *sys.path]):
+    spec.loader.exec_module(repack)
+    from tokenforge_lib import output_promotion
 
 
 class PackageBoundary(unittest.TestCase):
@@ -245,7 +247,7 @@ class PackageBoundary(unittest.TestCase):
     def test_unavailable_no_replace_primitive_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / 'output'
-            with (patch.object(repack.ctypes, 'CDLL', return_value=object()),
+            with (patch.object(output_promotion.ctypes, 'CDLL', return_value=object()),
                   self.assertRaisesRegex(RuntimeError, 'requires Linux renameat2')):
                 repack.assemble_output(output, 'fixture', {}, {})
             self.assertEqual(list(Path(tmp).iterdir()), [])

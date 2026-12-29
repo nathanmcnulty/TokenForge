@@ -25,6 +25,9 @@ APP = FIXTURE['CLIENT']
 RESOURCE = FIXTURE['RESOURCE']
 SCRIPT = FILES / 'scripts/Run-TokenForgeCatalogReview.py'
 
+with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
+    from tokenforge_lib import audience_receipts, audit_comparison, catalog_pack, observed_audit, review_chain, review_export, review_files, review_plan, review_reports, review_rounds
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -333,9 +336,6 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                                   status=1, error=b'inside a source round')
         self.assertEqual(self.replay_chain_cli(*flags), expected['replay.json'])
 
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(SCRIPT))
-        report = module['report_chain']
         args = SimpleNamespace(output=failed, catalog_repo=self.repo, catalog_pack=None,
                                metadata_app=APP, metadata_field=None)
 
@@ -343,11 +343,11 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             if path.name == 'case-progress.json':
                 self.assertEqual((path.parent / 'replay.json').read_bytes(), expected['replay.json'])
                 raise OSError('injected report write failure')
-            module['private_write'](path, raw)
+            review_files.private_write(path, raw)
 
-        with patch.dict(report.__globals__, private_write=fail_second_write):
+        with patch.object(review_reports, 'private_write', fail_second_write):
             with self.assertRaisesRegex(OSError, 'injected report write failure'):
-                report(args, rounds)
+                review_reports.report_chain(args, rounds)
         self.assertFalse(failed.exists())
         self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
 
@@ -437,10 +437,8 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         reject()
 
     def test_report_file_bounds_reads_and_reauthenticates_manifest_bytes(self):
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(SCRIPT))
-        verify = module['verify_report_file']
-        error = module['ReviewInputError']
+        verify = review_reports.verify_report_file
+        error = review_files.ReviewInputError
         raw = b'original'
         pin = hashlib.sha256(raw).hexdigest()
 
@@ -734,10 +732,7 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         first, first_summary = self.prepare('first', self.plan())
         second, second_summary = self.prepare('second', self.plan(), (first, first_summary))
         rounds = [(first, first_summary['bundleSha256']), (second, second_summary['bundleSha256'])]
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(SCRIPT))
-        export_chain = module['export_chain']
-        open_evidence = module['open_evidence']
+        open_evidence = review_files.open_evidence
         output = self.repo / 'blocked'
 
         def unreadable_during_copy(path, limit, **kwargs):
@@ -745,25 +740,25 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                 raise OSError('injected copy read failure')
             return open_evidence(path, limit, **kwargs)
 
-        with patch.dict(export_chain.__globals__, open_evidence=unreadable_during_copy):
+        with patch.object(review_files, 'open_evidence', unreadable_during_copy):
             with self.assertRaisesRegex(OSError, 'injected copy read failure'):
-                export_chain(self.repo, rounds, output)
+                review_export.export_chain(self.repo, rounds, output)
         self.assertFalse(output.exists())
         self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
 
-        with patch.dict(export_chain.__globals__, MAX_PACK_BYTES=1):
-            with self.assertRaisesRegex(module['ReviewInputError'], 'uncompressed size limit'):
-                export_chain(self.repo, rounds, output, include_catalog=True)
+        with patch.object(catalog_pack, 'MAX_PACK_BYTES', 1):
+            with self.assertRaisesRegex(review_files.ReviewInputError, 'uncompressed size limit'):
+                review_export.export_chain(self.repo, rounds, output, include_catalog=True)
         self.assertFalse(output.exists())
         self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
 
         def competing_output(stage, destination):
             destination.mkdir()
-            module['promote_output'](stage, destination)
+            review_files.promote_output(stage, destination)
 
-        with patch.dict(export_chain.__globals__, promote_output=competing_output):
+        with patch.object(review_files, 'promote_output', competing_output):
             with self.assertRaises(FileExistsError):
-                export_chain(self.repo, rounds, output, include_catalog=True)
+                review_export.export_chain(self.repo, rounds, output, include_catalog=True)
         self.assertEqual(list(output.iterdir()), [])
         self.assertEqual(list(self.repo.glob('.tokenforge-review-*')), [])
 
@@ -834,15 +829,12 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         rounds = [(root, receipt['bundleSha256']) for root, receipt in (first, reviewed)]
         receipt_path = final / 'BUNDLE.json'
         original = receipt_path.read_bytes()
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(SCRIPT))
-        compare_tool = module['compare_tool']
-        replay = module['replay_chain']
-        with patch.object(compare_tool, 'summarize_indexed', wraps=compare_tool.summarize_indexed) as compare:
+        replay = review_chain.replay_chain
+        with patch.object(audit_comparison, 'summarize_indexed', wraps=audit_comparison.summarize_indexed) as compare:
             result = replay(self.repo, [*rounds, (final, summary['bundleSha256'])])
             self.assertEqual(result['rounds'][-1]['caseCounts']['needsFollowup'], 1)
             self.assertEqual(compare.call_count, 1)
-            module['verify_bundle'](final, summary['bundleSha256'])
+            review_rounds.verify_bundle(final, summary['bundleSha256'])
             self.assertEqual(compare.call_count, 2)
 
         for name, change, reseal, error, comparisons in (
@@ -875,9 +867,9 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                             receipt['decisionSha256'] = receipt['files'][name]
                         receipt_path.write_text(json.dumps(receipt))
                     pin = digest(receipt_path) if reseal else summary['bundleSha256']
-                    with patch.object(compare_tool, 'summarize_indexed',
-                                      wraps=compare_tool.summarize_indexed) as compare:
-                        with self.assertRaisesRegex(module['ReviewInputError'], error):
+                    with patch.object(audit_comparison, 'summarize_indexed',
+                                      wraps=audit_comparison.summarize_indexed) as compare:
+                        with self.assertRaisesRegex(review_files.ReviewInputError, error):
                             replay(self.repo, [*rounds, (final, pin)])
                         self.assertEqual(compare.call_count, comparisons)
                 finally:
@@ -904,15 +896,12 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         rounds = [(root, receipt['bundleSha256']) for root, receipt in
                   (first, reviewed, second, advanced, reentered)]
 
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(SCRIPT))
-        audit = module['audit_tool']
-        runner = module['replay_chain'].__globals__
-        read_bytes = Mock(wraps=runner['file_bytes'])
-        with patch.object(audit, '_build_token_inventory_with_catalog',
-                          wraps=audit._build_token_inventory_with_catalog) as build, \
-                patch.dict(runner, file_bytes=read_bytes):
-            same_commit = module['replay_chain'](self.repo, rounds[:3])
+        read_bytes = Mock(wraps=review_rounds.file_bytes)
+        with (patch.object(observed_audit, 'build_token_inventory_with_catalog',
+                           wraps=observed_audit.build_token_inventory_with_catalog) as build,
+              patch.object(review_rounds, 'file_bytes', read_bytes),
+              patch.object(review_chain, 'file_bytes', read_bytes)):
+            same_commit = review_chain.replay_chain(self.repo, rounds[:3])
             self.assertEqual(build.call_count, 1)
             self.assertNotEqual(same_commit['rounds'][0]['auditSha256'],
                                 same_commit['rounds'][2]['auditSha256'])
@@ -920,20 +909,20 @@ class OfflineCatalogReviewTests(unittest.TestCase):
             reads = [call.args for call in read_bytes.call_args_list if call.args[0].name in inputs]
             self.assertCountEqual(
                 reads,
-                [(root / name, runner['MAX_RECEIPT'] if name == 'plan.json' else runner['MAX_FILE'],
+                [(root / name, review_files.MAX_RECEIPT if name == 'plan.json' else review_files.MAX_FILE,
                   digest(root / name))
                  for root, names in ((first[0], inputs), (reviewed[0], {'plan.json'}),
                                      (second[0], inputs - {'baseline.json'}))
                  for name in names],
             )
             build.reset_mock()
-            result = module['replay_chain'](self.repo, rounds)
+            result = review_chain.replay_chain(self.repo, rounds)
             self.assertEqual([call.args[0].commit for call in build.call_args_list],
                              [initial_commit, advanced_commit, initial_commit])
             self.assertEqual([row['auditSha256'] for row in result['rounds']],
                              [digest(root / 'audit.json') for root, _ in rounds])
             build.reset_mock()
-            module['export_chain'](self.repo, rounds[:3], self.repo / 'inventory-export')
+            review_export.export_chain(self.repo, rounds[:3], self.repo / 'inventory-export')
             self.assertEqual(build.call_count, 1)
 
     def test_chain_manifest_rejects_absolute_parent_and_symlink_paths(self):
@@ -1277,13 +1266,9 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         self.replay_chain_cli(*mode * 26, *flags, status=2, error=b'1 to 25')
         self.replay_chain_cli(*batch, *flags[:-1], '0' * 64, status=1)
 
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(SCRIPT))
-        replay = module['replay_chain']
-        runner = replay.__globals__
-        self.assertEqual(module['encoded'](replay(self.repo, rounds, case_history=mode[1])), history_raw)
-        verify = Mock(wraps=runner['_verify_bundle'])
-        with patch.dict(runner, _verify_bundle=verify):
+        replay = review_chain.replay_chain
+        self.assertEqual(review_files.encoded(replay(self.repo, rounds, case_history=mode[1])), history_raw)
+        with patch.object(review_chain, 'verify_round', wraps=review_rounds.verify_round) as verify:
             self.assertEqual(replay(self.repo, rounds, case_history=batch[1::2]), expected)
         self.assertEqual([call.args[:2] for call in verify.call_args_list], rounds)
 
@@ -1588,10 +1573,6 @@ class OfflineCatalogReviewTests(unittest.TestCase):
                               status=1, error=b'audit does not reproduce')
 
     def test_audience_candidate_import_uses_verified_private_copy(self):
-        tool = SCRIPT.with_name('Stage-TokenForgeCatalogAudienceReview.py')
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(tool))
-        rounds = module['rounds']
         root = self.repo / 'candidate'
         root.mkdir()
         bundle = root / 'candidate.bundle'
@@ -1602,11 +1583,11 @@ class OfflineCatalogReviewTests(unittest.TestCase):
         outer = {'candidateCommit': self.pin, 'files': {'candidate.bundle': digest(bundle)}}
         replacement = root / 'replacement'
         replacement.write_bytes(b'replacement synthetic marker')
-        copy_evidence = rounds.copy_evidence
+        copy_evidence = audience_receipts.copy_evidence
 
         def copy_then_replace(source, target, limit, expected):
             size = copy_evidence(source, target, limit, expected)
-            self.assertEqual(limit, rounds.MAX_FILE)
+            self.assertEqual(limit, review_files.MAX_FILE)
             replacement.replace(bundle)
             return size
 
@@ -1622,15 +1603,15 @@ class OfflineCatalogReviewTests(unittest.TestCase):
 
         git = Mock()
         git._read.side_effect = read_bundle
-        with patch.object(rounds, 'copy_evidence', side_effect=copy_then_replace):
-            with self.assertRaisesRegex(module['ERROR'], 'exactly the private candidate reference'):
-                module['import_candidate'](root, outer, git, repository)
+        with patch.object(audience_receipts, 'copy_evidence', side_effect=copy_then_replace):
+            with self.assertRaisesRegex(review_files.ReviewInputError, 'exactly the private candidate reference'):
+                audience_receipts.import_candidate(root, outer, git, repository)
         git._read.assert_called_once()
         self.assertEqual(list(repository.iterdir()), [])
 
         git.reset_mock()
-        with self.assertRaisesRegex(module['ERROR'], 'does not match its independent pin'):
-            module['import_candidate'](root, outer, git, repository)
+        with self.assertRaisesRegex(review_files.ReviewInputError, 'does not match its independent pin'):
+            audience_receipts.import_candidate(root, outer, git, repository)
         git._read.assert_not_called()
         self.assertEqual(list(repository.iterdir()), [])
 
@@ -2682,11 +2663,9 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
         self.run_command('verify', '--bundle', bundle, '--bundle-sha256', summary['bundleSha256'], ok=False)
 
     def test_inventory_streams_bounded_regular_files(self):
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(SCRIPT))
-        inventory = module['inventory']
-        file_digest = module['file_digest']
-        error = module['ReviewInputError']
+        inventory = review_files.inventory
+        file_digest = review_files.file_digest
+        error = review_files.ReviewInputError
         root = self.repo / 'inventory'
         root.mkdir()
         first = root / 'first.json'
@@ -2713,12 +2692,10 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
             inventory(root)
 
     def test_streamed_intake_enforces_actual_budget_and_discards_failed_rounds(self):
-        with patch.object(sys, 'path', [str(SCRIPT.parent), *sys.path]):
-            module = runpy.run_path(str(SCRIPT))
-        copy_inputs = module['copy_inputs']
-        copy_evidence = module['copy_evidence']
-        transaction = module['output_transaction']
-        error = module['ReviewInputError']
+        copy_inputs = review_plan.copy_inputs
+        copy_evidence = review_files.copy_evidence
+        transaction = review_files.output_transaction
+        error = review_files.ReviewInputError
         plan = self.plan()
         document = json.loads(plan.read_bytes())
         first = self.repo / 'first.json'
@@ -2736,7 +2713,8 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
 
         output = self.repo / 'exact'
         blocked = self.repo / 'blocked'
-        with patch.dict(copy_inputs.__globals__, HASH_CHUNK_BYTES=4, MAX_INTAKE=20):
+        with (patch.object(review_files, 'HASH_CHUNK_BYTES', 4),
+              patch.object(review_plan, 'MAX_INTAKE', 20)):
             intake(output)
             self.assertEqual({path.name for path in (output / 'inputs').iterdir()}, {first.name, second.name})
             for source in (first, second):
@@ -2747,14 +2725,14 @@ Find-TokenForgeApplicationEvidence @options | ConvertTo-Json -Depth 67 -Compress
             with self.assertRaises(FileExistsError):
                 copy_evidence(second, output / 'inputs' / first.name, 10, digest(second))
             self.assertEqual((output / 'inputs' / first.name).read_bytes(), first.read_bytes())
-            open_evidence = module['open_evidence']
+            open_evidence = review_files.open_evidence
             for contents, message in ((b'abcdefghijk', 'exceeds its size limit'),
                                       (b'abcdefghi', 'independent pin'),
                                       (b'abcdefghix', 'independent pin')):
                 def open_changed(path, limit, **kwargs):
                     return io.BytesIO(contents) if path == second else open_evidence(path, limit, **kwargs)
 
-                with patch.dict(copy_inputs.__globals__, open_evidence=open_changed):
+                with patch.object(review_files, 'open_evidence', open_changed):
                     with self.assertRaisesRegex(error, message):
                         intake(blocked)
                 self.assertFalse(blocked.exists())

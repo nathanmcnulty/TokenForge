@@ -2,7 +2,7 @@
 
 Current checkpoint: [the canonical original-ZIP contract](goal6-canonical-zip.md) implements fail-closed container coverage and converts the prior unsafe characterizations into rejection regressions. Historical findings/receipts below remain unchanged; operational emission and hosted activation are still blocked.
 
-At the previous checkpoint, the temporary-directory defect was corrected and complete-original-ZIP privacy was confirmed as an unresolved activation blocker. This checkpoint is ready for further offline review, not signing, publication or hosted acceptance. Exact source/workflow/package hashes and results are in [the follow-up receipt](goal6-sealer-followup-validation.json). The earlier receipt remains historical.
+At the previous checkpoint, the temporary-directory defect was corrected and complete-original-ZIP privacy was confirmed as an unresolved activation blocker. This checkpoint is ready for further offline review, not signing, publication or hosted acceptance. Exact source/workflow/package hashes and results are in [the follow-up receipt](../receipts/goal6-sealer-followup-validation.json). The earlier receipt remains historical.
 
 ## Temporary-directory correction
 
@@ -30,7 +30,7 @@ An independent offline probe using the exact package reproduced these results:
 
 All markers are fixed synthetic text, not credentials or tenant evidence. Each altered fixture has matching synthetic service digest/size metadata, so the probe tests the missing privacy boundary rather than a simple hash mismatch. Accepted archives retain the exact original bytes and report structural validation success. No signing or upload was performed.
 
-The checked-in [mutator](../tests/fixtures/publication/MutateSealerZip.py) and `KnownPrivacyGap` characterization cases in [Sealer.Tests.ps1](../tests/Sealer.Tests.ps1) reproduce this evidence. Passing those assertions means the known unsafe acceptance was reproduced; it is **not** a passing privacy gate. The acceptance receipt separates these nine characterizations from normal checks. No comprehensive compressed-stream, metadata, extra-byte or general data-loss-prevention claim is made.
+The checked-in [mutator](../../../tests/fixtures/publication/MutateSealerZip.py) and `KnownPrivacyGap` characterization cases in [Sealer.Tests.ps1](../../../tests/Sealer.Tests.ps1) reproduce this evidence. Passing those assertions means the known unsafe acceptance was reproduced; it is **not** a passing privacy gate. The acceptance receipt separates these nine characterizations from normal checks. No comprehensive compressed-stream, metadata, extra-byte or general data-loss-prevention claim is made.
 
 Subject receipts and policy plans now state `CompleteOriginalZipPrivacyValidated=false`. Policy plans include a blocking reason and required gate. `-Operational` always refuses runtime policy emission, including otherwise active, fully bound synthetic sources; there is no bypass switch. The job remains `if: false`. This prevents treating the temporary-directory fix or a green test count as activation approval.
 

@@ -32,7 +32,7 @@ The initial uncommitted v1/v2 drafts exercised the new executable and DLL but we
 | Native build-input aggregate | `7dac8e7b96617f34a8f9a9bc2d959f5f5ebc781e645f09e558abd4aeeccca8d3` |
 | Validation-input aggregate | `a000c247caddd17017fa07cfcec80707096897cbcbdbb4c4209207fb2bf4fae5` |
 
-Local archive: `.cache/goal2/TokenForge-0.48.0-goal2-linux-x64.tar.gz`. Complete extracted package: `.cache/goal2/package/linux-x64`. These local ignored artifacts are unpublished. The manifest enumerates the complete payload and build inputs; [the JSON receipt](goal2-validation.json) pins the package and validation evidence hashes.
+Local archive: `.cache/goal2/TokenForge-0.48.0-goal2-linux-x64.tar.gz`. Complete extracted package: `.cache/goal2/package/linux-x64`. These local ignored artifacts are unpublished. The manifest enumerates the complete payload and build inputs; [the JSON receipt](../receipts/goal2-validation.json) pins the package and validation evidence hashes.
 
 ## Requirement audit
 
@@ -56,4 +56,4 @@ There are no remaining offline blockers. Legacy rows missing full request/query/
 
 Important suspected issuance regressions would require separately authorized confirmation under the same verified request and a finite request/time budget. No real regression was identified or confirmed by these synthetic fixtures, and no new live canary is necessary to accept this offline reporting milestone. Any new live confirmation needs explicit approval of the account, exact saved request, and bounded execution policy; reproduction would still not establish root cause.
 
-Use the commands and focused local `Changes` preset documented in [the change-report contract](goal2-change-reports.md). All requested work remains in local commits; no push, PR, merge or release was performed.
+Use the commands and focused local `Changes` preset documented in [the change-report contract](../../goal2-change-reports.md). All requested work remains in local commits; no push, PR, merge or release was performed.

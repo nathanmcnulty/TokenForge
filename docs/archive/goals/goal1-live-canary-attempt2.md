@@ -2,7 +2,7 @@
 
 **Offline-ready; live acceptance paused.** Ten Graph-only client/resource pairs were frozen with one published callback and PKCE per client. Three pairs succeeded. The fourth returned an ambiguous session failure; the collector stopped with six pairs untouched. One explicitly renewed, identity-verified same-account session retried that paused pair once and received the same pause. Authentication stopped. No additional recovery is implicit in this receipt.
 
-The operator authorized authentication, the earlier credential-directory permission correction, and discretionary finite budget increases. The reviewed envelope counts the first attempt rather than resetting consumption. Source remains `3bf93cbcee318e8758005d12258808ec7184394f`; package, native binary and offline tests are unchanged from [the offline receipt](goal1-offline-validation.json). Handoff remains `19470aeba7a949e4204e4ecf5586a6ffb3171c69`; implementation base remains `1be12d75c7e2a63eac8e14c32d54e79cec4a23ef`.
+The operator authorized authentication, the earlier credential-directory permission correction, and discretionary finite budget increases. The reviewed envelope counts the first attempt rather than resetting consumption. Source remains `3bf93cbcee318e8758005d12258808ec7184394f`; package, native binary and offline tests are unchanged from [the offline receipt](../receipts/goal1-offline-validation.json). Handoff remains `19470aeba7a949e4204e4ecf5586a6ffb3171c69`; implementation base remains `1be12d75c7e2a63eac8e14c32d54e79cec4a23ef`.
 
 | Aggregate measurement, including the earlier attempt | Consumed / ceiling |
 | --- | --- |
@@ -27,7 +27,7 @@ Saved-evidence export ran offline and passed the real independent verifier. The 
 
 Independent review found and resolved a harness budget-file issue before authentication: strict private-path reading and schema/type/exact-value validation now occur under the run lock, and an envelope hash binds Start to Resume. Review found no remaining must-fix issues in the revised harness or its recovery delta. A separate seven-file-only candidate review confirmed hashes, reconstructed validation, recipe/scope/flow agreement and absence of credential/private identity fields. It did not inspect raw stores; source-store binding and original-evidence preservation were checked by the operator harness. The artifact retains `ReviewStatus: Pending`; this inspection is not publication approval.
 
-Private state and the sealed candidate remain outside Git under the established private-path policy. Owned key/session/token objects were disposed. No cookie, token, assertion or credential was printed or persisted. Only normalized evidence, inventory and bounded receipts were saved. Local script hashes and sanitized counts are in [the machine-readable receipt](goal1-live-canary-attempt2.json). No Actions, push, PR, merge, publication, tenant mutation or Goal 2 work occurred.
+Private state and the sealed candidate remain outside Git under the established private-path policy. Owned key/session/token objects were disposed. No cookie, token, assertion or credential was printed or persisted. Only normalized evidence, inventory and bounded receipts were saved. Local script hashes and sanitized counts are in [the machine-readable receipt](../receipts/goal1-live-canary-attempt2.json). No Actions, push, PR, merge, publication, tenant mutation or Goal 2 work occurred.
 
 ## Remaining gate and next-session status
 

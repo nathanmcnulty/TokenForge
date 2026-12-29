@@ -1,6 +1,6 @@
 # Runtime baseline offline acceptance
 
-Issue #98 / draft PR #106 is ready for integration review on Linux x64. Exact tested and independently reviewed candidate: **`58203ecdcee47c4bdaaef0801d0b496d22daa35f`**. The containing checkpoint adds acceptance/handoff documentation only. See [the machine-readable receipt](runtime-baseline-validation.json) and [supported baseline and exceptions](runtime-baseline.md).
+Issue #98 / draft PR #106 is ready for integration review on Linux x64. Exact tested and independently reviewed candidate: **`58203ecdcee47c4bdaaef0801d0b496d22daa35f`**. The containing checkpoint adds acceptance/handoff documentation only. See [the machine-readable receipt](archive/receipts/runtime-baseline-validation.json) and [supported baseline and exceptions](runtime-baseline.md).
 
 The candidate retains PR #106's `b35461a6`, current main `4c986518`, and the newer owning checkpoint `9f6b4f2`. It preserves the collector, changes/admin/refresh commands, SQLite snapshots, public-health packaging and strict diagnostic behavior. No stale draft or CI-only changes were substituted for that work.
 

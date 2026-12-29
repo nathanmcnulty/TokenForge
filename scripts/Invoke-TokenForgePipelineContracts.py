@@ -2,7 +2,6 @@
 import argparse
 from contextlib import nullcontext
 from unittest.mock import patch
-from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -11,28 +10,23 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-runner = import_module('Invoke-TokenForgeOfflineReviewValidation')
-SUITES = (
-    'CatalogCandidateImport', 'AppIdBatchReview', 'PublicIngestionContracts',
-    'PrivateSignInGapIntake', 'LabAppIdReview', 'PublicCatalogPublication',
-    'CatalogReviewStaging', 'VerifiedCoverage', 'SignInCatalogGapAssembly',
-    'EntraCsvAssembly', 'DiscoveryCoverage', 'CatalogQualityGates', 'ScriptSharedLibrary',
-)
+from tokenforge_lib.validation import ValidationResult, collect_tests, load_presets, python_suites
+
+SUITES = python_suites(load_presets()['pipelinePython'])
 
 
 def run_suite(name, catalog_native=None):
     # Test modules can read the executable at import time or in a test.
-    use_catalog = catalog_native and name in ('PublicCatalogPublication', 'CatalogReviewStaging')
+    use_catalog = catalog_native and name in ('PublicCatalogPublication.test.py', 'CatalogReviewStaging.test.py')
     environment = patch.dict(os.environ, TOKENFORGE_TEST_NATIVE=catalog_native) if use_catalog else nullcontext()
     with environment:
         return _run_suite(name)
 
 
-def _run_suite(name):
-    filename = name + '.test.py'
+def _run_suite(filename):
     try:
-        suite = runner.collect_tests([filename])
-        result = unittest.TextTestRunner(stream=sys.stderr, resultclass=runner.ValidationResult).run(suite)
+        suite = collect_tests([filename])
+        result = unittest.TextTestRunner(stream=sys.stderr, resultclass=ValidationResult).run(suite)
     except (Exception, SystemExit):
         return dict(name=filename, passed=0, failed=1, skipped=0, exitStatus=1)
     failed = len(result.failures) + len(result.errors) + len(result.unexpectedSuccesses)

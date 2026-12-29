@@ -2,7 +2,7 @@
 
 Result: **offline-ready, live acceptance pending**. This is Goal 1 only. No live/production completion is claimed.
 
-Implementation source is `3bf93cbcee318e8758005d12258808ec7184394f` on `codex/goal1-bounded-collector`, based on `1be12d75c7e2a63eac8e14c32d54e79cec4a23ef`. Handoff `19470aeba7a949e4204e4ecf5586a6ffb3171c69` is retained as `handoff/goal1-19470ae`. The final receipt commit changes documentation only. Draft reconciliation and operation instructions are in [the collector contract](goal1-collector.md); exact machine-readable inputs/results are in [the JSON receipt](goal1-offline-validation.json).
+Implementation source is `3bf93cbcee318e8758005d12258808ec7184394f` on `codex/goal1-bounded-collector`, based on `1be12d75c7e2a63eac8e14c32d54e79cec4a23ef`. Handoff `19470aeba7a949e4204e4ecf5586a6ffb3171c69` is retained as `handoff/goal1-19470ae`. The final receipt commit changes documentation only. Draft reconciliation and operation instructions are in [the collector contract](../../goal1-collector.md); exact machine-readable inputs/results are in [the JSON receipt](../receipts/goal1-offline-validation.json).
 
 ## Gates
 

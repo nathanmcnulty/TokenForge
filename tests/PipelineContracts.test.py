@@ -4,6 +4,7 @@ import sys
 from unittest.mock import patch
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,7 +12,35 @@ import tempfile
 import unittest
 
 
+ROOT = Path(__file__).resolve().parents[1]
+PRESETS = json.loads((ROOT / 'tests/presets.json').read_text(encoding='utf-8'))
+
+
 class PipelineContracts(unittest.TestCase):
+    def test_registry_matches_runners(self):
+        runner = (ROOT / 'scripts/Invoke-TokenForgeLocalValidation.ps1').read_text()
+        choices = re.search(r"ValidateSet\(([^)]+)\)\]\s*\[string\]\$Preset", runner)[1]
+        self.assertCountEqual(re.findall(r"'(\w+)'", choices), PRESETS['pester'])
+        for files in PRESETS['pester'].values():
+            self.assertTrue(files)
+            self.assertEqual(len(files), len(set(files)))
+            for name in files:
+                self.assertRegex(name, r'^[A-Za-z0-9_.-]+\.Tests\.ps1$')
+                self.assertTrue((ROOT / 'tests' / name).is_file(), name)
+        workflow = (ROOT / '.github/workflows/native.yml').read_text()
+        selection = re.search(r'\$result = Invoke-Pester (.+?) -PassThru', workflow)[1]
+        self.assertEqual(selection.split(','), ['./tests/' + n for n in PRESETS['pester']['Native']])
+
+    def test_python_selections(self):
+        with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
+            from tokenforge_lib.validation import python_suites
+        for files in [*PRESETS['offline'].values(), PRESETS['pipelinePython']]:
+            self.assertEqual(python_suites(files), tuple(files))
+        name = 'ScriptSharedLibrary.test.py'
+        for files in ([], [name, name], ['../tests/' + name], ['missing.test.py'], ['SignIns.Tests.ps1']):
+            with self.subTest(files=files), self.assertRaises(ValueError):
+                python_suites(files)
+
     def invoke(self, *args, env=None):
         return subprocess.run(
             ['pwsh', '-NoProfile', '-File', './scripts/Invoke-TokenForgeLocalValidation.ps1',
@@ -68,7 +97,7 @@ class PipelineContracts(unittest.TestCase):
         with patch.dict(os.environ, TOKENFORGE_TEST_NATIVE='health'), patch.object(
                 pipeline, '_run_suite', lambda _: os.environ['TOKENFORGE_TEST_NATIVE']):
             for name in pipeline.SUITES:
-                expected = 'catalog' if name in ('PublicCatalogPublication', 'CatalogReviewStaging') else 'health'
+                expected = 'catalog' if name in ('PublicCatalogPublication.test.py', 'CatalogReviewStaging.test.py') else 'health'
                 self.assertEqual(pipeline.run_suite(name, 'catalog'), expected, name)
                 self.assertEqual(os.environ['TOKENFORGE_TEST_NATIVE'], 'health')
                 self.assertEqual(pipeline.run_suite(name), 'health')
@@ -110,8 +139,9 @@ class PipelineContracts(unittest.TestCase):
         summary = json.loads(result.stdout)
         self.assertEqual((summary['code'], summary['exitStatus']), ('Success', 0))
         self.assertTrue(summary['python'])
-        self.assertEqual(len(summary['suites']), 19)
-        names = {suite['name'] for suite in summary['suites']}
+        names = [suite['name'] for suite in summary['suites']]
+        self.assertCountEqual(names, PRESETS['pester']['PipelineContracts'] +
+                              ['PublicHealthSync.Tests.ps1'] + PRESETS['pipelinePython'])
         self.assertIn('CatalogQualityGates.test.py', names)
         self.assertIn('ScriptSharedLibrary.test.py', names)
         for key in ('passed', 'failed', 'skipped'):

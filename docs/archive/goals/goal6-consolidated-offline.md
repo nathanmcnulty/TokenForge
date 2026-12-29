@@ -31,7 +31,7 @@ Every result remains `OfflineFakeTransactionObservation` with false service-inte
 
 ## Source provenance and validation
 
-The [provenance dossier](goal6-offline-provenance.json) pins the reference artifact distribution, generated schemas, runner source and Node source by exact commit/hash. It documents the source-supported future JavaScript action context, conditional Results URL injection and unresolved credential/runtime facts. Public source was read anonymously; no candidate dependency was installed or executed for source inspection. Existing local Node/Python/PowerShell/Pester tools perform synthetic Linux checks only. A source/version match is not a reproducible-build or selected-runner attestation.
+The [provenance dossier](../receipts/goal6-offline-provenance.json) pins the reference artifact distribution, generated schemas, runner source and Node source by exact commit/hash. It documents the source-supported future JavaScript action context, conditional Results URL injection and unresolved credential/runtime facts. Public source was read anonymously; no candidate dependency was installed or executed for source inspection. Existing local Node/Python/PowerShell/Pester tools perform synthetic Linux checks only. A source/version match is not a reproducible-build or selected-runner attestation.
 
 The focused command is:
 

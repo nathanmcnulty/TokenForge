@@ -26,4 +26,4 @@ The full entry point ran in a fresh `pwsh -NoProfile` process with `TOKENFORGE_T
 
 Both workflow diffs were checked against the baseline: only the Pester version substitutions changed. No hosted workflow was enabled, dispatched or run. No authentication, live discovery, dependency installation, publication, push, PR or tenant mutation occurred during this migration. Goal 2 remains untouched.
 
-Independent review found no issues in the pins, workflow boundaries, compatibility approach or recorded results. The exact structured results and entry-point hashes are in [pester-6-validation.json](pester-6-validation.json). Local detailed logs and analysis helpers remain under `.cache/pester6/`.
+Independent review found no issues in the pins, workflow boundaries, compatibility approach or recorded results. The exact structured results and entry-point hashes are in [pester-6-validation.json](archive/receipts/pester-6-validation.json). Local detailed logs and analysis helpers remain under `.cache/pester6/`.

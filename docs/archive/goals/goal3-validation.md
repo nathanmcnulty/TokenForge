@@ -47,4 +47,4 @@ No remaining offline gate blocker. Only supported silent PKCE native/SPA routes 
 
 A future live canary requires separate approval for the exact account, approved bootstrap and final client/callback, Graph User.Read, existing-session handling, and optional GraphMeV1 GET. Scope: one bootstrap plus one final issuance, no retry/alternate route, zero additional-API-scope ceilings, a cooperative 180-second deadline and existing bounded transport/redirect caps. Authentication needs separate approval. No tenant permission change or publication is included. This turn performed no authentication, live collection, tenant mutation, hosted compute, publication, push, PR or merge.
 
-See [workflow usage and executable examples](goal3-admin-workflows.md) and [structured acceptance receipt](goal3-validation.json). Detailed logs and package/archive artifacts remain local under `.cache/goal3/`.
+See [workflow usage and executable examples](../../goal3-admin-workflows.md) and [structured acceptance receipt](../receipts/goal3-validation.json). Detailed logs and package/archive artifacts remain local under `.cache/goal3/`.

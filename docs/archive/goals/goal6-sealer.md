@@ -4,7 +4,7 @@ Current checkpoint: [the canonical original-ZIP contract](goal6-canonical-zip.md
 
 Previous checkpoint status: [follow-up to Dot](goal6-sealer-followup.md) corrects temporary-directory ingress and confirms an unresolved complete-original-ZIP privacy blocker. Operational policy emission is now refused unconditionally. The earlier acceptance below covers structural checks, not every archive byte.
 
-This milestone implements an offline-tested trusted sealer and policy planner. It does not complete Goal 6 or establish hosted provenance, publication authority or release readiness. Exact commits, package reuse and checks are recorded in [the validation receipt](goal6-sealer-validation.json). [Dot's review handoff](goal6-dot-review.md) describes the current review scope and remaining release gates.
+This milestone implements an offline-tested trusted sealer and policy planner. It does not complete Goal 6 or establish hosted provenance, publication authority or release readiness. Exact commits, package reuse and checks are recorded in [the validation receipt](../receipts/goal6-sealer-validation.json). [Dot's review handoff](goal6-dot-review.md) describes the current review scope and remaining release gates.
 
 ## Trust boundary
 
@@ -37,7 +37,7 @@ Get-TokenForgeSealerPolicyPlan -RepositoryPath <local-repository> `
   -JournalRoot <absolute-private-custody-path>
 ```
 
-Real bindings are a private JSON object with exactly `RepositoryId`, `WorkflowId`, `ProducerIds`, `ReviewerIds`, `MaintainerIds`, `ReaderIds`. IDs are positive decimal strings; each role is a nonempty array. Keep the file and its parent private. Establish these identities and current roles independently before approval. The tracked [review plan](../publication/sealer-policy-review-plan.json) intentionally lacks them and cannot be used by the writer.
+Real bindings are a private JSON object with exactly `RepositoryId`, `WorkflowId`, `ProducerIds`, `ReviewerIds`, `MaintainerIds`, `ReaderIds`. IDs are positive decimal strings; each role is a nonempty array. Keep the file and its parent private. Establish these identities and current roles independently before approval. The tracked [review plan](../../../publication/sealer-policy-review-plan.json) intentionally lacks them and cannot be used by the writer.
 
 ## Local acceptance and limits
 

@@ -2,7 +2,6 @@
 """Run the offline review, handoff and regression fixtures on Linux."""
 
 import argparse
-from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
@@ -12,25 +11,11 @@ import traceback
 import unittest
 
 
-PRESETS = {
-    "Review": ("OfflineCatalogReview.test.py", "CatalogMetadataCoverage.test.py"),
-    "Handoff": ("OfflineReviewKit.test.py", "EvidenceArchiveVerification.test.py"),
-    "Regression": ("LabWorkerHealth.test.py", "LabHealthMonitor.test.py", "EvidenceBackup.test.py",
-                   "LinuxReleaseQualification.test.py", "CatalogDisagreements.test.py",
-                   "CatalogAudienceRecovery.test.py"),
-    "CatalogEvidence": ("CatalogEvidenceQuality.test.py",),
-}
-TESTS = Path(__file__).resolve().parents[1] / "tests"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tokenforge_lib.validation import ValidationResult, collect_tests, load_presets, python_suites
 
-
-class ValidationResult(unittest.TextTestResult):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.passed = 0
-
-    def addSuccess(self, test):
-        super().addSuccess(test)
-        self.passed += 1
+PRESETS = load_presets()["offline"]
 
 
 def configure_environment():
@@ -52,28 +37,7 @@ def configure_environment():
         GIT_ALLOW_PROTOCOL="",
         GIT_TERMINAL_PROMPT="0",
     )
-    sys.dont_write_bytecode = True
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-
-
-def collect_tests(files):
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite()
-    for filename in files:
-        spec = spec_from_file_location(filename.removesuffix(".test.py"), TESTS / filename)
-        module = module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
-        selected = unittest.TestSuite(
-            loader.loadTestsFromTestCase(case)
-            for name, case in sorted(vars(module).items())
-            if isinstance(case, type) and issubclass(case, unittest.TestCase)
-            and case.__module__ == module.__name__ and name == case.__name__
-        )
-        if not selected.countTestCases():
-            raise RuntimeError(f"No module-owned tests collected from {filename}")
-        suite.addTests(selected)
-    return suite
 
 
 def validate(preset, native=None):
@@ -94,7 +58,7 @@ def validate(preset, native=None):
         if preset == "Regression" and not shutil.which("ssh-keygen"):
             raise RuntimeError("Regression requires OpenSSH ssh-keygen for offline receipt verification")
         summary["status"] = "collection_error"
-        suite = collect_tests(files)
+        suite = collect_tests(python_suites(files))
         summary["status"] = "runner_error"
         result = unittest.TextTestRunner(stream=sys.stderr, resultclass=ValidationResult).run(suite)
     except (Exception, SystemExit, KeyboardInterrupt):

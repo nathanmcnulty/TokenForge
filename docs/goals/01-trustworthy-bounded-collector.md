@@ -6,12 +6,12 @@ Supported qualification is **Linux x64 offline-v1, PowerShell 7.6+, .NET 10**, w
 
 | Goal | Actual retained implementation | Acceptance and remaining gate |
 | --- | --- | --- |
-| 1 | [Bounded collector](../goal1-collector.md), durable intent/recovery, locks, offline status, [seven-file saved candidate](../goal1-export.md) | Offline tests, a dated [canary](../goal1-live-canary-completion.md) and the [VM cycle closeout](#vm-cycle-closed-under-115) cover the scoped operator workflow. |
-| 2 | [Typed saved-evidence change reports](../goal2-change-reports.md) | [Offline receipt](../goal2-validation.md); no root-cause, authorization or API assurance inferred. |
+| 1 | [Bounded collector](../goal1-collector.md), durable intent/recovery, locks, offline status, [seven-file saved candidate](../goal1-export.md) | Offline tests, a dated [canary](../archive/goals/goal1-live-canary-completion.md) and the [VM cycle closeout](#vm-cycle-closed-under-115) cover the scoped operator workflow. |
+| 2 | [Typed saved-evidence change reports](../goal2-change-reports.md) | [Offline receipt](../archive/goals/goal2-validation.md); no root-cause, authorization or API assurance inferred. |
 | 3 | [Strict profiles and administrator workflows](../goal3-admin-workflows.md) plus public application-evidence lookup | [Offline administrator walkthrough](../walkthroughs/offline-admin.md) and dated canaries; fresh operator/live assurance remains separate. |
 | 4 | [Bounded refresh](../goal4-bounded-refresh.md), deterministic completed-assessment queues, immutable selection generations, frozen resumes | [Offline acceptance](../goal4-offline-acceptance.md) and dated canary; Live incremental assessment coverage and reviewed publication remain separate from the closed #116 weekly CI scope. |
-| 5 | [One closed callback experiment](../goal5-experiment-result.md) | Candidate rejected because it lost successful pairs; production policy unchanged. No new experiment or promotion is implied. |
-| 6 | [Linux offline package readiness](../goal6-offline-readiness.md), later verifier/writer/recovery and inert transport checkpoints | [Current runtime packages](../runtime-package-qualification.md) are accepted history. [Single NO-GO packet](../goal6-canary-decision.md) governs hosted custody/distribution/signer/controller/service blockers; no gate flips or activation are authorized. |
+| 5 | [One closed callback experiment](../archive/goals/goal5-experiment-result.md) | Candidate rejected because it lost successful pairs; production policy unchanged. No new experiment or promotion is implied. |
+| 6 | [Linux offline package readiness](../archive/goals/goal6-offline-readiness.md), later verifier/writer/recovery and inert transport checkpoints | [Current runtime packages](../runtime-package-qualification.md) are accepted history. [Single NO-GO packet](../archive/goals/goal6-canary-decision.md) governs hosted custody/distribution/signer/controller/service blockers; no gate flips or activation are authorized. |
 
 [#114](https://github.com/nathanmcnulty/TokenForge/issues/114) closed for offline lookup and planning after the reviewed integration. The convergence receipt records the exact package and affected checks. Metadata hints and anonymous scope observations remain evidence without a token/consent/API guarantee.
 
@@ -57,7 +57,7 @@ independent review and supporting evidence stay in local custody.
 
 The public split catalog is the scope of this decision. The private-only
 publisher in [Draft PR #129](https://github.com/nathanmcnulty/TokenForge/pull/129)
-and the [strict hosted deployment](../goal6-deployment-trust-decision.md)
+and the [strict hosted deployment](../archive/goals/goal6-deployment-trust-decision.md)
 retain their original boundaries. The
 [historical hosted compatibility receipt](../publication-acceptance.md#accepted-result-and-retained-limitations)
 covers the earlier seven-file artifact and synthetic transport. It is

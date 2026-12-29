@@ -184,9 +184,7 @@ def main():
     after_catalog = OfflineCatalog(args.catalog_repo, receipt['postReviewCommit'])
     prior_verified, prior_excluded, prior_ids, _ = partitions(before_catalog)
     verified, excluded, catalog_ids, nonverified = partitions(after_catalog)
-    evidence = after_catalog.verified_evidence()
-    if evidence.keys() != verified.keys():
-        raise ValueError('Verified evidence does not match verified partition membership')
+    evidence = after_catalog.verified_evidence(verified=verified)
     verified_attributes = {key: discovery_attributes(row) for key, row in verified.items()}
     excluded_attributes = {key: discovery_attributes(row['CatalogRecord']) for key, row in excluded.items()}
     report = {

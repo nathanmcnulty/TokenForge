@@ -19,9 +19,7 @@ def snapshot(catalog):
     verified = catalog.partition(True)['Applications']
     excluded = catalog.partition(False)['Applications']
     ledger = claim_ledger(verified, excluded)
-    evidence = catalog.verified_evidence()
-    if not isinstance(evidence, dict) or evidence.keys() != verified.keys():
-        raise ValueError('Verified evidence does not match verified partition membership')
+    evidence = catalog.verified_evidence(verified=verified)
     inventory = {path for path in files
                  if WEEKLY_SCOPE_PATH.fullmatch(path) or SUPPLEMENTAL_SCOPE_PATH.fullmatch(path)}
     return verified, excluded, ledger, evidence, inventory

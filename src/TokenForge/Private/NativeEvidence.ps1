@@ -42,7 +42,8 @@ function Invoke-TokenForgeNativeEvidence {
 function Invoke-TokenForgeNativeJsonProcess {
     param([Diagnostics.ProcessStartInfo]$StartInfo, [string]$Operation, [string]$TimeoutHint,
         [ValidateRange(1, 128MB)][int]$MaximumStdoutBytes = 128MB,
-        [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000)
+        [ValidateRange(1, 60000)][int]$TimeoutMilliseconds = 60000,
+        [ref]$CheckReason)
 
     $StartInfo.UseShellExecute = $false
     $StartInfo.RedirectStandardOutput = $true
@@ -52,7 +53,13 @@ function Invoke-TokenForgeNativeJsonProcess {
     $outputBuffer = [IO.MemoryStream]::new()
     try {
         $stdout = $process.StandardOutput.BaseStream
-        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, $deadline.Token)
+        $errors = $process.StandardError.BaseStream
+        # Previously loaded runtimes can lack the optional diagnostic reader.
+        if ($CheckReason -and [TokenForge.Core.PublishedJsonConverter].GetMethod('ReadCheckReasonAsync')) {
+            $stderr = [TokenForge.Core.PublishedJsonConverter]::ReadCheckReasonAsync($errors, $deadline.Token)
+        } else {
+            $stderr = $errors.CopyToAsync([IO.Stream]::Null, $deadline.Token)
+        }
         $chunk = [byte[]]::new([Math]::Min(32768L, [long]$MaximumStdoutBytes + 1))
         while ($true) {
             $read = $stdout.ReadAsync($chunk, 0, $chunk.Length, $deadline.Token)
@@ -68,8 +75,11 @@ function Invoke-TokenForgeNativeJsonProcess {
             $outputBuffer.Write($chunk, 0, $count)
         }
         $null = $process.WaitForExitAsync($deadline.Token).GetAwaiter().GetResult()
-        $null = $stderr.WaitAsync($deadline.Token).GetAwaiter().GetResult()
+        $reason = $stderr.WaitAsync($deadline.Token).GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) {
+            if ($CheckReason -and $process.ExitCode -eq 1 -and !$outputBuffer.Length -and $reason) {
+                $CheckReason.Value = $reason
+            }
             throw "Native $Operation operation failed; details suppressed."
         }
         $outputBuffer.Position = 0
@@ -197,8 +207,10 @@ function Invoke-TokenForgePublishedCatalog {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $file.FullName
     foreach ($argument in $ArgumentList) { $start.ArgumentList.Add($argument) }
+    $reason = $null
+    $diagnostics = if ($Check) { @{ CheckReason = [ref]$reason } } else { @{} }
     try {
-        $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog'
+        $json = Invoke-TokenForgeNativeJsonProcess $start -Operation 'published catalog' @diagnostics
         # The batch envelope adds three levels to standalone results.
         $isBatch = $null -ne $BatchAppIds -and $BatchAppIds.Length -gt 0
         $isScopeBatch = $null -ne $BatchScopePairs -and $BatchScopePairs.Length -gt 0
@@ -322,6 +334,7 @@ function Invoke-TokenForgePublishedCatalog {
         $message = 'Native published catalog query failed. Check the executable, snapshot files, revision, trusted manifest and query options. Details suppressed.'
         $failure = [Management.Automation.RuntimeException]::new($message)
         $failure.Data['Code'] = 'OperationFailed'
+        if ($reason) { $failure.Data['Reason'] = $reason }
         # Preserve the error ID and category of the original string throw.
         throw [Management.Automation.ErrorRecord]::new($failure, $message, 'OperationStopped', $message)
     }

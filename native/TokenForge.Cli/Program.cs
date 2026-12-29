@@ -245,7 +245,8 @@ catch (NativeCatalogArgumentException error)
     Console.Error.WriteLine(JsonSerializer.Serialize(new
     {
         SchemaVersion = 1, Succeeded = false, Code = "OperationFailed",
-        Message = error.Message + " Run 'tokenforge catalog --help' for usage."
+        // Only fixed operation names accepted by the published catalog dispatcher reach this handler.
+        Message = error.Message + $" Run 'tokenforge catalog {args[1]} --help' for usage."
     }));
     return 1;
 }

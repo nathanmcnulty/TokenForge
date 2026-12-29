@@ -481,14 +481,14 @@ def check_help(snapshot):
 
     overview = help_text("--help")
     assert help_text() == help_text("help") == overview
-    assert "tokenforge catalog --help" in overview
+    assert "tokenforge catalog --help" in overview and "getting-started.md" in overview
     for domain in ("evidence", "flows"):
         commands = next(line.strip() for line in overview.splitlines() if line.strip().startswith(domain + " "))
         assert "validate" in commands.split()[1].split("/"), commands
     catalog_help = help_text("catalog", "--help")
     assert catalog_help == help_text("help", "catalog")
     assert all(file in catalog_help for file in FILES)
-    for operation in ("search", "get", "check", "mcp"):
+    for operation in ("search", "get", "get-many", "get-scope-many", "check", "mcp"):
         assert f"catalog {operation} --help" in catalog_help
         usage = help_text("catalog", operation, "--help")
         assert usage == help_text("help", "catalog", operation)
@@ -520,6 +520,7 @@ def check_help(snapshot):
         error = json.loads(result.stderr)
         assert error["SchemaVersion"] == 1 and error["Succeeded"] is False
         assert error["Code"] == "OperationFailed" and expected in error["Message"]
+        assert f"tokenforge catalog {args[0]} --help" in error["Message"]
 
     fixture(snapshot)
     options = ("--snapshot", str(snapshot), "--revision", PIN.upper())

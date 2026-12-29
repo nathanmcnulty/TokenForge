@@ -18,9 +18,10 @@ internal static class NativeCliHelp
           flows import/export/plan/attempt/validate
           catalog import/update/export
 
-        See the package README.md for examples. Implicit authentication adapters require
-        PowerShell 7.6+. Browser and software-passkey profile login, persisted profile token
-        get/cache/renewal/storage, and explicit token acquire also have native paths.
+        Start with getting-started.md for an offline catalog example. See README.md for other commands.
+        Implicit authentication adapters require PowerShell 7.6+. Browser and software-passkey
+        profile login, persisted profile token get/cache/renewal/storage, and explicit token
+        acquire also have native paths.
         """;
 
     private const string Catalog = """
@@ -29,7 +30,7 @@ internal static class NativeCliHelp
           tokenforge catalog get --help      Look up an exact application ID
           tokenforge catalog get-many --help Look up several exact application IDs
           tokenforge catalog get-scope-many --help Look up scope evidence for several exact pairs
-          tokenforge catalog check --help    Check local inputs before starting MCP
+          tokenforge catalog check --help    Validate a local snapshot and optional scope evidence
           tokenforge catalog mcp --help      Serve the local snapshot over MCP stdio
 
         Supply the directory containing applications.json, applications.non-verified.json,
@@ -115,7 +116,7 @@ internal static class NativeCliHelp
         tokenforge catalog check --snapshot DIRECTORY --revision REVISION
           [--trusted-manifest PATH] [--public-scope-export PATH | --private-scope-audit PATH] [--json]
 
-        Loads the local snapshot as MCP would, then exits. Returns a JSON summary
+        Checks the local snapshot without starting a server. Returns a JSON summary
         with the revision, application counts, manifest validation and scope evidence status.
         A public scope export requires a version 2 trusted manifest.
         A private scope audit requires a version 3 trusted manifest.

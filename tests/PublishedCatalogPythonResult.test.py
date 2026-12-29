@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python" / "src"))
 
-from tokenforge_catalog import CatalogResultError, PublishedCatalog
+from tokenforge_catalog import CatalogProcessError, CatalogResultError, PublishedCatalog
 
 
 REVISION = "a" * 40
@@ -31,6 +31,25 @@ class CatalogResultTests(unittest.TestCase):
             "Count": 1,
             "Applications": [{"DisplayName": "Café 東京", "Scores": [0, -1.25], "MatchingEvidence": []}],
         }
+
+    def test_check_reason_is_bounded_and_allowlisted(self):
+        failure = dict(SchemaVersion=1, Code="OperationFailed", Succeeded=False,
+                       Message="private", Reason="MissingCatalogInput")
+        raw = json.dumps(failure).encode()
+        for stderr, expected in (
+            (raw, "MissingCatalogInput"),
+            (raw.replace(b"Missing", b"Invalid"), "InvalidCatalogInput"),
+            (raw.replace(b"Missing", b"private"), None),
+            (raw.replace(b"false", b"0"), None),
+            (b'{"Reason":"InvalidCatalogInput",' + raw[1:], None),
+            (raw.ljust(4097), None), (b"private", None),
+        ):
+            error = CatalogProcessError(1, ["private"], b"", stderr)
+            with self.subTest(expected=expected), patch("tokenforge_catalog._run_catalog", side_effect=error):
+                with self.assertRaises(CatalogProcessError) as caught:
+                    self.catalog.check()
+                self.assertEqual(caught.exception.reason, expected)
+                self.assertNotIn("private", str(caught.exception))
 
     def query(self, stdout, **options):
         with patch("tokenforge_catalog._run_catalog", return_value=stdout):
@@ -251,6 +270,10 @@ class CatalogResultTests(unittest.TestCase):
                 with self.assertRaises(CatalogResultError):
                     catalog.get_scope_evidence_batch(pairs, public_scope_export="scopes.json")
         with patch("tokenforge_catalog._run_catalog") as run:
+            zero = "00000000-0000-0000-0000-000000000000"
+            for pair in ((zero, resource), (app, zero)):
+                with self.assertRaises(ValueError):
+                    catalog.get_scope_evidence_batch([pair], public_scope_export="scopes.json")
             for options in ({}, {"public_scope_export": "a", "private_scope_audit": "b"}):
                 with self.assertRaises(ValueError):
                     catalog.get_scope_evidence_batch(pairs, **options)

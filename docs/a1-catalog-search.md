@@ -358,11 +358,27 @@ recorded owner tenancy evidence. Query failures are terminating errors.
 PowerShell limits the subprocess response to 128 MiB while reading it.
 Use a smaller page if a search reaches that limit.
 
-For scope evidence, set `TrustedManifestPath` in `$catalog` to the appropriate
-manifest. Supply `-ScopePairs "$appId/$resourceId"` with either
-`-PublicScopeExportPath ./scopes.json` (v2) or `-PrivateScopeAuditPath ./audit.json`
-(v3). Use a string array for several pairs. Add `-EvidenceSummary` for the
-status fields on each result.
+Keep the application configuration for ordinary queries. Clone it for
+scope evidence so the manifest and evidence file always travel together.
+
+```powershell
+$scopeCatalog = $catalog.Clone()
+$scopeCatalog.TrustedManifestPath = '/trusted/catalog-v2.json'
+$scopeCatalog.PublicScopeExportPath = './scopes.json'
+Find-TokenForgeApplicationEvidence @scopeCatalog -Check
+Find-TokenForgeApplicationEvidence @scopeCatalog -ScopePairs "$appId/$resourceId" -EvidenceSummary
+```
+
+For a private audit, clone `$catalog` again and pair a version 3 manifest
+with `PrivateScopeAuditPath`. Supply only one evidence file per check.
+Use a string array for several pairs.
+
+If a check fails, PowerShell exposes `$_.Exception.Data['Reason']` in a
+`catch` block and Python exposes `.reason` on `CatalogProcessError`.
+For `MissingCatalogInput`, check that all three snapshot files and any
+explicit manifest and evidence files exist. For `InvalidCatalogInput`,
+check the formats, revision and independently trusted hashes. The reason
+can be absent. Use the general `OperationFailed` code in that case.
 
 Use `-Path` for the application ledger, where `-MaxAgeHours` controls
 freshness and `-ObservationPath` accepts anonymous scope exports.

@@ -134,9 +134,7 @@ def build_report_with_catalog(catalog, scope_chunks, coverage_receipts):
     verified = verified_partition['Applications']
     non_verified_partition, non_verified_source = catalog.partition(False, with_source=True)
     catalog.app_ids(verified, non_verified_partition['Applications'])
-    evidence, evidence_source = catalog.verified_evidence(with_source=True)
-    if not isinstance(evidence, dict) or evidence.keys() != verified.keys():
-        raise ValueError('Verified evidence does not match verified partition membership')
+    evidence, evidence_source = catalog.verified_evidence(verified=verified, with_source=True)
 
     sources = []
     seen = set()

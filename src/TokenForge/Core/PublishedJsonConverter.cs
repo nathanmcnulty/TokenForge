@@ -1,13 +1,46 @@
 using System;
 using System.Collections;
 using System.Globalization;
+using System.IO;
 using System.Numerics;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace TokenForge.Core;
 
 public static class PublishedJsonConverter
 {
+    // Drain concurrently with stdout. Never pass native messages or paths back to PowerShell.
+    public static async Task<string?> ReadCheckReasonAsync(Stream stderr, CancellationToken cancellation)
+    {
+        byte[] buffer = new byte[4097];
+        int count = await stderr.ReadAtLeastAsync(buffer, buffer.Length, false, cancellation).ConfigureAwait(false);
+        if (count == buffer.Length)
+        {
+            await stderr.CopyToAsync(Stream.Null, cancellation).ConfigureAwait(false);
+            return null;
+        }
+        if (count == 0) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(buffer.AsMemory(0, count),
+                new JsonDocumentOptions { MaxDepth = 1, AllowDuplicateProperties = false });
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.GetPropertyCount() != 5 ||
+                !root.TryGetProperty("SchemaVersion", out var version) || version.GetRawText() != "1" ||
+                !root.TryGetProperty("Succeeded", out var ok) || ok.ValueKind != JsonValueKind.False ||
+                !root.TryGetProperty("Code", out var code) || code.ValueKind != JsonValueKind.String || !code.ValueEquals("OperationFailed") ||
+                !root.TryGetProperty("Message", out var message) || message.ValueKind != JsonValueKind.String ||
+                !root.TryGetProperty("Reason", out var reason) || reason.ValueKind != JsonValueKind.String)
+                return null;
+            if (reason.ValueEquals("MissingCatalogInput")) return "MissingCatalogInput";
+            if (reason.ValueEquals("InvalidCatalogInput")) return "InvalidCatalogInput";
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
     // The caller supplies PowerShell's OrderedHashtable without adding a PowerShell assembly dependency.
     public static T Read<T>(string json, int maxDepth = 64) where T : IDictionary, new()
     {

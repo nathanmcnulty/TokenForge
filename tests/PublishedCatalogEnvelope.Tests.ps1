@@ -25,6 +25,26 @@ Describe 'PowerShell published catalog success envelope' -Skip:(-not $IsLinux) {
         }
     }
 
+    It 'exposes only recognized check reasons and drains oversized diagnostics' {
+        $raw = '{"SchemaVersion":1,"Succeeded":false,"Code":"OperationFailed","Reason":"MissingCatalogInput","Message":"private"}'
+        foreach ($case in @(
+            @{ Text = $raw; Expected = 'MissingCatalogInput' }
+            @{ Text = $raw.Replace('Missing','Invalid'); Expected = 'InvalidCatalogInput' }
+            @{ Text = $raw.Replace('Missing','private') }
+            @{ Text = $raw.Replace('false','0') }
+            @{ Text = '{"Reason":"InvalidCatalogInput",' + $raw.Substring(1) }
+            @{ Text = $raw.PadRight(1000000) }
+            @{ Text = 'private' }
+        )) {
+            Set-Content -LiteralPath $stub -Value ("#!/bin/sh", "cat >&2 <<'JSON'", $case.Text, 'JSON', 'exit 1')
+            [IO.File]::SetUnixFileMode($stub, 'UserRead, UserWrite, UserExecute')
+            $caught = { Find-TokenForgeApplicationEvidence @catalog -Check } | Should -Throw -PassThru
+            $caught.Exception.Message | Should -BeExactly $failure
+            $caught.Exception.Data['Code'] | Should -BeExactly 'OperationFailed'
+            $caught.Exception.Data['Reason'] | Should -BeExactly $case['Expected']
+        }
+    }
+
     It 'checks partition counts and trust flags for the requested inputs' {
         $summary = @{
             SchemaVersion = 1; Succeeded = $true; CatalogRevision = $revision; ManifestValidated = $false

@@ -1,8 +1,29 @@
-# Architecture and roadmap
+# TokenForge architecture
 
-Current supported state and remaining gates: [Linux x64 offline-v1 roadmap](goals/01-trustworthy-bounded-collector.md). The detailed backlog below retains historical context; it does not restart the superseded Goal1-only assignment or authorize scheduling/live/hosted operation.
+For the supported Linux x64 offline workflow, start with the [practice catalog](getting-started.md).
+The [roadmap](roadmap.md) tracks qualification and deferred work.
 
-TokenForge separates credential-free planning, identity protocol execution, Graph tenant administration and persisted evidence. The PowerShell 7.6 module and script CLI run on Windows, Linux and macOS; self-contained native CLI packages are available, with native saved-cookie acquisition and advanced system-browser PKCE. Explicit browser and software-passkey profile login run natively; passkey enrollment and implicit passkey login adapters still require PowerShell.
+## Where a published lookup runs
+
+`TokenForge.Catalog` loads the snapshot, verifies the optional manifest, joins
+observations to applications and applies filters and pagination. A direct .NET
+caller can use this library without launching the CLI. The native CLI and
+stdio MCP server use the same engine. Start with `catalog check` to validate
+inputs before issuing queries.
+
+Python’s `PublishedCatalog` and PowerShell’s `Find-TokenForgeApplicationEvidence`
+snapshot parameter sets launch the trusted executable. Both adapters validate
+arguments, bound subprocess output and check the response against the request.
+Keep those checks at the process boundary. Put new matching rules in the
+engine so the interfaces agree on which applications match. PowerShell’s
+`-Path` parameter set reads a separate evidence ledger.
+
+The [interface comparison](a1-catalog-search.md#catalog-capabilities-by-interface)
+records intentional differences such as batch limits. After changing an
+operation, run the [OfflineCatalog preset](local-validation.md#offline-catalog-package-checks)
+to exercise the adapters and check the generated table.
+
+## Evidence boundaries
 
 | Layer | Functions | Evidence boundary |
 | --- | --- | --- |
@@ -20,13 +41,9 @@ Versioned JSON discovery/inventory/database documents preserve provenance and ev
 
 An explicit assessment request cannot silently switch to broad implicit discovery. Discovery tries published callbacks and supported flows but cannot satisfy secret, broker or device-binding requirements. Scope selection minimizes observed extra permissions, with no guarantee Entra will issue only requested scopes. Customer role and policy requirements remain independent.
 
-See [the repeatable inventory workflow](inventory.md) for stages and examples. Self-contained [native CLI packages](native-cli.md), JSON command output, [Graph PowerShell handoff](profiles-and-cli.md#graph-powershell), and frozen [weekly research coverage](weekly-ci.md) are implemented. Next work includes native passkey enrollment, signed macOS Keychain integration and OS-signed releases, device-code/broker/application-only flow research, additional supported cloud authorities, more source conflict handling, and further tenants/resources/operation-specific API proofs. These require evidence and are not advertised as shipped capabilities.
-
-References: [authorization code + PKCE](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow), [scopes and consent](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc), [implicit flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-implicit-grant-flow). The ESTS sequence in research-passkeys informed acquisition; browser policy processing and passkey registration were not copied into TokenForge.
-
-The [session vault and native CLI plan](session-vault.md) recommends extracting a shared .NET core with PowerShell and standalone CLI adapters, followed by explicit OS key-protection providers. It includes the Go tradeoff and the implemented offline teaching viewer.
-
-[Versioned release packaging](native-releases.md) provides six matching-architecture packages with archive checksums and GitHub build provenance. OS code signing remains separate.
+See the [inventory workflow](inventory.md) for collection stages,
+[native architecture](native-architecture.md) for the shared runtime and storage
+adapters, and [release packaging](native-releases.md) for distribution.
 
 ## Python command boundaries
 

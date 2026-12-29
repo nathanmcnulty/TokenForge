@@ -143,9 +143,7 @@ def read_catalog(repo, commit, captures):
     nonverified = catalog.partition(False)
     excluded = nonverified['Applications']
     claims = claim_ledger(verified, excluded)
-    ledger = catalog.verified_evidence()
-    if verified.keys() != ledger.keys():
-        raise ValueError('Verified catalog and evidence keys disagree')
+    ledger = catalog.verified_evidence(verified=verified)
     membership = {}
     provenance = delta.pinned_sources(nonverified)
     delta.validate_additions(provenance['microsoftApps'], claims)

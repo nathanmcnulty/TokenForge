@@ -137,11 +137,14 @@ class OfflineCatalog:
             raise ValueError('Unsupported verified catalog format' if verified else 'Unsupported non-verified catalog format')
         return (document, source) if with_source else document
 
-    def verified_evidence(self, *, with_source=False):
+    def verified_evidence(self, *, verified=None, with_source=False):
         document, source = self._read_document('applications.verified-evidence.json', with_source)
         if document.get('Format') != 'TokenForgeVerifiedApplicationEvidence' or document.get('SchemaVersion') != 1:
             raise ValueError('Unsupported verified evidence format')
         applications = document['Applications']
+        # Historical comparisons also need to inspect incomplete evidence.
+        if verified is not None and (not isinstance(applications, dict) or applications.keys() != verified.keys()):
+            raise ValueError('Verified evidence does not match verified partition membership')
         return (applications, source) if with_source else applications
 
     @staticmethod

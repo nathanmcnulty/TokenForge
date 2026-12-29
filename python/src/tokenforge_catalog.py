@@ -29,6 +29,7 @@ class CatalogProcessError(subprocess.CalledProcessError):
     """Keep subprocess diagnostics available without printing paths or arguments."""
 
     code = "OperationFailed"
+    reason = None
 
     def __str__(self):
         return f"Native published catalog query returned non-zero exit status {self.returncode}."
@@ -159,6 +160,22 @@ def _reject_nonstandard_number(_):
     raise ValueError("Invalid JSON number")
 
 
+def _check_reason(error):
+    """Expose only recognized reasons from a complete, bounded v1 check failure."""
+    if error.returncode != 1 or error.stdout or not error.stderr or len(error.stderr) > 4096:
+        return None
+    try:
+        data = json.loads(error.stderr.decode("utf-8"), object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        return None
+    if (isinstance(data, dict) and len(data) == 5 and type(data.get("SchemaVersion")) is int
+            and data["SchemaVersion"] == 1 and data.get("Succeeded") is False
+            and data.get("Code") == "OperationFailed" and isinstance(data.get("Message"), str)
+            and data.get("Reason") in ("MissingCatalogInput", "InvalidCatalogInput")):
+        return data["Reason"]
+    return None
+
+
 def _absolute_path(value):
     path = os.fspath(value)
     if not os.fsdecode(path).strip():
@@ -190,7 +207,11 @@ class PublishedCatalog:
         """Validate the snapshot and optional pinned scope evidence, returning the native v1 summary."""
         scope_expected = public_scope_export is not None or private_scope_audit is not None
         options = self._scope_options(public_scope_export, private_scope_audit) if scope_expected else []
-        result = self._read_result("check", options, False)
+        try:
+            result = self._read_result("check", options, False)
+        except CatalogProcessError as error:
+            error.reason = _check_reason(error)
+            raise
         self._validate_version(result)
         if (len(result) != 7 or result.get("Succeeded") is not True
                 or result.get("CatalogRevision") != self._revision

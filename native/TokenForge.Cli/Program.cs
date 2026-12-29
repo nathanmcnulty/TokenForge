@@ -242,10 +242,14 @@ try
 }
 catch (NativeCatalogArgumentException error)
 {
+    // Startup diagnostics must match across check and MCP. Only dispatcher's fixed verbs reach here.
+    var help = args[1] is "check" or "mcp"
+        ? "'tokenforge catalog check --help' or 'tokenforge catalog mcp --help'"
+        : $"'tokenforge catalog {args[1]} --help'";
     Console.Error.WriteLine(JsonSerializer.Serialize(new
     {
         SchemaVersion = 1, Succeeded = false, Code = "OperationFailed",
-        Message = error.Message + " Run 'tokenforge catalog --help' for usage."
+        Message = error.Message + $" Run {help} for usage."
     }));
     return 1;
 }

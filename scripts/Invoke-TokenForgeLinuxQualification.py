@@ -184,6 +184,13 @@ def copy_packages(root, directory, pin, result):
     return paths
 
 
+def index_export(env, source):
+    # The package staging tests use git ls-files. Index the pristine archive
+    # before any test creates files, without linking back to the real checkout.
+    offline(env, source, "git", "init", "--quiet", "--template=")
+    offline(env, source, "git", "add", "--force", "--", ".")
+
+
 def stage(env, root, directory, pin, result):
     root.mkdir()
     paths = copy_packages(root, directory, pin, result)
@@ -195,6 +202,7 @@ def stage(env, root, directory, pin, result):
         stream.seek(0)
         with tarfile.open(fileobj=stream) as archive:
             archive.extractall(root / "source", filter="data")
+    index_export(env, root / "source")
     return payloads(paths, root / "source", pin)
 
 

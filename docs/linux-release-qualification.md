@@ -100,7 +100,11 @@ even when both runs use identical packages.
    after rollback. A packaging-only change can reuse the same native binary.
    Both example builds report 0.48.0. PowerShell receives
    resolved paths because its runtime loader refuses linked directories.
-4. While the candidate is selected, fresh PowerShell processes run
+4. Each scratch source export has its own local Git index. The driver
+   indexes the exported files before running any tests so the packaging
+   checks see tracked inputs and exclude files generated during testing.
+   No remote or commit history is attached to that index.
+   While the candidate is selected, fresh PowerShell processes run
    `OfflineCatalog` and `ReleaseReadiness`. The former passes the resolved
    native executable to the source walkthrough and matrix check in the
    candidate Git export. It needs Bash, GNU coreutils and Linux `/proc`.
@@ -119,7 +123,9 @@ in-place migrations, live accounts, other platforms, hosted checks, signing
 and publication unverified.
 
 Run `python3 -I -B tests/LinuxReleaseQualification.test.py` without package
-inputs. Small generated archives exercise installed digest mappings and
+inputs. The export test verifies an independent Git root and index with
+ignored archive members included and later generated files excluded.
+Small generated archives exercise installed digest mappings and
 runtime, source, NuGet commit and architecture mismatches. The tests also
 check tool identifiers on failed receipts, refusal of a changed helper copy
 and acceptance of packaging-only changes. Synthetic preset reports cover

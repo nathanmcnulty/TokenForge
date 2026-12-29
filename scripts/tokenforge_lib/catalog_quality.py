@@ -25,6 +25,20 @@ def source_url(name, revision=None):
 SOURCES = {name: source_url(name) for name in SOURCE_REFS}
 LOCATIONS = {url: name for name, url in SOURCES.items()}
 
+# Full, canonical commit URLs identify a source independently of the rolling snapshot.
+REVISION_URLS = {name: re.compile(re.escape(source_url(name, 'REF')).replace('REF', '([0-9a-f]{40})'))
+                 for name in SOURCE_REFS}
+
+
+def claim_source(location, locations=LOCATIONS):
+    if isinstance(location, str):
+        for name, pattern in REVISION_URLS.items():
+            match = pattern.fullmatch(location)
+            if match and match[1] != '0' * 40:
+                return name, match[1]
+    return locations.get(location, 'Other'), ''
+
+
 CATALOG_FILES = (
     'applications.json',
     'applications.non-verified.json',
@@ -173,6 +187,16 @@ AUDIENCES = ('AzureADMyOrg', 'AzureADMultipleOrgs', 'AzureADandPersonalMicrosoft
              'PersonalMicrosoftAccount')
 
 
+def revision_counts(ledger):
+    """Count current AppIds once per explicit location, outside baseline totals."""
+    counts = defaultdict(Counter)
+    for claims in ledger.values():
+        for name, revision in {claim_source(c.get('Location')) for c in claims or []}:
+            if revision:
+                counts[name][revision] += 1
+    return counts
+
+
 def source_counts(stamp, ledger):
     expected = stamp.get('currentIdCount')
     if expected is not None and (type(expected) is not int or expected < 0):
@@ -237,15 +261,15 @@ class History:
         self.claims = defaultdict(list) if track_claims else None
         self.partitions = {}
 
-    def add(self, app, field, value, when, version, source, *, claim_origin=None):
+    def add(self, app, field, value, when, version, source, *, revision='', claim_origin=None):
         value = fact(field, value, app)
         if value is None:
             return False
         # Unknown dates can support disagreement inside one payload only.
         key = (when or '', '' if when else version)
-        self.facts[app, field][key][value].add((version, source))
+        self.facts[app, field][key][value].add((version, source, revision))
         if self.claims is not None and claim_origin is not None:
-            self.claims[app, field, value, version, source].append(claim_origin)
+            self.claims[app, field, value, version, source, revision].append(claim_origin)
         return True
 
     def summarize(self, as_of, days):
@@ -263,7 +287,8 @@ class History:
                 observations = []
                 for value, origins in sorted(variants.items(), key=lambda pair: sorted(pair[1])):
                     observations.append({'variant': labels.setdefault(value, len(labels) + 1),
-                                         'origins': [{'version': v, 'source': s} for v, s in sorted(origins)]})
+                                         'origins': [dict(version=v, source=s, **({'revision': r} if r else {}))
+                                                     for v, s, r in sorted(origins)]})
                 events.append({'observedAt': when or None, 'freshness': freshness(when or None, as_of, days),
                                'conflict': len(variants) > 1,
                                'observations': observations})
@@ -292,10 +317,10 @@ def discovery_history(history, app, record, ref, locations):
             raise ValueError('Invalid source claims')
         present = set()
         for index, claim in enumerate(claims):
-            source = locations.get(claim.get('Location'), 'Other')
+            source, revision = claim_source(claim.get('Location'), locations)
             for field in CLAIM_FIELDS:
                 if history.add(app, field, claim.get(field), when, version, source,
-                               claim_origin=(index, claim)):
+                               revision=revision, claim_origin=(index, claim)):
                     present.add(field)
         return when, present
 

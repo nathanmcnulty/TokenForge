@@ -108,6 +108,29 @@ class CatalogDisagreements(unittest.TestCase):
                     self.assertEqual(origin['revisionScope'], 'Unavailable')
                     self.assertNotIn('revision', origin)
 
+    def test_revision_urls_are_separate_from_baseline_and_each_other(self):
+        def edit(claims):
+            root = 'https://raw.githubusercontent.com/merill/microsoft-info/'
+            for ref in ('a' * 40, 'b' * 40, 'a' * 39, 'a' * 40 + '/other', '0' * 40, 'G' * 40):
+                url = root + ref + '/_info/MicrosoftApps.json'
+                claims.append(dict(Location=url, SourceName=url, Evidence='PublishedGraph', Name='Same'))
+
+        pin = self.change(edit)
+        result = json.loads(self.run_report(pin))
+        source = result['snapshots'][0]['sources']['microsoftApps']
+        self.assertEqual(source['claimUrlIdsByRevision'], {'a' * 40: 1, 'b' * 40: 1})
+        event, = [r for r in result['disagreements'] if r['appId'] == APP and r['field'] == 'Name']
+        origins = [o for obs in event['observations'] for o in obs['origins']]
+        pinned = [o for o in origins if o['source'] == 'microsoftApps']
+        self.assertEqual([o['revision'] for o in pinned], ['a' * 40, 'b' * 40])
+        for origin in pinned:
+            self.assertEqual(origin['revisionScope'], 'ClaimUrl')
+            claim, = origin['claims']
+            self.assertEqual(claim['role'], 'Application')
+        other, = [o for o in origins if o['source'] == 'Other']
+        self.assertEqual(len(other['claims']), 4)
+        self.assertEqual(other['revisionScope'], 'Unavailable')
+
     def test_same_source_roles_and_provenance(self):
         def edit(claims):
             claims[0].update(IsResourceCandidate=False)

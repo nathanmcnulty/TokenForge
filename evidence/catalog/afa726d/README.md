@@ -57,14 +57,14 @@ staged two and deferred the third.
 
 ## December 29 source check
 
-The published snapshot `1bd8e76` has 30 applications missing discovery
+The parent snapshot `1bd8e76` had 30 applications missing discovery
 claims. One now has a public match. The [December 28 MicrosoftApps
 revision](https://github.com/merill/microsoft-info/blob/e75753f80da663631681955d2260b226d8e72d88/_info/MicrosoftApps.json#L1580-L1585)
 adds Agent365Observability (`9b975845-388f-4429-889e-eab1ef63949c`).
 Its Graph row agrees with the existing verified owner. This is a later
 observation and cannot establish what was known at first discovery.
-The additions policy defers existing records. Review this one separately
-before changing any claims. The other 29 gaps include all three applications
+The additions policy defers existing records. This correction received
+separate review and approval. The other 29 gaps include all three applications
 in the signed correction.
 
 The offline test inserts the single row at zero-based index 263 in the
@@ -88,28 +88,29 @@ not establish a current preferred label.
 | `7ab7862c-4c57-491e-8a45-d52a7e023983` | App Service | resources |
 | `944f0bd1-117b-4b1c-af26-804ed95e767e` | Media Analysis and Transformation Service | resources |
 
-### Offline Agent365Observability proposal
+### Published Agent365Observability correction
 
 The recovery test also stages a proposal in a disposable Git repository.
-It records the Graph observation at the December 29 check time, preserves
+The published commit records the Graph observation at the December 29 check time, preserves
 the November discovery as a previous version and leaves ownership, grants,
 audience, verification evidence and the other 5,503 applications unchanged.
 The resource flag is the Graph projection's default, not an independent
 resource assessment.
 
-The proposal uses the exact MicrosoftApps revision in the source URL.
+The correction uses the exact MicrosoftApps revision in the source URL.
 The rolling URL would associate the claim with a November snapshot that
-lacked this ID. Reports group the pinned URL under `Other`, so it does
-not increase baseline MicrosoftApps coverage. The pending EntraDocs
+lacked this ID. The quality report counts this ID under MicrosoftApps in
+`claimUrlIdsByRevision`. The November baseline count stays unchanged. The pending EntraDocs
 additions index cannot represent this verified Graph observation.
 
 | Review item | Value |
 |---|---|
 | Published parent | `1bd8e76cf9d9d38d63063b9995d859c2d3d55810` |
-| Local candidate | `c11f2015933933a129e38f4a63f1f7e622ef6c7d` |
+| Published correction | `c11f2015933933a129e38f4a63f1f7e622ef6c7d` |
 | Review SHA-256 | `62641bd73eefe450ca4d743b71596c93490bb9d4c7dc2a7275b1542aa7c73101` |
 
 The December 29 comparison removes only this application's missing source
 claim. No new blockers appear. Strict checks still report 1,318 contradictions,
-29 missing provenance findings and three missing dates. This replay grants
-no exceptions or publication approval.
+29 missing provenance findings and three missing dates. The fetched public
+commit reproduced the approved review bytes. This replay grants no
+exceptions or publication approval.

@@ -1,0 +1,620 @@
+[
+  {
+    "number": 1,
+    "url": "https://learn.microsoft.com/en-us/advertising/guides/authentication-oauth-register",
+    "sha256": "1471a6e59a3fd6471695fdfbad11ca21ceced3bebeaa2f8aafe671a0ff21d38b",
+    "exactPairs": []
+  },
+  {
+    "number": 2,
+    "url": "https://learn.microsoft.com/en-us/advertising/guides/powershell-scripts-api-integration",
+    "sha256": "56120ba0be5f9997af38604bb1e7d2b5932e76320520df39eeab38faa7652728",
+    "exactPairs": []
+  },
+  {
+    "number": 3,
+    "url": "https://learn.microsoft.com/en-us/appcenter/general/connecting-to-azure-active-directory",
+    "sha256": "2ed57a9e8001617cd65539fadc421f8e8ea0427cf75b8e59c8e0897525079a7a",
+    "exactPairs": []
+  },
+  {
+    "number": 4,
+    "url": "https://learn.microsoft.com/en-us/azure/aks/kubelogin-authentication",
+    "sha256": "eefeed8451f40000808c95cef0185c8640d6c01fe13a7c3507f5f5bd7caf8804",
+    "exactPairs": []
+  },
+  {
+    "number": 5,
+    "url": "https://learn.microsoft.com/en-us/azure/automanage/automanage-upgrade",
+    "sha256": "4f4e7db9a57eea2da4a62de5665a298a726334c9a110946f3d0e90a183f2ad3c",
+    "exactPairs": []
+  },
+  {
+    "number": 6,
+    "url": "https://learn.microsoft.com/en-us/azure/automanage/overview-about",
+    "sha256": "05d096837f84f485523420f9cd1ea50dfa3804db339fcf2211fefeb5ecbe6ed6",
+    "exactPairs": []
+  },
+  {
+    "number": 7,
+    "url": "https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/custom-locations",
+    "sha256": "4ee198352b78aff4d5e0187d33e6c7c2429ba660b2acfd0b0360a382959273f8",
+    "exactPairs": []
+  },
+  {
+    "number": 8,
+    "url": "https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-resource-manager-template",
+    "sha256": "6c4d15821c0a10b56d18b3a731d9cb1713db5312e02964b19bf6dd2e005c5c72",
+    "exactPairs": []
+  },
+  {
+    "number": 9,
+    "url": "https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-resource-manager-template-disaggregated",
+    "sha256": "2581bf1a81001792bbca15ee6023aeb0b760e0cb06b3bb555a9a9f6b84ea6ecc",
+    "exactPairs": []
+  },
+  {
+    "number": 10,
+    "url": "https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-local-identity-with-key-vault-template",
+    "sha256": "fd112ffcaf85185ebc9eb77bdb62f3b554a13b3fba9a9171b10c2724b6925cec",
+    "exactPairs": []
+  },
+  {
+    "number": 11,
+    "url": "https://learn.microsoft.com/en-us/azure/azure-local/deploy/rack-aware-cluster-deployment-via-template",
+    "sha256": "18e11b236717a5f8e25fa065d99fa83255ba28434b1ef6f01a5639241b6bb2c3",
+    "exactPairs": []
+  },
+  {
+    "number": 12,
+    "url": "https://learn.microsoft.com/en-us/azure/databricks/admin/account-settings/",
+    "sha256": "fe47d5c5c1680dd26ad6b07aaa87b6766a26e73095cca016f0424a7c80d0a516",
+    "exactPairs": []
+  },
+  {
+    "number": 13,
+    "url": "https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/aad-token-manual",
+    "sha256": "5bb82e5e6e180bf5f337eaa83fb4b73f71f87cd84245618ce3805bc7f03a7751",
+    "exactPairs": []
+  },
+  {
+    "number": 14,
+    "url": "https://learn.microsoft.com/en-us/azure/databricks/dev-tools/auth/oauth-federation-policy",
+    "sha256": "709cd83d043932425d86b44200816044b34d752a200f3ef73dc433f35ccc61ed",
+    "exactPairs": []
+  },
+  {
+    "number": 15,
+    "url": "https://learn.microsoft.com/en-us/azure/databricks/external-access/iceberg",
+    "sha256": "0c662ed9e2a4f34537ac6dc48aa9d8ef3eafda3d05ac11e3dd3c302884502a51",
+    "exactPairs": []
+  },
+  {
+    "number": 16,
+    "url": "https://learn.microsoft.com/en-us/azure/dev-box/how-to-configure-intune-conditional-access-policies",
+    "sha256": "292af4906d4714aaca54d826bf7a9ffe94ac4d81b9045a681eaa9f71d87a30ad",
+    "exactPairs": [
+      {
+        "appId": "0af06dc6-e4b5-4f28-818e-e78e62d137a5",
+        "line": 128,
+        "label": "Alternative"
+      }
+    ]
+  },
+  {
+    "number": 17,
+    "url": "https://learn.microsoft.com/en-us/azure/durable-task/scheduler/durable-task-scheduler-customer-managed-keys",
+    "sha256": "147aa9d3c727e936706e009115b535d7f874d805445f4bc874951c712b182f9d",
+    "exactPairs": []
+  },
+  {
+    "number": 18,
+    "url": "https://learn.microsoft.com/en-us/azure/lab-services/how-to-attach-detach-shared-image-gallery",
+    "sha256": "a16d0c487ae928d9843ed209667297a97f27229122d712028da39374a608324b",
+    "exactPairs": [
+      {
+        "appId": "c7bb12bf-0b39-4f7f-9171-f418ff39b76a",
+        "line": 82,
+        "label": "Alternative"
+      }
+    ]
+  },
+  {
+    "number": 19,
+    "url": "https://learn.microsoft.com/en-us/azure/machine-learning/how-to-setup-customer-managed-keys",
+    "sha256": "8a4695ef2badb400d1f8ff5a35768b2167e670413d5a9094a9332c1b63b684ee",
+    "exactPairs": []
+  },
+  {
+    "number": 20,
+    "url": "https://learn.microsoft.com/en-us/azure/planetary-computer/application-authentication",
+    "sha256": "01e1d8558e39e49f6ebd7f8fc7ad3d8c3b7fe40dc49e3284c373a1747a01e7b4",
+    "exactPairs": []
+  },
+  {
+    "number": 21,
+    "url": "https://learn.microsoft.com/en-us/azure/spring-apps/basic-standard/how-to-create-user-defined-route-instance",
+    "sha256": "e50df6b573676e87397bfb9351639055f372a8603175a784852e213b59b45d4f",
+    "exactPairs": []
+  },
+  {
+    "number": 22,
+    "url": "https://learn.microsoft.com/en-us/azure/virtual-desktop/screen-capture-protection",
+    "sha256": "7374dc678f438f35cb73043990fdc9dcc5eb9ecf408fed8d7b4905d4d8f1c5c1",
+    "exactPairs": []
+  },
+  {
+    "number": 23,
+    "url": "https://learn.microsoft.com/en-us/azure/virtual-desktop/set-up-mfa",
+    "sha256": "57dcda78868d65d7517a2e6e571bc5316c063417a77d9e174b4dd6be90a31f59",
+    "exactPairs": []
+  },
+  {
+    "number": 24,
+    "url": "https://learn.microsoft.com/en-us/azure/virtual-wan/point-to-site-entra-gateway",
+    "sha256": "08d9955a238a4bb0035ea6bd685ff64bc2877dc3a85348dc227c66c4c3bf8d32",
+    "exactPairs": []
+  },
+  {
+    "number": 25,
+    "url": "https://learn.microsoft.com/en-us/azure/virtual-wan/point-to-site-entra-gateway-update",
+    "sha256": "e6521ece4e908fa464ae1303f94c3ebb63959903bbe976a39d6f1e16431a6d51",
+    "exactPairs": []
+  },
+  {
+    "number": 26,
+    "url": "https://learn.microsoft.com/en-us/azure/virtual-wan/point-to-site-entra-register-custom-app",
+    "sha256": "d80b0c4668ad8f93c2f8c4e1aff0cc24747e48103115516be0e396df13d0d06e",
+    "exactPairs": []
+  },
+  {
+    "number": 27,
+    "url": "https://learn.microsoft.com/en-us/azure/virtual-wan/point-to-site-entra-vpn-client-linux",
+    "sha256": "1425dd2a390bb8c1e567e14f9f96a98e0a66c1779aaaa0b95b1078eaba00305d",
+    "exactPairs": []
+  },
+  {
+    "number": 28,
+    "url": "https://learn.microsoft.com/en-us/compliance/anz/blueprint-windows365",
+    "sha256": "acf490d09213fd904de68bcd76b342337e7063feba2feb4ed678ff2f63291567",
+    "exactPairs": []
+  },
+  {
+    "number": 29,
+    "url": "https://learn.microsoft.com/en-us/copilot/finance/get-started/connect-agent-erp",
+    "sha256": "64244b379656b6699dc9a8a999e2c974eed2857b106b438376e6f6aee097f15d",
+    "exactPairs": []
+  },
+  {
+    "number": 30,
+    "url": "https://learn.microsoft.com/en-us/defender-endpoint/configure-conditional-access",
+    "sha256": "fb66094f04b9044bb985588dcd8ff6d6686b26e5f56b83a66aea4e9ef4393844",
+    "exactPairs": []
+  },
+  {
+    "number": 31,
+    "url": "https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/copilot/mcp/mcp-security",
+    "sha256": "f7ccb4a9a98771abe2e1a9f45ad8f5bc8f7c03d3aa5e865f10d1098a3c5f3fc3",
+    "exactPairs": [
+      {
+        "appId": "8c1a9936-578e-4d13-9bd9-9afe53ef7de8",
+        "line": 46,
+        "label": "MicrosoftApps"
+      }
+    ]
+  },
+  {
+    "number": 32,
+    "url": "https://learn.microsoft.com/en-us/dynamics365/finance/localizations/global/gs-e-invoicing-create-azure-key-vault-azure-portal",
+    "sha256": "56dd0687ad28ce7da319c207f47d720dd605dff07f20e1183d95f85e6c0b30fd",
+    "exactPairs": []
+  },
+  {
+    "number": 33,
+    "url": "https://learn.microsoft.com/en-us/dynamics365/finance/localizations/global/gs-e-invoicing-set-up-overview",
+    "sha256": "328726460e2566be31cb0efd0ed73b3396b99e4dd2f6b9db3efe5fd60076ef65",
+    "exactPairs": []
+  },
+  {
+    "number": 34,
+    "url": "https://learn.microsoft.com/en-us/dynamics365/human-resources/hr-admin-integration-common-data-service-virtual-entities",
+    "sha256": "672ebf426fa1d173f2d2360377bc3542bdae287dd1b03f6c242614698453c4b2",
+    "exactPairs": []
+  },
+  {
+    "number": 35,
+    "url": "https://learn.microsoft.com/en-us/dynamics365/human-resources/hr-admin-payroll-api-integration-dayforce",
+    "sha256": "64c0f0041ae4dd64fe1964dc2f131097f3599d86bc356c8408dd1255812485b2",
+    "exactPairs": []
+  },
+  {
+    "number": 36,
+    "url": "https://learn.microsoft.com/en-us/dynamics365/human-resources/hr-developer-api-authentication",
+    "sha256": "18764f0c9c28d2a4ae6f89b76d4ea56131291d0a1e433a44e2033c8977555690",
+    "exactPairs": []
+  },
+  {
+    "number": 37,
+    "url": "https://learn.microsoft.com/en-us/entra/external-id/cross-tenant-access-settings-b2b-collaboration",
+    "sha256": "cabc12faefb0cb4d60e03f5e65803ddd1d451455d5b9053d756fa6a6a93c07fe",
+    "exactPairs": []
+  },
+  {
+    "number": 38,
+    "url": "https://learn.microsoft.com/en-us/entra/external-id/tenant-restrictions-v2",
+    "sha256": "edcd3c6c1d5a5625710a63e4e287352fa065ba62d898c17779796ce616dec8c5",
+    "exactPairs": []
+  },
+  {
+    "number": 39,
+    "url": "https://learn.microsoft.com/en-us/entra/fundamentals/whats-new-archive",
+    "sha256": "5549d06bc56ba8196629014c60098e9dc43b901324824ed4130d366c9023c4ac",
+    "exactPairs": []
+  },
+  {
+    "number": 40,
+    "url": "https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-grant",
+    "sha256": "5b76be53bba0b1f5d8cc7702a71e557a76dc6a5ae911a867d3fb5aa71668fd66",
+    "exactPairs": []
+  },
+  {
+    "number": 41,
+    "url": "https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-require-identity-verification",
+    "sha256": "7736abf6c78765c31a70e06f34ffb16da5a9258fe5c133b78f3c85844f7888fc",
+    "exactPairs": []
+  },
+  {
+    "number": 42,
+    "url": "https://learn.microsoft.com/en-us/entra/identity/conditional-access/troubleshoot-security-copilot-policies",
+    "sha256": "e24c225ec8150764c68e678710c180d4110d907748d734404a6f2b6408953a3e",
+    "exactPairs": []
+  },
+  {
+    "number": 43,
+    "url": "https://learn.microsoft.com/en-us/entra/identity/domain-services/alert-service-principal",
+    "sha256": "5ea9edacc85b5ae20e6ba6e4d6ce79e4c03611a18ee423bad329c58579112812",
+    "exactPairs": []
+  },
+  {
+    "number": 44,
+    "url": "https://learn.microsoft.com/en-us/entra/identity/domain-services/troubleshoot",
+    "sha256": "e31298773319ed27e6fb82caa044a495f28ca752117103b30333abac2c478733",
+    "exactPairs": []
+  },
+  {
+    "number": 45,
+    "url": "https://learn.microsoft.com/en-us/entra/identity/domain-services/troubleshoot-alerts",
+    "sha256": "40ef83500e2c80de75cdf79183da37354378ab1aa72925f9621c3be8fef47add",
+    "exactPairs": []
+  },
+  {
+    "number": 46,
+    "url": "https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/harden-update-ad-fs-pingfederate",
+    "sha256": "eaaef830edeebd7182724e3997297e2c7ed18b5cf0521029fcce72540d3fd72e",
+    "exactPairs": []
+  },
+  {
+    "number": 47,
+    "url": "https://learn.microsoft.com/en-us/entra/identity/monitoring-health/reference-service-principal-table",
+    "sha256": "2ceeeff71f5c757e520be9e3b8d133a8fb72899eebfc3d55933c94eb67fa2196",
+    "exactPairs": [
+      {
+        "appId": "c6e44401-4d0a-4542-ab22-ecd4c90d28d7",
+        "line": 35,
+        "label": "Alternative"
+      }
+    ]
+  },
+  {
+    "number": 48,
+    "url": "https://learn.microsoft.com/en-us/industry/healthcare/dragon-copilot/sdk/partner-apis/dragon-data-exchange/webhooks",
+    "sha256": "52e0e40939c863db9600ba09356c33e51b49269f149c11667bb362876460cc09",
+    "exactPairs": []
+  },
+  {
+    "number": 49,
+    "url": "https://learn.microsoft.com/en-us/microsoft-365/admin/support-diagnostic-information-collection",
+    "sha256": "e1336dc97dd8c95ef33c3da04e948b49a999808c28102e132193c6b0d5336555",
+    "exactPairs": []
+  },
+  {
+    "number": 50,
+    "url": "https://learn.microsoft.com/en-us/microsoft-365/agents-sdk/azure-bot-user-authorization-federated-credentials",
+    "sha256": "2e586c393caf77e6add78780038aceed893c65af97601c7fad03c572679d5528",
+    "exactPairs": []
+  },
+  {
+    "number": 51,
+    "url": "https://learn.microsoft.com/en-us/microsoft-365/loop/purview-management",
+    "sha256": "d224af4ede18daefbfee13640cced0abf6297342a5097c158ed3cca0fa64cf81",
+    "exactPairs": []
+  },
+  {
+    "number": 52,
+    "url": "https://learn.microsoft.com/en-us/microsoft-copilot-studio/advanced-custom-connector-on-behalf-of",
+    "sha256": "3ca6cb2c053ec9a4c6e3a717b07a42cfaac542f91758d002badd8289373f3e2d",
+    "exactPairs": []
+  },
+  {
+    "number": 53,
+    "url": "https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/authentication/bot-sso-register-aad",
+    "sha256": "140a711abeac480a165019ea6dae91fca96cf7688b848c81e3b3db9995a63255",
+    "exactPairs": []
+  },
+  {
+    "number": 54,
+    "url": "https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/deploy-and-publish/appsource/prepare/review-copilot-validation-guidelines",
+    "sha256": "7576cba92385365488aeb2cca70259d0b05f77fee975af8ffece531f24952eae",
+    "exactPairs": []
+  },
+  {
+    "number": 55,
+    "url": "https://learn.microsoft.com/en-us/partner-center/customers/gdap-microsoft-led-transition",
+    "sha256": "2980c898d8a252208b1be41b4499cc5c25c58d37bf8db2699349dba635671e58",
+    "exactPairs": []
+  },
+  {
+    "number": 56,
+    "url": "https://learn.microsoft.com/en-us/partner-center/marketplace-offers/azure-container-technical-assets-kubernetes",
+    "sha256": "590c309cadd0cc611738326f672ada498b0a7386d2f1b81af64f2dc16dbc02b4",
+    "exactPairs": []
+  },
+  {
+    "number": 57,
+    "url": "https://learn.microsoft.com/en-us/power-apps/developer/data-platform/authenticate-oauth",
+    "sha256": "9d80d18178b37ea0628099a3e7f3a3c2ccb58898f1992316111a92e0815f8f15",
+    "exactPairs": []
+  },
+  {
+    "number": 58,
+    "url": "https://learn.microsoft.com/en-us/power-apps/developer/data-platform/xrm-tooling/use-connection-strings-xrm-tooling-connect",
+    "sha256": "70ac59d90b2fd1476b2b06015de9564bb3451db6b58c0feff6d9a4ae7e329a28",
+    "exactPairs": []
+  },
+  {
+    "number": 59,
+    "url": "https://learn.microsoft.com/en-us/power-apps/maker/canvas-apps/add-manage-connections",
+    "sha256": "c3bcb420a1c5861fa76302b7baa8da1e68c2064f9aef4737ca0efc13bdb81906",
+    "exactPairs": []
+  },
+  {
+    "number": 60,
+    "url": "https://learn.microsoft.com/en-us/power-apps/maker/common/wrap/wrap-how-to",
+    "sha256": "9e628d5542dbb2ff3719a490157cfd5c565169b7d77cada880a3d5de13294ba0",
+    "exactPairs": []
+  },
+  {
+    "number": 61,
+    "url": "https://learn.microsoft.com/en-us/power-automate/process-mining-fabric-workspace",
+    "sha256": "bd775e9591239b55c020e348fdbcc3a2c00b2d906eb64b044b6e026282a8a481",
+    "exactPairs": []
+  },
+  {
+    "number": 62,
+    "url": "https://learn.microsoft.com/en-us/power-automate/process-mining-pbi-workspace",
+    "sha256": "6e144a2c3dcb29119aca62831969dba04bb6a929a15ec5e38909722bae6d716b",
+    "exactPairs": []
+  },
+  {
+    "number": 63,
+    "url": "https://learn.microsoft.com/en-us/power-bi/developer/visuals/entra-id-authentication",
+    "sha256": "737cdc6b337215ef844e7df83736cea2b0486518c23ac147ddfcaa1be80fd42e",
+    "exactPairs": []
+  },
+  {
+    "number": 64,
+    "url": "https://learn.microsoft.com/en-us/power-platform/admin/apps-to-allow",
+    "sha256": "6c2e1d2e3f4c13ec06e4dead7ab86dce95aaa1fd0c8dbf6a1bdea12ae451ecbb",
+    "exactPairs": [
+      {
+        "appId": "8c1a9936-578e-4d13-9bd9-9afe53ef7de8",
+        "line": 25,
+        "label": "Alternative"
+      },
+      {
+        "appId": "7f67af8a-fedc-4b08-8b4e-37c4d127b6cf",
+        "line": 30,
+        "label": "Alternative"
+      },
+      {
+        "appId": "a8adde6c-aeb4-4fd6-9d8f-c2dfdecac60a",
+        "line": 66,
+        "label": "Alternative"
+      },
+      {
+        "appId": "2b61b865-d0bd-4c60-9efa-6fa934eefaac",
+        "line": 77,
+        "label": "Alternative"
+      },
+      {
+        "appId": "88c57617-94ff-4043-a396-8a85a8d38922",
+        "line": 91,
+        "label": "Alternative"
+      },
+      {
+        "appId": "3e62f81e-590b-425b-9531-cad6683656cf",
+        "line": 141,
+        "label": "Alternative"
+      },
+      {
+        "appId": "feb2c8aa-4f70-4881-abec-521141627b04",
+        "line": 146,
+        "label": "Alternative"
+      },
+      {
+        "appId": "a8f7a65c-f5ba-4859-b2d6-df772c264e9d",
+        "line": 165,
+        "label": "Alternative"
+      },
+      {
+        "appId": "7ab7862c-4c57-491e-8a45-d52a7e023983",
+        "line": 177,
+        "label": "Alternative"
+      },
+      {
+        "appId": "51f81489-12ee-4a9e-aaae-a2591f45987d",
+        "line": 189,
+        "label": "Alternative"
+      },
+      {
+        "appId": "4813382a-8fa7-425e-ab75-3b753aab3abb",
+        "line": 209,
+        "label": "Alternative"
+      },
+      {
+        "appId": "091c98b0-a1c9-4b02-b62c-7753395ccabe",
+        "line": 215,
+        "label": "Alternative"
+      },
+      {
+        "appId": "b26aadf8-566f-4478-926f-589f601d9c74",
+        "line": 221,
+        "label": "Alternative"
+      },
+      {
+        "appId": "66375f6b-983f-4c2c-9701-d680650f588f",
+        "line": 227,
+        "label": "Alternative"
+      },
+      {
+        "appId": "9ba1a5c7-f17a-4de9-a1f1-6178c8d51223",
+        "line": 228,
+        "label": "Alternative"
+      },
+      {
+        "appId": "cb1056e2-e479-49de-ae31-7812af012ed8",
+        "line": 233,
+        "label": "Alternative"
+      },
+      {
+        "appId": "9bc3ab49-b65d-410a-85ad-de819febfddc",
+        "line": 239,
+        "label": "Alternative"
+      }
+    ]
+  },
+  {
+    "number": 65,
+    "url": "https://learn.microsoft.com/en-us/power-platform/admin/control-app-access-environment",
+    "sha256": "8ba721f5437f407c2fb3c271a19e67b5f20172ea9fff4b23686db78c4e2b1763",
+    "exactPairs": [
+      {
+        "appId": "feb2c8aa-4f70-4881-abec-521141627b04",
+        "line": 319,
+        "label": "Alternative"
+      },
+      {
+        "appId": "a8f7a65c-f5ba-4859-b2d6-df772c264e9d",
+        "line": 320,
+        "label": "Alternative"
+      },
+      {
+        "appId": "8c1a9936-578e-4d13-9bd9-9afe53ef7de8",
+        "line": 326,
+        "label": "Alternative"
+      }
+    ]
+  },
+  {
+    "number": 66,
+    "url": "https://learn.microsoft.com/en-us/power-query/connector-authentication",
+    "sha256": "69c57002c6eecef32733849e24b2561e68ec566d913032bbc90681e37037d285",
+    "exactPairs": []
+  },
+  {
+    "number": 67,
+    "url": "https://learn.microsoft.com/en-us/powershell/module/microsoft.entra.beta.directorymanagement/set-entrabetadirsyncenabled",
+    "sha256": "333c3170a0db8e47c6cfd720510aa0b725ceb0675604181b8ae4bf3eeea8b252",
+    "exactPairs": []
+  },
+  {
+    "number": 68,
+    "url": "https://learn.microsoft.com/en-us/powershell/module/microsoft.entra.directorymanagement/set-entradirsyncenabled",
+    "sha256": "2dc2ad9ebe6a9725defeca65e50569630c87416f3755e169334b61cfda81d791",
+    "exactPairs": []
+  },
+  {
+    "number": 69,
+    "url": "https://learn.microsoft.com/en-us/purview/edisc-get-started",
+    "sha256": "360fb790fc3611fc6e3d1a596f499f915a413c34df734aee6d162daa199b01c0",
+    "exactPairs": [
+      {
+        "appId": "92876b03-76a3-4da8-ad6a-0511ffdf8647",
+        "line": 44,
+        "label": "Alternative"
+      }
+    ]
+  },
+  {
+    "number": 70,
+    "url": "https://learn.microsoft.com/en-us/rest/api/digital-twins/dataplane/event-routes/add",
+    "sha256": "a866c03a6ef43d1a82f5cbbe34aa7e51b693d50b8a847020de227fb24d6ad2a0",
+    "exactPairs": []
+  },
+  {
+    "number": 71,
+    "url": "https://learn.microsoft.com/en-us/rest/api/digital-twins/dataplane/event-routes/delete",
+    "sha256": "b2637c513e470b1ab9ddd2c2bcf66658d0dcb25609414b2382df8163ed93a498",
+    "exactPairs": []
+  },
+  {
+    "number": 72,
+    "url": "https://learn.microsoft.com/en-us/rest/api/digital-twins/dataplane/event-routes/get-by-id",
+    "sha256": "8e24d9064aaca61fe7048108eb2df62d8b4b51bb7512807df8092f91705d5b32",
+    "exactPairs": []
+  },
+  {
+    "number": 73,
+    "url": "https://learn.microsoft.com/en-us/rest/api/digital-twins/dataplane/event-routes/list",
+    "sha256": "2b956c83d337b43a8f7125a841a87c5e516f1d68521e6bb391f3064bafecd65c",
+    "exactPairs": []
+  },
+  {
+    "number": 74,
+    "url": "https://learn.microsoft.com/en-us/troubleshoot/entra/entra-id/app-integration/error-code-aadsts50011-redirect-uri-mismatch",
+    "sha256": "ff6e9d8d7d08f4d2c39966998a9c0b5bb4acd9550a56fac1d5da6e23e25e0a0b",
+    "exactPairs": []
+  },
+  {
+    "number": 75,
+    "url": "https://learn.microsoft.com/en-us/troubleshoot/entra/entra-id/app-integration/error-code-aadsts50020-user-account-identity-provider-does-not-exist",
+    "sha256": "93a84e5ed67af227eaecd7b26fddb5a675bde90b618d604ac972a48649980781",
+    "exactPairs": []
+  },
+  {
+    "number": 76,
+    "url": "https://learn.microsoft.com/en-us/troubleshoot/entra/entra-id/governance/verify-first-party-apps-sign-in",
+    "sha256": "9bb14f38c61aaea23e2b866f7065a5d5119ac084d60dedad5e10c2919b794c0a",
+    "exactPairs": []
+  },
+  {
+    "number": 77,
+    "url": "https://learn.microsoft.com/en-us/troubleshoot/power-platform/power-apps/manage-apps/azure-key-vault-errors",
+    "sha256": "4df526cf4064ae2718f5078c2d88b082074fe2b3954ebc14b13f9855cc199f73",
+    "exactPairs": []
+  },
+  {
+    "number": 78,
+    "url": "https://learn.microsoft.com/en-us/universal-print/hardware/universal-print-oem-app-registration",
+    "sha256": "9f7c0f72ce310f852f046b52d76b8e7c4972d041a35480a7bc95af5ff80e11dc",
+    "exactPairs": []
+  },
+  {
+    "number": 79,
+    "url": "https://learn.microsoft.com/en-us/universal-print/reference/logs-and-alerting/set-up-logs-and-alerting",
+    "sha256": "d76c0738f50e09d2f9fa596c422bf46b2ddafa43bffbab58911c3a6cb3ccf731",
+    "exactPairs": []
+  },
+  {
+    "number": 80,
+    "url": "https://learn.microsoft.com/en-us/windows/configuration/windows-backup/",
+    "sha256": "9cc55313f44786e55f6d2bbff52ca10905bde374841cb43fb336f684b741ebf6",
+    "exactPairs": []
+  },
+  {
+    "number": 81,
+    "url": "https://learn.microsoft.com/en-us/windows/deployment/update/wufb-reports-prerequisites",
+    "sha256": "1c5cf13fac141ea2b8c26e5cd04c232db14804dc33b397bd4e23ccc8856855eb",
+    "exactPairs": []
+  }
+]

@@ -13,7 +13,7 @@ pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Nat
 
 ## Selecting suites
 
-Edit [the preset registry](../tests/presets.json) to change the local Pester,
+In a source checkout, edit `tests/presets.json` to change the local Pester,
 offline Python or pipeline Python file lists. Each entry names a file in
 `tests/`. Keep Native aligned with the manual workflow. The pipeline runner
 checks the reported suite names against both lists plus the isolated

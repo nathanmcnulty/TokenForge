@@ -11,6 +11,7 @@ import traceback
 import unittest
 
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tokenforge_lib.validation import ValidationResult, collect_tests, load_presets, python_suites
 
@@ -36,7 +37,6 @@ def configure_environment():
         GIT_ALLOW_PROTOCOL="",
         GIT_TERMINAL_PROMPT="0",
     )
-    sys.dont_write_bytecode = True
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 

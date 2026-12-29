@@ -4,7 +4,12 @@ Start with the [current handoff](../HANDOFF.md) and [roadmap](../roadmap.md) for
 
 - [Earlier handoffs](handoff-history.md) preserve past decisions and their original operating context.
 - [Goal reviews](goals/) cover completed experiments, canaries and offline acceptance.
-- [Receipts](receipts/) contain historical results. The [validation index](../history/validation-receipts.md) links to pinned revisions for reproduction.
+- The source checkout stores historical results under `docs/archive/receipts/`. The [validation index](../history/validation-receipts.md) links to pinned revisions for reproduction.
+
+The module ZIP mirrors the Markdown tree. For older bookmarks to archived
+`docs/goal*.md` files, look for the same filename under `docs/archive/goals/`.
+The [operator runbook](../goal6-operator-runbook.md) and other active guides
+retain their original paths.
 
 The native and module package builders select some receipts from the top level of
 `docs/` by filename. Those files stay alongside the shipped guides so package

@@ -126,6 +126,18 @@ Describe 'Rebuilt public health package source custody' {
         [IO.File]::AppendAllText($inputPath, ' ')
         {& $check -SourceRoot $root.FullName -NativeInputs $inputs}|Should -Throw '*rebuild and review required*'
     }
+    It 'keeps the two historical packaging exceptions bound to the reviewed overlay' {
+        $receipt = Get-Content -Raw -LiteralPath "$repo/docs/archive/receipts/public-metadata-health-validation.json" | ConvertFrom-Json
+        $check = Join-Path $repo scripts/Test-TokenForgeHistoricalPackageInputs.ps1
+        $pins = & $check -SourceRoot $repo -NativeInputs @{}
+        $pins.Driver | Should -BeExactly $receipt.package.reviewedPackagingDriverSha256
+        $pins.Copy | Should -BeExactly $receipt.package.reviewedPackagingCopySha256
+        foreach ($file in 'scripts/Build-TokenForgeNative.ps1', 'scripts/Copy-TokenForgePackageSource.ps1') {
+            # Even an input list that matches today's builder cannot authorize it here.
+            $inputs = @{ $file = (Get-FileHash -LiteralPath "$repo/$file").Hash.ToLowerInvariant() }
+            { & $check -SourceRoot $repo -NativeInputs $inputs } | Should -Throw '*rebuild and review required*'
+        }
+    }
     It 'refuses the historical baseline once native compilation inputs changed' -Skip:(-not $env:TOKENFORGE_TEST_BASE_PACKAGE) {
         $base=$env:TOKENFORGE_TEST_BASE_PACKAGE
         $out=Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))

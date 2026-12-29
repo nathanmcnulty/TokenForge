@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory)][Collections.IDictionary]$NativeInputs
 )
 $ErrorActionPreference='Stop'
+# Frozen e93cdcc9 overlay from docs/archive/receipts/public-metadata-health-validation.json.
+# Current builders require a new build. Never refresh these pins to match the checkout.
 $packagingDriverSha256='475ce7f727c264b021acdcc00baeca1a459be0e2c687fddc2fceeb22be7c94b5'
 $packagingCopySha256='ddab6812fb9853c0d057131fb785dad5f2bd14436d66dd67fbb08a621a29a4c8'
 

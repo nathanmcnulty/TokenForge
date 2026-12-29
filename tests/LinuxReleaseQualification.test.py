@@ -144,6 +144,24 @@ class Qualification(unittest.TestCase):
                 item["sha256"] = driver.digest(path)
         self.manifest.write_text(json.dumps(self.pins))
 
+    def test_package_index_contains_only_pristine_export(self):
+        source = self.work / "export"
+        docs = source / "docs"
+        docs.mkdir(parents=True)
+        (source / ".gitignore").write_text("docs/\n")
+        (docs / "tracked.md").write_text("exported")
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.work), "GIT_CONFIG_NOSYSTEM": "1"}
+
+        def local(env, cwd, *args):
+            return subprocess.check_output(args, env=env, cwd=cwd)
+
+        with patch.object(driver, "offline", local):
+            driver.index_export(env, source)
+        (docs / "later.md").write_text("generated during testing")
+        self.assertEqual(local(env, source, "git", "ls-files", "--cached", "--", "docs/"),
+                         b"docs/tracked.md\n")
+        self.assertEqual(local(env, source, "git", "remote"), b"")
+
     def test_strict_pins(self):
         for before, after in [('"baseline":', '"baseline": {}, "baseline":'),
                               ('"wheel":', '"extra":'),

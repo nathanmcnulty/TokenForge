@@ -43,6 +43,7 @@ CatalogMatchCacheTests.Run(Check);
 SqliteSnapshotChecks.Run(Check,Reject);
 DiscoverySourceClaimChecks.Run(Check,Reject);
 CatalogClaimsTests.Run(Check,Reject);
+PrivateScopeAuditChecks.Run(Check,Reject);
 NativeTokenDiagnosticChecks.Run(Check);
 TimestampPolicyChecks.Run(Check,Reject);
 VaultRecordPolicyChecks.Run(Check,Reject);

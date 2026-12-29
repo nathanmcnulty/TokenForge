@@ -65,12 +65,17 @@ public static class PrivatePath
             try { file = new FileStream(path, options); }
             catch (IOException) when (File.Exists(path)) { return ValidateExisting(path); }
             file.Dispose();
-            if(OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows())
             {
-                var sid=WindowsIdentity.GetCurrent().User!;var acl=new FileSecurity();
-                acl.SetOwner(sid);acl.SetAccessRuleProtection(true,false);
-                acl.AddAccessRule(new FileSystemAccessRule(sid,FileSystemRights.FullControl,AccessControlType.Allow));
-                new FileInfo(path).SetAccessControl(acl);
+                var sid = WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException("User identity unavailable.");
+                var info = new FileInfo(path);
+                var owner = info.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+                var acl = new FileSecurity();
+                if (!sid.Equals(owner))
+                    acl.SetOwner(sid);
+                acl.SetAccessRuleProtection(true, false);
+                acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
+                info.SetAccessControl(acl);
             }
         }
         return path;

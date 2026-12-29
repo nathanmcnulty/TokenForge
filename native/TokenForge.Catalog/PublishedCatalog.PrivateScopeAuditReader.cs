@@ -70,7 +70,7 @@ public sealed partial class PublishedCatalog
             if (reader.TokenType is not (JsonTokenType.StartArray or JsonTokenType.StartObject))
             {
                 if (reader.TokenType == JsonTokenType.String)
-                    ValidateString(reader.ValueSpan);
+                    ValidateString(ref reader);
                 return;
             }
 
@@ -79,7 +79,7 @@ public sealed partial class PublishedCatalog
             while (reader.Read())
             {
                 if (reader.TokenType == JsonTokenType.String)
-                    ValidateString(reader.ValueSpan);
+                    ValidateString(ref reader);
                 else if (reader.TokenType == JsonTokenType.PropertyName)
                 {
                     var seen = names[reader.CurrentDepth] ??= new(StringComparer.Ordinal);
@@ -100,12 +100,14 @@ public sealed partial class PublishedCatalog
             }
         }
 
-        // Read() checks JSON syntax but can leave opaque strings undecoded. Match the
-        // failure from GetString() without materializing the string or unescaping it.
-        private static void ValidateString(ReadOnlySpan<byte> value)
+        // Read() checks JSON syntax but can leave opaque strings undecoded.
+        // GetString() validates surrogate pairs only when unescaping is needed.
+        private static void ValidateString(ref Utf8JsonReader reader)
         {
-            if (!Utf8.IsValid(value))
+            if (!Utf8.IsValid(reader.ValueSpan))
                 throw new InvalidOperationException("Invalid UTF-8 in private scope audit string.");
+            if (reader.ValueIsEscaped)
+                _ = reader.GetString();
         }
 
         public JsonDocument Read(string name) => JsonDocument.Parse(fields[name]);

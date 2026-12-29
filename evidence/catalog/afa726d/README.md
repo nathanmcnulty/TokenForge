@@ -87,3 +87,29 @@ not establish a current preferred label.
 | `6253bca8-faf2-4587-8f2f-b056d80998a7` | Microsoft Edge Insider Addons Prod | MicrosoftApps |
 | `7ab7862c-4c57-491e-8a45-d52a7e023983` | App Service | resources |
 | `944f0bd1-117b-4b1c-af26-804ed95e767e` | Media Analysis and Transformation Service | resources |
+
+### Offline Agent365Observability proposal
+
+The recovery test also stages a proposal in a disposable Git repository.
+It records the Graph observation at the December 29 check time, preserves
+the November discovery as a previous version and leaves ownership, grants,
+audience, verification evidence and the other 5,503 applications unchanged.
+The resource flag is the Graph projection's default, not an independent
+resource assessment.
+
+The proposal uses the exact MicrosoftApps revision in the source URL.
+The rolling URL would associate the claim with a November snapshot that
+lacked this ID. Reports group the pinned URL under `Other`, so it does
+not increase baseline MicrosoftApps coverage. The pending EntraDocs
+additions index cannot represent this verified Graph observation.
+
+| Review item | Value |
+|---|---|
+| Published parent | `1bd8e76cf9d9d38d63063b9995d859c2d3d55810` |
+| Local candidate | `c11f2015933933a129e38f4a63f1f7e622ef6c7d` |
+| Review SHA-256 | `62641bd73eefe450ca4d743b71596c93490bb9d4c7dc2a7275b1542aa7c73101` |
+
+The December 29 comparison removes only this application's missing source
+claim. No new blockers appear. Strict checks still report 1,318 contradictions,
+29 missing provenance findings and three missing dates. This replay grants
+no exceptions or publication approval.

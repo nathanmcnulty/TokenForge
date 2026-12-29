@@ -1,6 +1,7 @@
 """Replay the December 2026 public receipts from a full clone, offline."""
 
 from collections import Counter, defaultdict
+from copy import deepcopy
 import gzip
 import json
 from hashlib import sha256
@@ -58,6 +59,42 @@ class Recovery(unittest.TestCase):
             attrs = docs[0]['Applications'][app]['Records']['Discovery///']['Attributes']
             self.assertEqual(change['row']['AppOwnerOrganizationId'], attrs['OwnerTenantId'])
             self.assertEqual(change['row']['Source'], 'Graph')
+            self.check_discovery_proposal(Path(directory), docs, stamp, change['row'], report)
+
+    def check_discovery_proposal(self, repo, docs, stamp, source, prior):
+        """Rebuild the one-record proposal without changing the published source inventory."""
+        base = disposable_catalog(repo, PUBLISHED)
+        app = source['AppId']
+        row = docs[0]['Applications'][app]
+        discovery = row['Records']['Discovery///']
+        attrs = discovery['Attributes']
+        self.assertFalse(attrs.get('SourceClaims'))
+        self.assertFalse(discovery['Sources'])
+        previous = {k: deepcopy(discovery[k]) for k in ('Attributes', 'Sources', 'ContentSha256', 'LastSeenAt')}
+        previous['FirstSeenAt'] = discovery['CurrentVersionFirstSeenAt']
+        discovery['PreviousVersions'].append(previous)
+
+        # The rolling URL would associate this observation with the November baseline.
+        url = f"https://raw.githubusercontent.com/merill/microsoft-info/{stamp['revision']}/_info/MicrosoftApps.json"
+        claim = dict(SourceName=url, Location=url, Evidence='PublishedGraph', Name=source['AppDisplayName'],
+                     OwnerTenantId=source['AppOwnerOrganizationId'], IsResourceCandidate=False)
+        attrs.update(Name=claim['Name'], SourceClaims=[claim], IsResourceCandidate=claim['IsResourceCandidate'])
+        discovery['Sources'] = [dict(Evidence=claim['Evidence'], Location=url, Name=url)]
+        discovery['ContentSha256'] = review.digest(stage.compact_json({
+            'Attributes': attrs, 'Sources': discovery['Sources']}))
+        row['LastSeenAt'] = discovery['CurrentVersionFirstSeenAt'] = discovery['LastSeenAt'] = stamp['checkedAt']
+        candidate = stage.finish_candidate(base, docs, {0}, Counter(), stage.parse_time(stamp['checkedAt']),
+                                           'Record the December 29 Agent365Observability discovery claim')
+        raw = stage.publisher.review(repo, PUBLISHED, candidate)
+        self.assertEqual(review.digest(raw), '62641bd73eefe450ca4d743b71596c93490bb9d4c7dc2a7275b1542aa7c73101')
+        receipt = review.decode(raw)
+        self.assertEqual(set(receipt['changes']), {'applications.json'})
+        self.assertEqual(set(receipt['changes']['applications.json']['applications']), {app})
+        decision = stage.publisher.publication_quality(repo, receipt)
+        expected = Counter(prior['needsReview'])
+        expected['MissingProvenance'] -= 1
+        self.assertEqual(decision['unresolvedInherited'], expected)
+        self.assertFalse(decision['blocking'])
 
     def test_priority_names_against_preserved_sources(self):
         triage = import_module('Report-TokenForgeCatalogDisagreements')
@@ -128,11 +165,7 @@ class Recovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             # Write only disposable Git objects. No branches, worker state or remote access.
             repo = Path(directory)
-            subprocess.run(['git', 'init', '--bare', '-q', repo], check=True)
-            base = stage.publisher.PublicCatalogReview(ROOT, CATALOG)
-            objects = base._read('rev-parse', '--path-format=absolute', '--git-path', 'objects').decode().strip()
-            (repo / 'objects/info/alternates').write_text(objects + '\n')
-            base = stage.publisher.PublicCatalogReview(repo, CATALOG)
+            base = disposable_catalog(repo, CATALOG)
             docs, _ = base.snapshot()
             verified, pending, ledger = [doc['Applications'] for doc in docs]
             sources = review.delta.pinned_sources(docs[1])
@@ -172,6 +205,14 @@ class Recovery(unittest.TestCase):
             self.assertEqual(after['needsReview'], before['needsReview'])
             self.assertEqual({f['appId'] for f in after['findings'] if not f['inherited']}, apps)
             self.assertFalse(gate.evaluate(repo, CATALOG, candidate, DAY)['blocking'])
+
+
+def disposable_catalog(repo, pin):
+    subprocess.run(['git', 'init', '--bare', '-q', repo], check=True)
+    base = stage.publisher.PublicCatalogReview(ROOT, pin)
+    objects = base._read('rev-parse', '--path-format=absolute', '--git-path', 'objects').decode().strip()
+    (repo / 'objects/info/alternates').write_text(objects + '\n')
+    return stage.publisher.PublicCatalogReview(repo, pin)
 
 
 if __name__ == '__main__':

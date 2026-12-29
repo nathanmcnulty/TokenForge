@@ -619,7 +619,11 @@ and [scope evidence results](https://github.com/nathanmcnulty/TokenForge/blob/ma
 The scope evidence schema covers public exports (v1), private audits (v2)
 and optional `EvidenceSummary` fields. Keep both result schemas together
 when validating offline so the reference for `PublishedClaims` resolves.
-The application result schema covers CLI search and get, MCP get, and the structured content
+For interactive searches, use `catalog search --table` with your snapshot
+and revision. Follow the next-page hint with the same filters and page size.
+See [the browsing guide](a1-catalog-search.md#browse-a-page-or-find-candidate-ids).
+
+The application result schema covers CLI JSON search and get, MCP get, and the structured content
 of MCP search pages. Full results carry `MatchingEvidence`. Compact search
 results carry `MatchedNames`. The three pagination fields occur together on
 search pages. `Count` is the total across all pages and `NextOffset` is null on

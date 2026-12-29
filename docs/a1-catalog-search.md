@@ -42,12 +42,28 @@ includes both partitions and returns the one exact match.
 
 ### Browse a page or find candidate IDs
 
+For a readable list of IDs, partitions and matched names, add `--table`.
+Start on page 1 and follow the next-page hint by changing only `--page`.
+
+```sh
+tokenforge catalog search --snapshot ./snapshot --revision "$revision" \
+  --trusted-manifest "$manifest" --name Example --table --page 1
+```
+
+The table uses compact results and previews long names. Use JSON for
+exact strings. Omit `--json`, `--projection full` and `--offset` with
+`--table`. Numbered pages also work in JSON. Page 1 starts at offset 0.
+Use either `--page` or `--offset`, keeping the same revision and filters.
+Both numbered pages and tables default to 25 rows.
+
+For scripts, follow the offsets in the JSON response.
+
 ```sh
 tokenforge catalog search --snapshot ./snapshot --revision "$revision" \
   --trusted-manifest "$manifest" --projection compact --page-size 25
 ```
 
-With `--page-size` or `--offset`, the result includes `Offset`, `PageSize`, and
+With `--page-size`, `--page` or `--offset`, the JSON includes `Offset`, `PageSize`, and
 `NextOffset`. Page sizes range from 1 to 100. An offset by itself uses 25.
 `Count` reports the total across pages. Pass `NextOffset` as `--offset` with
 the same filters, page size, and projection until it is null.

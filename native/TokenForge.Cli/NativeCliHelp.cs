@@ -43,10 +43,13 @@ internal static class NativeCliHelp
     private const string Search = """
         tokenforge catalog search --snapshot DIRECTORY --revision REVISION
           [--id GUID] [--name TEXT] [--resource GUID] [--scope SCOPE]...
-          [--trusted-manifest PATH] [--tenancy-evidence VALUE] [--include-non-verified] [--json]
-          [--projection full|compact] [--page-size N] [--offset N]
+          [--trusted-manifest PATH] [--tenancy-evidence VALUE] [--include-non-verified] [--json | --table]
+          [--projection full|compact] [--page-size N] [--page N | --offset N]
 
-        Returns JSON. Searches verified entries by default. Use --include-non-verified
+        Use --table for a readable page of IDs, partitions and matched names.
+        Start at --page 1 and keep the filters and page size when changing pages.
+        The table uses compact results and cannot be combined with --offset or --json.
+        JSON remains the default. Searches verified entries by default. Use --include-non-verified
         to search both partitions. Repeated --scope values must match the same grant row.
         Name and grant filters must match the same claim. For other names and sources,
         run catalog get with the AppId and the same partition selection.
@@ -55,7 +58,7 @@ internal static class NativeCliHelp
         owner-not-outside-target-tenant, and unknown.
         Use --projection compact for candidate IDs, matched names and verification.
         Use --page-size 1–100 or --offset N to return a page in AppId order.
-        The default page size is 25 when only --offset is supplied.
+        The default page size is 25 with --page, --table or --offset.
         Reuse the same filters and pass NextOffset as --offset to continue.
         """;
 

@@ -71,8 +71,8 @@ def check_drift(directory):
 
 def check_guide(directory, guide, scratch, wheel):
     blocks = re.findall(r"^```(\w+)\n(.*?)^```$", guide.read_text(encoding="utf-8"), re.M | re.S)
-    assert [lang for lang, _ in blocks] == ["bash"] * 6 + ["python", "powershell", "bash"]
-    check, search, lookup, alternate, mcp, install, python, powershell, miss = [code for _, code in blocks]
+    assert [lang for lang, _ in blocks] == ["bash"] * 7 + ["python", "powershell", "bash"]
+    check, browse, search, lookup, alternate, mcp, install, python, powershell, miss = [code for _, code in blocks]
 
     def bash(script, cwd=directory, **env):
         return subprocess.run(["bash", "--noprofile", "--norc", "-eu", "-c", script],
@@ -93,6 +93,13 @@ def check_guide(directory, guide, scratch, wheel):
     assert failed.returncode == 1 and json.loads(failed.stderr)["Reason"] == "InvalidCatalogInput"
     manifest.write_bytes(saved)
     assert bash(check, recovery).returncode == 0
+
+    pages = bash(check + "\n" + browse)
+    assert pages.returncode == 0 and not pages.stderr, pages.stderr
+    assert pages.stdout.count("(manifest verified)") == 2
+    first_page, second_page = pages.stdout.split("Next: --page 2")
+    assert "Page 1 of 2" in first_page and "Example Calendar" in first_page
+    assert "Page 2 of 2" in second_page and APP in second_page and "Example Notes" in second_page
 
     result = bash("\n".join([check, search, lookup, alternate, mcp, miss, lookup]))
     assert result.returncode == 0 and not result.stderr, result.stderr

@@ -27,20 +27,8 @@ def decode_json(raw, *, encoding='utf-8', parse_float=None):
                       parse_constant=reject_json_constant, parse_float=parse_float)
 
 
-def read_json_file(path, *, encoding='utf-8', parse_float=None):
-    return decode_json(Path(path).read_bytes(), encoding=encoding, parse_float=parse_float)
-
-
 def sha256_bytes(raw):
     return hashlib.sha256(raw).hexdigest()
-
-
-def sha256_file(path):
-    hasher = hashlib.sha256()
-    with open(path, 'rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            hasher.update(chunk)
-    return hasher.hexdigest()
 
 
 def digest(value):

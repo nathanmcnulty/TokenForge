@@ -64,8 +64,7 @@ assert load_script('Invoke-TokenForgePublicCatalogIngestion').publisher is publi
             with fs_safe.open_dir_nofollow(root) as fd:
                 fs_safe.atomic_replace_json(fd, 'status.json', {'valid': True})
             status = root / 'status.json'
-            self.assertEqual(json_io.read_json_file(status), {'valid': True})
-            self.assertEqual(json_io.sha256_file(status), json_io.sha256_bytes(b'{"valid":true}\n'))
+            self.assertEqual(status.read_bytes(), b'{"valid":true}\n')
             self.assertEqual(target.read_text(), 'untouched')
             self.assertEqual(status.stat().st_mode & 0o777, 0o600)
 

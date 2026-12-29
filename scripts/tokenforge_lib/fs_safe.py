@@ -45,9 +45,9 @@ def open_checked_file(parent, name, info):
         yield stream
 
 
-def atomic_replace_json(parent, name, value):
+def atomic_replace_json(parent, name, value, *, prefix='.health-'):
     data = (json.dumps(value, separators=(',', ':'), sort_keys=True) + '\n').encode()
-    scratch = '.health-' + uuid.uuid4().hex
+    scratch = prefix + uuid.uuid4().hex
     fd = os.open(scratch, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     try:
         with os.fdopen(fd, 'wb') as stream:

@@ -234,7 +234,6 @@ class History:
 
     def __init__(self, *, track_claims=False):
         self.facts = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
-
         self.claims = defaultdict(list) if track_claims else None
         self.partitions = {}
 

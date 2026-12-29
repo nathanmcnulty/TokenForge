@@ -1,6 +1,6 @@
 # Consolidated inert-candidate checkpoint
 
-Start review with [the receipt](goal6-inert-activation-validation.json), [implemented boundary](goal6-inert-activation.md) and [single NO-GO packet](goal6-canary-decision.md).
+Start review with [the receipt](../receipts/goal6-inert-activation-validation.json), [implemented boundary](goal6-inert-activation.md) and [single NO-GO packet](goal6-canary-decision.md).
 
 Reviewed implementation **441bf8020b11c9770115e896d73134c298dd9c1d**; exact tested source/template **eaec9e025e29de31c3d580a58e3e8b4a33a2fea0**. The containing checkpoint is documentation-only. Dot's review from `01c6b3c56470902791e22ce1b387ed17386ebd29` was adopted unchanged on top of `5a137f5a4bcac9560edada472b577ddd9ed8a41b`.
 

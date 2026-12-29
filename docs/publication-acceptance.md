@@ -124,7 +124,7 @@ compatibility only; a negative report never authorizes a write or a retry.
 
 ## Accepted result and retained limitations
 
-[The sanitized result record](publication-acceptance-results.json) distinguishes
+[The sanitized result record](archive/receipts/publication-acceptance-results.json) distinguishes
 producer source, executed code source, original artifact, payload hashes/sizes,
 proposal commit and transport proof. It retains both actual failures and the
 diagnostic outcome; this is not a new all-green full-suite run.

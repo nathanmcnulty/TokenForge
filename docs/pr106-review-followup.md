@@ -1,6 +1,6 @@
 # PR 106 review corrections and source acceptance
 
-This 2026-10-26 follow-up supersedes the documentation-only description of the final delta in the [earlier handoff](pr106-dot-final-review.md). It records two bounded runtime corrections above reviewed head `98e78695520e71adbcb3aeb224dff9ae73ae6c7b`; historical acceptance and replay receipts remain unchanged. Exact validated file hashes, results and local log hashes are in [the follow-up receipt](pr106-review-followup.json).
+This 2026-10-26 follow-up supersedes the documentation-only description of the final delta in the [earlier handoff](pr106-dot-final-review.md). It records two bounded runtime corrections above reviewed head `98e78695520e71adbcb3aeb224dff9ae73ae6c7b`; historical acceptance and replay receipts remain unchanged. Exact validated file hashes, results and local log hashes are in [the follow-up receipt](archive/receipts/pr106-review-followup.json).
 
 The inventory wrapper now passes its existing operation budget to both Probe and ProbeChunk. This restores logical issuance ceilings, bounded Probe refresh refusal and comparison-context creation while preserving transport limits and no-budget behavior. ProbeChunk retains its frozen resume semantics; no refresh operation was added.
 

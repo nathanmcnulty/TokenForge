@@ -12,3 +12,6 @@ dist/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+# Keep new catalog captures in the evidence archive (docs/evidence-retention.md).
+/evidence/catalog/**/*.json.gz

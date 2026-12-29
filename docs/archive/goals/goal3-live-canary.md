@@ -50,6 +50,6 @@ The approved SDK 10.0.401 used locked cached dependencies with all feeds disable
 
 ## Evidence and next decision
 
-Private evidence is retained at `/home/nathan/.local/share/TokenForge/goal3-secadmin-canary-4l0j9apq`. It includes the immutable intent, exact profile/requirements/plan, acquisition/snapshot/health/result, public realm metadata and reviewed operator harness. Independent actual-evidence review confirmed the policy stop, scope counts, request/time accounting, private permissions and absence of credential fields. The [structured receipt](goal3-live-canary.json) pins all artifact hashes and package/source revisions.
+Private evidence is retained at `/home/nathan/.local/share/TokenForge/goal3-secadmin-canary-4l0j9apq`. It includes the immutable intent, exact profile/requirements/plan, acquisition/snapshot/health/result, public realm metadata and reviewed operator harness. Independent actual-evidence review confirmed the policy stop, scope counts, request/time accounting, private permissions and absence of credential fields. The [structured receipt](../receipts/goal3-live-canary.json) pins all artifact hashes and package/source revisions.
 
 The live-working gate remains **blocked** for this observed bootstrap route. Continuing requires separate approval for a new bounded run and an explicit alternative bootstrap client/callback that can satisfy the zero-extra ceiling. No tenant permission change or ceiling increase is proposed. The unused attempt was not spent trying alternatives.

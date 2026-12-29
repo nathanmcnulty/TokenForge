@@ -50,7 +50,7 @@ A local comparison on the completed assessment (5,515 catalog applications and
 Elapsed time changed from 188.4 to 48.8 seconds; maximum resident memory per run
 changed from 819,748 to 446,212 KiB. These are one local comparison using the same
 saved inputs and existing Linux package, not a throughput guarantee or a sum of
-concurrent process memory. See the [validation summary](sqlite-report-adapter-validation-2026-10-16.json).
+concurrent process memory. See the [validation summary](archive/receipts/sqlite-report-adapter-validation-2026-10-16.json).
 
 ## Read the evidence in order
 

@@ -2,7 +2,7 @@
 
 ## Current correction and final acceptance
 
-The earlier `dc6661f` qualification below is historical and is superseded for the current PR by corrected runtime/package source **`76efe6e878ed0a1c2d4c9dba36657c6677e8c2d7`** and [the correction receipt](pr123-correction-validation.json). The final PR acceptance comment pins the immutable whole head; its containing receipt commit changes documentation only.
+The earlier `dc6661f` qualification below is historical and is superseded for the current PR by corrected runtime/package source **`76efe6e878ed0a1c2d4c9dba36657c6677e8c2d7`** and [the correction receipt](archive/receipts/pr123-correction-validation.json). The final PR acceptance comment pins the immutable whole head; its containing receipt commit changes documentation only.
 
 Frozen cycles now preserve terminal `StructurallyExcluded` in returned JSON and `vm-cycle.json`. `Complete` and `StructurallyExcluded` explicitly exit0; unfinished/failed states exit1, with `InFlightUnknown` still taking precedence. All grant resource identities, including excluded current records and history, are validated before filtering/output. Metadata-only rows may still have no resource; anonymous observations remain separate and neither evidence type guarantees acquisition.
 
@@ -50,13 +50,13 @@ No merge, PR/issue closure, scheduler activation, hosted run/settings change, de
 - **#113 / Goal6 publication:** configure and authenticate a real independent reviewer under a reviewed trust contract; verify who may commit approvals on main and actual publisher/ref permissions; accept real artifact retrieval and producer tuple/sealing-job responses (including partial-worker artifacts); prove exact-parent publication, tamper/stale rejection, retained-candidate retry and unknown acknowledgements without recollection. This requires separate hosted/permission/operational authorization. New privileges/settings are not inferred from source access.
 - **#115 VM:** separately authorize one small frozen cohort and aggregate request budget; verify real service expiry/revocation, explicitly renewed same-account context, interruption at intent/evidence/checkpoint/projection boundaries, private receipt/account isolation and measured cancellation/overrun. Protected session provider, reboot/timer and scheduling need independent approval. Publication/backup proof remains separate and depends on #113.
 - **#116 incremental collection:** separately authorize missing/stale/changed and all-fresh real completed assessments for both Graph/ARM, exact resume despite elapsed time/new evidence, and real immutable selection-snapshot artifact transport/publication retry. Offline sidecar integrity does not establish actual hosted preservation.
-- **Original Goal6 activation:** [the existing single NO-GO packet](goal6-canary-decision.md) still governs enforceable custody/conditional settings mutation, concrete controller/service authority, selected distribution/runner behavior, dynamic signed-plan delivery and signer provisioning. No signature, test result, path update or gate flip substitutes for those approvals/proofs.
+- **Original Goal6 activation:** [the existing single NO-GO packet](archive/goals/goal6-canary-decision.md) still governs enforceable custody/conditional settings mutation, concrete controller/service authority, selected distribution/runner behavior, dynamic signed-plan delivery and signer provisioning. No signature, test result, path update or gate flip substitutes for those approvals/proofs.
 - **Platform/integration:** Linux x64 offline qualification does not establish Windows/macOS/ARM packages, standalone Secret Service, signing/notarization, fresh operator live/API assurance or production readiness.
 
 
 ## Historical source, package and validation at dc6661f
 
-Final runtime/package source is **`dc6661f09c995c128cfdaafbc337957814b19cf9`** on `codex/offline-v1-convergence`, above merged main `744cead6e54e236597cd5e9d6a71c586b0f49c92`. The containing evidence commit changes documentation only. [The sanitized machine receipt](offline-v1-convergence-validation.json) records exact payload/test/log hashes, failed attempts, equivalence and review. Binaries, private synthetic state, packaging recipe and raw receipts remain local under `.cache/convergence/` in the qualification worktree.
+Final runtime/package source is **`dc6661f09c995c128cfdaafbc337957814b19cf9`** on `codex/offline-v1-convergence`, above merged main `744cead6e54e236597cd5e9d6a71c586b0f49c92`. The containing evidence commit changes documentation only. [The sanitized machine receipt](archive/receipts/offline-v1-convergence-validation.json) records exact payload/test/log hashes, failed attempts, equivalence and review. Binaries, private synthetic state, packaging recipe and raw receipts remain local under `.cache/convergence/` in the qualification worktree.
 
 | Identity | Value |
 | --- | --- |

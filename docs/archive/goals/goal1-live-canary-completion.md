@@ -48,7 +48,7 @@ PowerShell is now 7.6.7, rather than the earlier receipt's 7.6.0. The complete C
 
 The required repository runner passed **116 tests, zero failures and zero skips** with restored Pester **5.7.1** on PowerShell 7.6.7, using the updated verified complete package. This completes the changed-source offline gate and retains Goal 1 offline-ready status.
 
-The repository runner initially returned `SetupFailed` before executing tests because pinned Pester 5.7.1 was absent. The operator authorized restoring that exact dependency from PowerShell Gallery. The repository's Pester pin remains unchanged; its final successful gate result is recorded in the [machine-readable completion receipt](goal1-live-canary-completion.json). Earlier offline results remain historical evidence for their exact source/package/runtime and are not relabeled as tests of this change.
+The repository runner initially returned `SetupFailed` before executing tests because pinned Pester 5.7.1 was absent. The operator authorized restoring that exact dependency from PowerShell Gallery. The repository's Pester pin remains unchanged; its final successful gate result is recorded in the [machine-readable completion receipt](../receipts/goal1-live-canary-completion.json). Earlier offline results remain historical evidence for their exact source/package/runtime and are not relabeled as tests of this change.
 
 No Actions were enabled or used. No push, PR, merge, publication, scheduling, new protocol, tenant mutation or Goal 2 work occurred.
 

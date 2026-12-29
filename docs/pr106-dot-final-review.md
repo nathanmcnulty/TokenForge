@@ -15,7 +15,7 @@ Above `ccc14d8`, the functional additions are limited to `docs/walkthroughs/offl
 
 ## Evidence to inspect
 
-Start with [runtime acceptance](runtime-baseline-validation.md), [exact runtime/package receipt](runtime-baseline-validation.json) and [supported baseline and exceptions](runtime-baseline.md). Then read [the offline administrator walkthrough](walkthroughs/offline-admin.md), [actual replay receipt](../examples/offline-admin/validation.json), [expected outcomes](../examples/offline-admin/expected.json) and [independent review and limits](../examples/offline-admin/review.md).
+Start with [runtime acceptance](runtime-baseline-validation.md), [exact runtime/package receipt](archive/receipts/runtime-baseline-validation.json) and [supported baseline and exceptions](runtime-baseline.md). Then read [the offline administrator walkthrough](walkthroughs/offline-admin.md), [actual replay receipt](../examples/offline-admin/validation.json), [expected outcomes](../examples/offline-admin/expected.json) and [independent review and limits](../examples/offline-admin/review.md).
 
 Prior completed Linux offline acceptance (reused, not rerun for documentation): full Pester **1663 passed / 0 failed / 4 platform skips**, native core **1157 passed**, Sealer **224/0/0**, extracted-package operator walkthrough **33 checks**. Parser:190 files/0 errors. Analyzer:9 unchanged baseline findings/0 new. Existing SDK10.0.401, PowerShell7.6.7 and Pester6.2.0 were used; no dependencies were installed. Earlier failures and interrupted attempts are disclosed in the runtime receipt.
 

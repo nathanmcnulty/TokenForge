@@ -49,7 +49,7 @@ Independent reviews cleared the protocol, implementation and stop accounting, th
 
 All 150 package payload files, 87 module source files, 97 native build inputs and six relevant validation inputs were verified. No runtime build or dependency installation was needed. The earlier Goal 4 broad suite and core harness remain evidence for the unchanged runtime; they are not presented as a newly run Goal 5 full suite. Only laboratory scripts/tests/documentation and the focused validation preset changed. All seven workflow files remain unchanged and manual-only; Actions were neither enabled nor dispatched.
 
-The [structured receipt](goal5-experiment-result.json) contains all 24 trial records, exact package and validation hashes, protocol/namespace/budgets and local artifact hashes. Raw reports, frozen inputs and logs remain under `.cache/goal5/`; generated reports are mode 0600. To reproduce from the repository root with the pinned package and a new output path:
+The [structured receipt](../receipts/goal5-experiment-result.json) contains all 24 trial records, exact package and validation hashes, protocol/namespace/budgets and local artifact hashes. Raw reports, frozen inputs and logs remain under `.cache/goal5/`; generated reports are mode 0600. To reproduce from the repository root with the pinned package and a new output path:
 
 ```bash
 POWERSHELL_TELEMETRY_OPTOUT=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 unshare -Urn \

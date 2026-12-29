@@ -27,7 +27,7 @@ Policy schema version 1 contains exactly:
 
 IDs in the policy are strings; hashes are full lowercase SHA256 or Git SHA1 as appropriate. Role lists may overlap, but each invocation enforces independent actors: reviewer and maintainer differ from each other, the reader, producer, triggering actor and proposer. Current repository permissions are fetched rather than inferred from allowlist membership. The reader and main maintainer need `maintain` or `admin`; the candidate reviewer needs `write`, `maintain` or `admin`.
 
-The complete executable synthetic policy, approval and response generator is [AdapterFixture.ps1](../tests/fixtures/publication/AdapterFixture.ps1). Its IDs, hashes, workflows, certificates and actors are invented. It is test data, never an operational policy or cryptographic proof.
+The complete executable synthetic policy, approval and response generator is [AdapterFixture.ps1](../../../tests/fixtures/publication/AdapterFixture.ps1). Its IDs, hashes, workflows, certificates and actors are invented. It is test data, never an operational policy or cryptographic proof.
 
 ## Authenticated approval channel
 
@@ -97,7 +97,7 @@ pwsh -NoProfile -File scripts/Invoke-TokenForgeLocalValidation.ps1 `
   -ReportPath <new-report-path>
 ```
 
-The preset includes adapter synthetic/process-boundary cases, existing recovery planning, candidate validation and manual-only workflow/quarantine policy checks. Use external network isolation (`unshare -Urn` on this VM) for additional assurance. It never builds, installs, authenticates or dispatches Actions. The verifier process cases execute harmless pinned shell fixtures, not a real attestation verifier. The [acceptance record](goal6-publication-adapter-validation.json) records exact results and source/package revisions.
+The preset includes adapter synthetic/process-boundary cases, existing recovery planning, candidate validation and manual-only workflow/quarantine policy checks. Use external network isolation (`unshare -Urn` on this VM) for additional assurance. It never builds, installs, authenticates or dispatches Actions. The verifier process cases execute harmless pinned shell fixtures, not a real attestation verifier. The [acceptance record](../receipts/goal6-publication-adapter-validation.json) records exact results and source/package revisions.
 
 The installed `/bin/gh` has no `attestation` subcommand. No dependency was installed or upgraded. Real CLI flag/output compatibility and signed-bundle/root verification remain unproven and fail closed. Before any hosted verification, provision and independently pin a compatible verifier, its required root/bundle and an audited reusable sealer; test real signed positive/negative bundles without authentication where possible. No actual GitHub permissions, approval-channel behavior, hosted race, effective push permissions or publication has been proved by the fixtures.
 

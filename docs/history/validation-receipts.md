@@ -21,9 +21,9 @@ trial or platform qualification grants no permission to repeat it.
 
 - [Runtime baseline](../runtime-baseline-validation.md), [Pester 6](../pester-6-validation.md), [offline convergence](../offline-v1-convergence.md) and [weekly CI history](weekly-ci.md)
 - [Live validation](../live-validation.md), [inventory](../inventory-validation.md), [customer workflows](../customer-workflow-validation.md), [administrator assessment](../administrator-assessment-validation.md) and [native authentication](../native-authentication-validation.md)
-- [Collector](../goal1-offline-validation.md), [first attempt](../goal1-live-canary-attempt.md), [second attempt](../goal1-live-canary-attempt2.md) and [completion](../goal1-live-canary-completion.md)
-- [Change reports](../goal2-validation.md), [administrator checks](../goal3-validation.md), [first canary](../goal3-live-canary.md) and [second canary](../goal3-live-canary2.md)
-- [Bounded refresh](../goal4-offline-acceptance.md), [canary](../goal4-live-canary.md), [experiment result](../goal5-experiment-result.md) and [consolidated offline checks](../goal6-consolidated-offline.md)
+- [Collector](../archive/goals/goal1-offline-validation.md), [first attempt](../archive/goals/goal1-live-canary-attempt.md), [second attempt](../archive/goals/goal1-live-canary-attempt2.md) and [completion](../archive/goals/goal1-live-canary-completion.md)
+- [Change reports](../archive/goals/goal2-validation.md), [administrator checks](../archive/goals/goal3-validation.md), [first canary](../archive/goals/goal3-live-canary.md) and [second canary](../archive/goals/goal3-live-canary2.md)
+- [Bounded refresh](../goal4-offline-acceptance.md), [canary](../goal4-live-canary.md), [experiment result](../archive/goals/goal5-experiment-result.md) and [consolidated offline checks](../archive/goals/goal6-consolidated-offline.md)
 - [PR 106 review](../pr106-dot-final-review.md), [follow-up](../pr106-review-followup.md) and [runtime identity correction](../pr128-runtime-identity-correction.md)
 
 ## Original JSON records

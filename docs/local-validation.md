@@ -83,7 +83,7 @@ The preset always checks the historical input comparison using the exact
 It also tests receipt substitution and stale build inputs. Two additional
 checks replay original receipts and are reported as skipped when absent.
 
-- Pass `-BasePackage` to run the [Goal 6 refusal test](goal6-offline-readiness.md#exact-checkpoints).
+- Pass `-BasePackage` to run the [Goal 6 refusal test](archive/goals/goal6-offline-readiness.md#exact-checkpoints).
   Its directory must contain the original `local-package-manifest.json`
   with SHA-256 `8295f2508bc95d67c1ce61904cd3a4bba5a7ccac0f8d30af8ef34066eff383c9`.
   An explicit missing or incorrect input fails validation.
@@ -172,7 +172,7 @@ After a selected preset finishes, stdout contains one JSON summary with the pres
 
 ### Canonical original-ZIP review
 
-The `Sealer` preset requires Linux PowerShell 7.6 (tested 7.6.7), Pester 6.2.0 and existing PyYAML 6.0.2. It includes the canonical-container safety regressions and never enables operational output or hosted execution. `scripts/New-TokenForgeSealerReviewKit.py` creates an immutable-source review/test kit using the exact previously accepted Linux CLI/DLL; it refuses module-source drift, installs/builds nothing, and is not a release-package builder. See [the profile and package evidence](goal6-canonical-zip.md).
+The `Sealer` preset requires Linux PowerShell 7.6 (tested 7.6.7), Pester 6.2.0 and existing PyYAML 6.0.2. It includes the canonical-container safety regressions and never enables operational output or hosted execution. `scripts/New-TokenForgeSealerReviewKit.py` creates an immutable-source review/test kit using the exact previously accepted Linux CLI/DLL; it refuses module-source drift, installs/builds nothing, and is not a release-package builder. See [the profile and package evidence](archive/goals/goal6-canonical-zip.md).
 
 See [the supported runtime baseline](runtime-baseline.md) for .NET 10 package paths, SDK selection and explicitly frozen historical/deferred tool contracts.
 

@@ -1,6 +1,6 @@
 # Inert activation candidate: local implementation and feasibility boundary
 
-This package adopts [Dot's exact review](goal6-dot-local-tls-review.md) from `01c6b3c56470902791e22ce1b387ed17386ebd29`, starting at owning checkpoint `5a137f5a4bcac9560edada472b577ddd9ed8a41b`. The review is preserved unchanged. Exact source/package revisions, final gates and separately stated independent evidence are in the [validation receipt](goal6-inert-activation-validation.json). Prior receipts remain historical; no failed source is promoted to an accepted result.
+This package adopts [Dot's exact review](goal6-dot-local-tls-review.md) from `01c6b3c56470902791e22ce1b387ed17386ebd29`, starting at owning checkpoint `5a137f5a4bcac9560edada472b577ddd9ed8a41b`. The review is preserved unchanged. Exact source/package revisions, final gates and separately stated independent evidence are in the [validation receipt](../receipts/goal6-inert-activation-validation.json). Prior receipts remain historical; no failed source is promoted to an accepted result.
 
 ## Implemented finite closure
 

@@ -108,3 +108,18 @@ promotion and one superseded pin after reconciliation. The three conflicts
 cover a historical name, a historical resource flag and a same-day tenancy
 flag. The newer audience review is a change. The optional native test runs
 `catalog check` and `catalog get` on the generated snapshots.
+
+## Claims with revision URLs
+
+A canonical raw GitHub URL for a configured repository and file can carry
+a full lowercase 40-digit nonzero commit ID in place of the branch. The
+report records that source and revision even in previous discovery versions.
+The disagreement report uses `revisionScope` of `ClaimUrl` for these claims.
+An explicit URL identifies the claimed revision. It does not prove that
+anyone retrieved the file or verified the claim against its contents.
+
+For current claims, `claimUrlIdsByRevision` counts distinct applications
+per source revision when present. One application can cite several revisions.
+These counts stay separate from rolling baseline and admission totals.
+The quality gate tracks source coverage and binds each explicit revision
+independently. An unrecognized path gets no configured-source credit.

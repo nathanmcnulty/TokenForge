@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from copy import deepcopy
+import csv
 import gzip
 import json
 from hashlib import sha256
@@ -89,16 +90,46 @@ class Recovery(unittest.TestCase):
         row['LastSeenAt'] = discovery['CurrentVersionFirstSeenAt'] = discovery['LastSeenAt'] = stamp['checkedAt']
         candidate = stage.finish_candidate(base, docs, {0}, Counter(), stage.parse_time(stamp['checkedAt']),
                                            'Record the December 29 Agent365Observability discovery claim')
+        self.assertEqual(candidate, 'c11f2015933933a129e38f4a63f1f7e622ef6c7d')
         raw = review(repo, PUBLISHED, candidate)
+        self.assertEqual(raw, review(ROOT, PUBLISHED, candidate))
         self.assertEqual(sha256_bytes(raw), '62641bd73eefe450ca4d743b71596c93490bb9d4c7dc2a7275b1542aa7c73101')
         receipt = decode(raw)
         self.assertEqual(set(receipt['changes']), {'applications.json'})
         self.assertEqual(set(receipt['changes']['applications.json']['applications']), {app})
+        updated = gate.evaluate(repo, PUBLISHED, candidate, '2026-12-29')
+        before, after = updated['snapshots']
+        self.assertEqual(before['sourceCounts'], after['sourceCounts'])
+        self.assertEqual(after['coverage']['microsoftApps'], before['coverage']['microsoftApps'] + 1)
         decision = publication_quality(repo, receipt)
         expected = Counter(prior['needsReview'])
         expected['MissingProvenance'] -= 1
         self.assertEqual(decision['unresolvedInherited'], expected)
         self.assertFalse(decision['blocking'])
+
+    def check_name_review(self, ids):
+        with (DATA / 'priority-names.csv').open(newline='') as stream:
+            records = list(csv.DictReader(stream))
+        self.assertEqual([row['appId'] for row in records], sorted(ids))
+        pages = decode((DATA / 'learn-pages.json').read_bytes())
+        self.assertEqual([p['number'] for p in pages], list(range(1, 82)))
+        exact = defaultdict(set)
+        for page in pages:
+            self.assertTrue(page['url'].startswith('https://learn.microsoft.com/en-us/'))
+            self.assertRegex(page['sha256'], '^[0-9a-f]{64}$')
+            for pair in page['exactPairs']:
+                self.assertIn(pair['appId'], ids)
+                self.assertIn(pair['label'], ('MicrosoftApps', 'Alternative'))
+                exact[pair['appId']].add((page['number'], pair['label']))
+        self.assertEqual((len(exact), sum(map(len, exact.values()))), (21, 25))
+        self.assertEqual(sum(bool(row['learnPages']) for row in records), 63)
+        for row in records:
+            refs = set(map(int, row['learnPages'].split()))
+            self.assertTrue(refs <= set(range(1, 82)))
+            pairs = exact.get(row['appId'], set())
+            self.assertTrue({n for n, _ in pairs} <= refs)
+            self.assertEqual({label for _, label in pairs}, set(row['exactLabel'].split()))
+        return {row['appId'] for row in records if row['onlyCommunitySuffix'] == '1'}
 
     def test_priority_names_against_preserved_sources(self):
         pins = [FIRST, PARENT, CATALOG]
@@ -106,7 +137,13 @@ class Recovery(unittest.TestCase):
                    '--catalog-repo', ROOT, '--as-of', DAY + 'T09:00:00Z', '--max-age-days', '30']
         for pin in pins:
             command.extend(['--catalog-commit', pin])
-        report = json.loads(subprocess.check_output(command))
+        raw = subprocess.check_output(command)
+        report = json.loads(raw)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'report.json'
+            path.write_bytes(raw)
+            flags = subprocess.check_output([sys.executable, '-IB', DATA / 'reconcile_flags.py', path])
+            self.assertEqual(sha256_bytes(flags), 'c4342d03dc9beb2e23b289ff0f3ea3d488ffccb202f557d6a8eefee3b24ca3e7')
         rows = [r for r in report['disagreements'] if r['priority'] == 'P1']
         ids = {r['appId'] for r in rows}
         self.assertEqual((len(rows), len(ids)), (191, 191))
@@ -125,6 +162,8 @@ class Recovery(unittest.TestCase):
         for app, item in capture('roadtools')['apps'].items():
             labels[app.lower()]['roadtools'].add(item['name'])
 
+        suffix_only = self.check_name_review(ids)
+        self.assertEqual(len(suffix_only), 116)
         channels = Counter()
         for row in rows:
             names = labels[row['appId']]
@@ -134,6 +173,9 @@ class Recovery(unittest.TestCase):
             channels[tuple(others)] += 1
             alternate = set().union(*(names[s] for s in others))
             self.assertEqual(len(alternate), 1)
+            alternative, = alternate
+            self.assertEqual(row['appId'] in suffix_only,
+                             names['microsoftApps'] == {alternative + ' [Community Contributed]'})
             self.assertTrue(alternate.isdisjoint(names['microsoftApps']))
         self.assertEqual(channels, {('resources',): 135, ('roadtools',): 12,
                                     ('resources', 'roadtools'): 44})

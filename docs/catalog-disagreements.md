@@ -52,6 +52,40 @@ unexplained flags, low confidence and variants split across payloads take
 P1 even in history. Other fields start at P1. Remaining history-only
 events take P3. Rows sort by priority, public AppId, field and event index.
 
+### December 29 first-party name review
+
+The [191-row comparison](https://github.com/nathanmcnulty/TokenForge/blob/main/evidence/catalog/afa726d/priority-names.csv)
+retains one entry per priority AppId. For 116, removing the exact trailing
+` [Community Contributed]` from the MicrosoftApps label reproduces the other
+label byte for byte. Eight more have that suffix and still differ. Keep the
+annotation in source evidence. The 75 substantive differences merit separate
+review before selecting any display names.
+
+We searched Microsoft Learn for each quoted AppId, taking up to 30 results
+per query. From these, we sorted distinct English article URLs, excluding
+Answers and previous versions, and checked up to four per ID. We searched
+all 81 resulting Markdown pages for all 191 IDs. The [page index](https://github.com/nathanmcnulty/TokenForge/blob/main/evidence/catalog/afa726d/learn-pages.json)
+records SHA-256 over response bytes for each URL with
+`?accept=text/markdown` and `Accept: text/markdown`. Line numbers start at
+one and include front matter. A later response can differ.
+
+* `searchCount` is the search service's reported total. `learnPages` lists
+  pages with the actual ID. We located 63 IDs, including 43 of the 75
+  substantive differences. The other 32 remain priorities for new sources.
+* `exactLabel` requires the ID and one retained label in the first two
+  cells of the same table row, in either order. ID case and surrounding
+  cell whitespace are ignored. We verified 25 pairs on seven pages for
+  21 IDs. All 21 match the alternative. One also matches MicrosoftApps.
+* The [Dynamics ERP article](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/copilot/mcp/mcp-security)
+  calls `8c1a9936-578e-4d13-9bd9-9afe53ef7de8` Finance Agent. The
+  [Power Platform list](https://learn.microsoft.com/en-us/power-platform/admin/apps-to-allow)
+  calls it Finance Copilot. Neither document establishes when a rename
+  occurred or which label should apply across products.
+
+The offline test verifies ID coverage, source comparisons and reference
+consistency. Checking the article text again requires matching page bytes.
+An empty result is inconclusive. No name changes or waivers were applied.
+
 ### December 27 review of all 191 P1 names
 
 Each event concerns a different AppId. For each ID, the three published
@@ -133,9 +167,11 @@ Use `partition` and the zero-based claim index within that version's
 Join the commit to `snapshots` for file hashes, source revisions, checks
 and active addition pins. `SnapshotBaseline` describes the published
 source stamp, which cannot date or authenticate an individual claim.
-`Addition` uses the validated per-app pin. Previous versions, unrecognized
-sources and evidence without a source pin use `Unavailable`. They never
-inherit a later revision.
+`Addition` uses the validated per-app pin. `ClaimUrl` identifies the
+revision in a [canonical source URL](catalog-evidence-quality.md#claims-with-revision-urls),
+including for historical claims. A previous version without its own
+revision, an unrecognized source or evidence without a pin uses
+`Unavailable`. These origins never inherit a later revision.
 
 Discovery uses the payload's LastSeenAt. Ownership uses ObservedAtUtc and
 audience uses a bound review date. An equal recorded instant (seven fractional
@@ -158,3 +194,39 @@ stay outside the comparison. There are **12 changes** in this replay.
 These are differences in retained evidence. A source appearing or dropping
 out can change the set. A later agreement leaves earlier disagreements
 intact. The report covers supplied commits and embedded histories only.
+
+## Reconcile flags against source records
+
+After the three-snapshot replay above, run from the same shell.
+
+```sh
+python3 -IB evidence/catalog/afa726d/reconcile_flags.py "$out/report.json" > "$out/flags.json"
+echo "c4342d03dc9beb2e23b289ff0f3ea3d488ffccb202f557d6a8eefee3b24ca3e7  $out/flags.json" | sha256sum -c -
+```
+
+The replay checks the report digest and decompressed capture hashes. For
+each event it compares every snapshot's projected roles with ROADtools client
+IDs, scope targets and resource identifiers, MicrosoftApps application rows
+and the resources list. A mismatch stops the replay. A client or application
+row has no negative resource assertion. Keep the separate resource signal.
+
+| Resource evidence | Events |
+|---|---:|
+| Scope target, identifier and resource list | 433 |
+| Scope target and resource list | 610 |
+| Resource list only | 57 |
+| Scope target and identifier | 13 |
+| Scope target only | 7 |
+
+All 1,120 events across 1,117 applications have a positive resource signal.
+The 1,117 November 23 events match the pinned baseline. For three earlier
+events, compare the last MicrosoftApps revisions available by observation
+time, [October 9](https://github.com/merill/microsoft-info/blob/cf0307f5d89a4c1e9ee516ad0c42fa08903940f7/_info/MicrosoftApps.json)
+and [November 8](https://github.com/merill/microsoft-info/blob/d7576fd85aefb0634802613e901b53baf4ac8224/_info/MicrosoftApps.json).
+The two October 13 and one November 14 events match those comparisons.
+Their exact input revisions remain unknown. The November 23 capture would
+assign different application evidence to two of them and add a role to the
+third. Keep the three comparisons separate from baseline attribution.
+
+This explains the stored flag differences. It neither establishes actual
+service availability nor waives any quality findings.

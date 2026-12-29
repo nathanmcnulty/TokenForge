@@ -4,7 +4,7 @@ from collections import Counter
 
 from tokenforge_lib.catalog_quality import (
     CLAIM_FIELDS, discovery_history, EVIDENCE_FIELDS, evidence_history, freshness, load_quality_snapshot,
-    observation, source_counts,
+    observation, revision_counts, source_counts,
 )
 
 
@@ -40,6 +40,7 @@ def snapshot(repo, commit, history, as_of, days):
     if len(locations) != len(stamps) or not all(isinstance(url, str) and url for url in locations):
         raise ValueError('Invalid source locations')
 
+    revisions = revision_counts(ledger)
     sources = {}
     for name, stamp in stamps.items():
         expected, count = source_counts(stamp, ledger)
@@ -48,6 +49,9 @@ def snapshot(repo, commit, history, as_of, days):
                          'checkedAt': checked, 'freshness': freshness(checked, as_of, days),
                          'publishedBaselineIds': expected, 'retainedBaselineIds': count,
                          'countsMatch': count == expected if expected is not None else None}
+
+        if name in revisions:
+            sources[name]['claimUrlIdsByRevision'] = revisions[name]
 
     indexed = 'PublicAdditions' in baseline
     pins = [{'appId': app, 'admissionPartition': 'NonVerified', 'admissionDisposition': 'Pending',

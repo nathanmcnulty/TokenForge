@@ -89,7 +89,9 @@ function Invoke-PipelineContracts {
     foreach ($key in 'passed', 'failed', 'skipped') {
         $Summary[$key] = [int]($suites | Measure-Object -Property $key -Sum).Sum
     }
-    if ($healthStatus -or $pythonStatus -or $suites.Count -ne 19 -or $suites.Where({ $_.exitStatus -ne 0 })) {
+    $expected = $testPaths + 'PublicHealthSync.Tests.ps1' + $registry.pipelinePython
+    if ($healthStatus -or $pythonStatus -or $suites.Where({ $_.exitStatus -ne 0 }) -or
+        (Compare-Object -CaseSensitive $expected $suites.name)) {
         $Summary.code = 'TestsFailed'
     }
 }
@@ -212,44 +214,18 @@ try {
         }
     }
     $setupReason = 'TestPathsInvalid'
-    $testPaths = switch ($Preset) {
-        'PublicHealth' { @('./tests/MicrosoftAppsAdapter.Tests.ps1', './tests/ApplicationEvidence.Tests.ps1', './tests/MicrosoftAppsDiagnostic.Tests.ps1', './tests/PublicHealthFinishingReview.Tests.ps1', './tests/PublicHealthPackage.Tests.ps1', './tests/PublicHealth.Tests.ps1', './tests/PublicHealthSync.Tests.ps1', './tests/PublicHealthIndependent.Tests.ps1', './tests/DiscoveryClaims.Tests.ps1', './tests/ApplicationMetadata.Tests.ps1', './tests/SqliteCatalog.Tests.ps1', './tests/CatalogDownload.Tests.ps1', './tests/WeeklyCli.Tests.ps1') }
-        'PipelineContracts' {
-            @('./tests/SignIns.Tests.ps1', './tests/GraphSignInCollector.Tests.ps1',
-              './tests/PublicationWriter.Tests.ps1', './tests/PublicationRecovery.Tests.ps1',
-              './tests/PublicationGitProtocol.Tests.ps1')
+    $registry = Get-Content -LiteralPath (Join-Path $repo 'tests/presets.json') -Raw | ConvertFrom-Json
+    $testPaths = @($registry.pester.$Preset)
+    if (!$testPaths.Count -or ($testPaths | Sort-Object -Unique).Count -ne $testPaths.Count) {
+        throw 'Empty or duplicate Pester selection.'
+    }
+    $absoluteTestPaths = foreach ($name in $testPaths) {
+        if ($name -isnot [string] -or $name -cnotmatch '\A[A-Za-z0-9_.-]+\.Tests\.ps1\z') {
+            throw 'Invalid Pester filename.'
         }
-        'Weekly' {
-            @('./tests/WeeklyCli.Tests.ps1', './tests/NativeWeekly.Tests.ps1', './tests/CiWeekly.Tests.ps1', './tests/CredentialBootstrap.Tests.ps1', './tests/RuntimeAssemblyIdentity.Tests.ps1')
-        }
-        'Lab' { @('./tests/CallbackExperiment.Tests.ps1', './tests/ScopeCandidates.Tests.ps1', './tests/NativeScopePlanning.Tests.ps1') }
-        'Refresh' { @('./tests/RefreshPlanning.Tests.ps1', './tests/RefreshGrantDependencies.Tests.ps1', './tests/NativeRefresh.Tests.ps1', './tests/CiEvidenceQueue.Tests.ps1') }
-        'Admin' { @('./tests/ArmAssessment.Tests.ps1', './tests/AdminWorkflows.Tests.ps1', './tests/NativeAdminWorkflows.Tests.ps1') }
-        'Changes' { @('./tests/ChangeReports.Tests.ps1', './tests/NativeChangeReports.Tests.ps1') }
-        'Collector' { @('./tests/VmCycle.Tests.ps1', './tests/CollectorSafety.Tests.ps1', './tests/CollectorNativeSafety.Tests.ps1', './tests/OperationBudget.Tests.ps1', './tests/DiscoveryCandidate.Tests.ps1', './tests/DiscoveryCandidateNative.Tests.ps1', './tests/CollectorKill.Tests.ps1') }
-        'Discovery' { @('./tests/DiscoveryRun.Tests.ps1', './tests/DiscoveryStatus.Tests.ps1', './tests/DiscoveryReport.Tests.ps1', './tests/DiscoveryBootstrap.Tests.ps1', './tests/InventoryCheckpoint.Tests.ps1', './tests/InventoryShape.Tests.ps1', './tests/ProbeReadBounds.Tests.ps1', './tests/RoleOrigin.Tests.ps1', './tests/ResearchCohort.Tests.ps1', './tests/ResearchChunkPending.Tests.ps1', './tests/PublicPermissions.Tests.ps1', './tests/PermissionIdentifiers.Tests.ps1', './tests/RegistrationResume.Tests.ps1') }
-        'OfflineCatalog' {
-            @('./tests/OfflineCatalog.Tests.ps1', './tests/PublishedCatalogJson.Tests.ps1',
-              './tests/PublishedCatalogEnvelope.Tests.ps1')
-        }
-        'Native' {
-            $workflow = Get-Content -LiteralPath (Join-Path $repo '.github/workflows/native.yml') -Raw
-            $match = [regex]::Match($workflow, '(?m)^\s*\$result\s*=\s*Invoke-Pester\s+(.+?)\s+-PassThru\b')
-            if (-not $match.Success) { throw 'The fixed Invoke-Pester path list was not found in native.yml.' }
-            $paths = @($match.Groups[1].Value -split ',' | ForEach-Object { $_.Trim() })
-            if (-not $paths.Count -or @($paths | Select-Object -Unique).Count -ne $paths.Count) { throw 'The native.yml Pester path list is empty or contains duplicates.' }
-            foreach ($path in $paths) {
-                if ($path -cnotmatch '^\./tests/[A-Za-z0-9_.-]+\.Tests\.ps1$' -or -not (Test-Path -LiteralPath (Join-Path $repo $path.Substring(2)) -PathType Leaf)) {
-                    throw 'The native.yml Pester list contains a missing or disallowed test path.'
-                }
-            }
-            $paths
-        }
-        'Publication' { @('./tests/PublicationAdapter.Tests.ps1', './tests/PublicationWriter.Tests.ps1', './tests/PublicationGitProtocol.Tests.ps1', './tests/PublicationRecovery.Tests.ps1', './tests/DiscoveryCandidate.Tests.ps1', './tests/ReleaseReadinessPolicy.Tests.ps1') }
-        'Sealer' { @('./tests/Sealer.Tests.ps1', './tests/SealerPolicy.Tests.ps1', './tests/PublicationAdapter.Tests.ps1', './tests/DiscoveryCandidate.Tests.ps1', './tests/ReleaseReadinessPolicy.Tests.ps1') }
-        'Attestation' { @('./tests/AttestationVerifier.Tests.ps1', './tests/PublicationAdapter.Tests.ps1', './tests/ReleaseReadinessPolicy.Tests.ps1') }
-        'ReleaseReadiness' { @('./tests/ReleaseSource.Tests.ps1', './tests/ReleaseAssets.Tests.ps1', './tests/PublicationRecovery.Tests.ps1', './tests/ReleaseReadinessPolicy.Tests.ps1', './tests/NativeStorage.Tests.ps1') }
-        'ReleaseGuards' { @('./tests/ReleaseSource.Tests.ps1', './tests/ReleaseAssets.Tests.ps1') }
+        $path = Join-Path $repo tests $name
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Missing Pester suite.' }
+        $path
     }
 
     $setupReason = 'PesterSetupFailed'
@@ -265,7 +241,6 @@ try {
 
 try {
     if ($summary.code -eq 'SetupFailed') { throw 'setup failed' }
-    $absoluteTestPaths = @($testPaths | ForEach-Object { [IO.Path]::GetFullPath((Join-Path $repo $_.Substring(2))) })
     $result = Invoke-Pester -Path $absoluteTestPaths -PassThru -Output None
     $summary.passed = [int]$result.PassedCount
     $summary.failed = [int]$result.FailedCount

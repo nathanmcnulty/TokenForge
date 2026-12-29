@@ -41,21 +41,24 @@ def configure_environment():
 
 
 def validate(preset, native=None):
-    files = PRESETS[preset]
+    selection = PRESETS[preset]
+    files = selection["files"]
     summary = dict(preset=preset, files=files, status="setup_error", tests_run=0,
                    passed=0, failures=0, errors=0, skipped=0,
                    expected_failures=0, unexpected_successes=0)
     try:
         configure_environment()
-        if preset == "CatalogEvidence":
+        if selection["requiresNative"]:
             if not native or not native.is_file() or not os.access(native, os.X_OK):
                 raise RuntimeError("CatalogEvidence requires --native with a trusted Linux executable")
             os.environ["TOKENFORGE_TEST_NATIVE"] = str(native.resolve(strict=True))
         elif native is not None:
             raise RuntimeError("--native is only supported for CatalogEvidence")
-        if preset == "Regression" and sys.version_info < (3, 11):
-            raise RuntimeError("Regression requires Python 3.11 or later")
-        if preset == "Regression" and not shutil.which("ssh-keygen"):
+        minimum_python = tuple(selection["minPython"])
+        if sys.version_info < minimum_python:
+            version = ".".join(map(str, minimum_python))
+            raise RuntimeError(f"{preset} requires Python {version} or later")
+        if selection["requiresSshKeygen"] and not shutil.which("ssh-keygen"):
             raise RuntimeError("Regression requires OpenSSH ssh-keygen for offline receipt verification")
         summary["status"] = "collection_error"
         suite = collect_tests(python_suites(files))
@@ -67,7 +70,7 @@ def validate(preset, native=None):
 
     if not result.wasSuccessful():
         status = "failed"
-    elif preset in ("Regression", "CatalogEvidence") and result.skipped:
+    elif selection["failOnSkips"] and result.skipped:
         status = "incomplete"
     elif not result.testsRun or not (result.passed or result.expectedFailures):
         status = "no_completed_tests"

@@ -14,6 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PRESETS = json.loads((ROOT / 'tests/presets.json').read_text(encoding='utf-8'))
+PIPELINE = PRESETS['pester']['PipelineContracts']
 
 
 class PipelineContracts(unittest.TestCase):
@@ -21,23 +22,63 @@ class PipelineContracts(unittest.TestCase):
         runner = (ROOT / 'scripts/Invoke-TokenForgeLocalValidation.ps1').read_text()
         choices = re.search(r"ValidateSet\(([^)]+)\)\]\s*\[string\]\$Preset", runner)[1]
         self.assertCountEqual(re.findall(r"'(\w+)'", choices), PRESETS['pester'])
-        for files in PRESETS['pester'].values():
+        selections = [preset['files'] for preset in PRESETS['pester'].values()]
+        selections += [PRESETS['sourceOnly']['packageSuites'], [PIPELINE['isolatedPester']]]
+        for files in selections:
             self.assertTrue(files)
             self.assertEqual(len(files), len(set(files)))
             for name in files:
                 self.assertRegex(name, r'^[A-Za-z0-9_.-]+\.Tests\.ps1$')
                 self.assertTrue((ROOT / 'tests' / name).is_file(), name)
+
+    def test_native_workflow_selection(self):
         workflow = (ROOT / '.github/workflows/native.yml').read_text()
-        selection = re.search(r'\$result = Invoke-Pester (.+?) -PassThru', workflow)[1]
-        self.assertEqual(selection.split(','), ['./tests/' + n for n in PRESETS['pester']['Native']])
+        selection = re.search(
+            r'(?ms)^          (\. ./scripts/TokenForgeValidation\.ps1\n.*?'
+            r'^          \$result = Invoke-Pester [^\n]+)', workflow,
+        )[1]
+        paths = self.capture_pester_selection(selection)
+        self.assertEqual(paths, ['tests/' + name for name in PRESETS['pester']['Native']['files']])
+
+    def test_source_only_selection(self):
+        paths = self.capture_pester_selection('& ./scripts/Test-TokenForge.ps1 -SourceOnly')
+        excluded = set(PRESETS['sourceOnly']['packageSuites'])
+        candidates = (ROOT / 'tests').rglob('*.Tests.ps1')
+        self.assertEqual(paths, sorted(
+            (path.relative_to(ROOT).as_posix() for path in candidates if path.name not in excluded),
+            key=str.casefold,
+        ))
+
+    def capture_pester_selection(self, command):
+        # Run the real selectors up to the Pester boundary without running the suites.
+        harness = """
+            $ErrorActionPreference = 'Stop'
+            Remove-Item Env:TOKENFORGE_TEST_NATIVE, Env:TOKENFORGE_TEST_BASE_PACKAGE -ErrorAction SilentlyContinue
+            function Save-TestPaths {
+                param([string[]]$Path, [switch]$PassThru, [string]$Output)
+                $paths = @($Path | ForEach-Object {
+                    [IO.Path]::GetRelativePath($PWD.Path, (Resolve-Path -LiteralPath $_).Path)
+                })
+                Write-Host (ConvertTo-Json -InputObject $paths -Compress)
+                [pscustomobject]@{ PassedCount = 1; FailedCount = 0; FailedContainersCount = 0 }
+            }
+            Set-Alias Invoke-Pester Save-TestPaths
+        """
+        result = subprocess.run(
+            ['pwsh', '-NoProfile', '-NonInteractive', '-Command', harness + command],
+            cwd=ROOT, text=True, capture_output=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.splitlines()[-1])
 
     def test_python_selections(self):
         with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
             from tokenforge_lib.validation import python_suites
-        for files in [*PRESETS['offline'].values(), PRESETS['pipelinePython']]:
+        selections = [preset['files'] for preset in PRESETS['offline'].values()]
+        for files in selections + [[row['file'] for row in PIPELINE['python']]]:
             self.assertEqual(python_suites(files), tuple(files))
         name = 'ScriptSharedLibrary.test.py'
-        for files in ([], [name, name], ['../tests/' + name], ['missing.test.py'], ['SignIns.Tests.ps1']):
+        for files in ([], [None], [name, name], ['../tests/' + name], ['missing.test.py'], ['SignIns.Tests.ps1']):
             with self.subTest(files=files), self.assertRaises(ValueError):
                 python_suites(files)
 
@@ -140,8 +181,8 @@ class PipelineContracts(unittest.TestCase):
         self.assertEqual((summary['code'], summary['exitStatus']), ('Success', 0))
         self.assertTrue(summary['python'])
         names = [suite['name'] for suite in summary['suites']]
-        self.assertCountEqual(names, PRESETS['pester']['PipelineContracts'] +
-                              ['PublicHealthSync.Tests.ps1'] + PRESETS['pipelinePython'])
+        self.assertEqual(names, PIPELINE['files'] +
+                         [PIPELINE['isolatedPester']] + [row['file'] for row in PIPELINE['python']])
         self.assertIn('CatalogQualityGates.test.py', names)
         self.assertIn('ScriptSharedLibrary.test.py', names)
         for key in ('passed', 'failed', 'skipped'):
@@ -150,7 +191,8 @@ class PipelineContracts(unittest.TestCase):
         print(json.dumps(summary))
         for suite in summary['suites']:
             self.assertEqual(suite['exitStatus'], 0)
-            if suite['name'] == 'PublicHealthSync.Tests.ps1':
+            if suite['name'] == PIPELINE['isolatedPester']:
+                self.assertTrue(suite['discoveryOnly'])
                 self.assertGreater(suite['skipped'], 0)
             else:
                 self.assertGreater(suite['passed'], 0, suite['name'])

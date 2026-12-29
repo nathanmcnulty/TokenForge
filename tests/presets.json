@@ -1,172 +1,290 @@
 {
-  "pester": {
-    "PublicHealth": [
+  "sourceOnly": {
+    "packageSuites": [
       "MicrosoftAppsAdapter.Tests.ps1",
-      "ApplicationEvidence.Tests.ps1",
       "MicrosoftAppsDiagnostic.Tests.ps1",
-      "PublicHealthFinishingReview.Tests.ps1",
-      "PublicHealthPackage.Tests.ps1",
       "PublicHealth.Tests.ps1",
       "PublicHealthSync.Tests.ps1",
+      "PublicHealthFinishingReview.Tests.ps1",
       "PublicHealthIndependent.Tests.ps1",
-      "DiscoveryClaims.Tests.ps1",
-      "ApplicationMetadata.Tests.ps1",
-      "SqliteCatalog.Tests.ps1",
-      "CatalogDownload.Tests.ps1",
-      "WeeklyCli.Tests.ps1"
-    ],
-    "PipelineContracts": [
-      "SignIns.Tests.ps1",
-      "GraphSignInCollector.Tests.ps1",
-      "PublicationWriter.Tests.ps1",
-      "PublicationRecovery.Tests.ps1",
-      "PublicationGitProtocol.Tests.ps1"
-    ],
-    "Weekly": [
-      "WeeklyCli.Tests.ps1",
-      "NativeWeekly.Tests.ps1",
-      "CiWeekly.Tests.ps1",
-      "CredentialBootstrap.Tests.ps1",
-      "RuntimeAssemblyIdentity.Tests.ps1"
-    ],
-    "Lab": [
-      "CallbackExperiment.Tests.ps1",
-      "ScopeCandidates.Tests.ps1",
-      "NativeScopePlanning.Tests.ps1"
-    ],
-    "Refresh": [
-      "RefreshPlanning.Tests.ps1",
-      "RefreshGrantDependencies.Tests.ps1",
-      "NativeRefresh.Tests.ps1",
-      "CiEvidenceQueue.Tests.ps1"
-    ],
-    "Admin": [
-      "ArmAssessment.Tests.ps1",
-      "AdminWorkflows.Tests.ps1",
-      "NativeAdminWorkflows.Tests.ps1"
-    ],
-    "Changes": [
-      "ChangeReports.Tests.ps1",
-      "NativeChangeReports.Tests.ps1"
-    ],
-    "Collector": [
-      "VmCycle.Tests.ps1",
-      "CollectorSafety.Tests.ps1",
-      "CollectorNativeSafety.Tests.ps1",
-      "OperationBudget.Tests.ps1",
-      "DiscoveryCandidate.Tests.ps1",
-      "DiscoveryCandidateNative.Tests.ps1",
-      "CollectorKill.Tests.ps1"
-    ],
-    "Discovery": [
-      "DiscoveryRun.Tests.ps1",
-      "DiscoveryStatus.Tests.ps1",
-      "DiscoveryReport.Tests.ps1",
-      "DiscoveryBootstrap.Tests.ps1",
-      "InventoryCheckpoint.Tests.ps1",
-      "InventoryShape.Tests.ps1",
-      "ProbeReadBounds.Tests.ps1",
-      "RoleOrigin.Tests.ps1",
-      "ResearchCohort.Tests.ps1",
-      "ResearchChunkPending.Tests.ps1",
-      "PublicPermissions.Tests.ps1",
-      "PermissionIdentifiers.Tests.ps1",
-      "RegistrationResume.Tests.ps1"
-    ],
-    "OfflineCatalog": [
+      "PublicHealthPackage.Tests.ps1",
       "OfflineCatalog.Tests.ps1",
-      "PublishedCatalogJson.Tests.ps1",
-      "PublishedCatalogEnvelope.Tests.ps1"
-    ],
-    "Native": [
-      "PasskeyAdapter.Tests.ps1",
-      "NativePasskeyRecovery.Tests.ps1",
-      "ResearchCoverage.Tests.ps1",
-      "SqliteFlow.Tests.ps1",
-      "SqliteCatalog.Tests.ps1",
-      "SqliteScope.Tests.ps1",
-      "ResearchCohort.Tests.ps1",
-      "WeeklyCli.Tests.ps1",
-      "NativeWeekly.Tests.ps1",
-      "NativeOAuth.Tests.ps1",
-      "NativeMaintenanceBackup.Tests.ps1",
-      "NativeMaintenanceSnapshot.Tests.ps1",
-      "NativeProfiles.Tests.ps1",
-      "NativeProfileTokens.Tests.ps1",
-      "CredentialBootstrap.Tests.ps1",
-      "Profiles.Tests.ps1",
-      "NativeScopePlanning.Tests.ps1",
-      "ScopeCandidates.Tests.ps1",
-      "Assessment.Tests.ps1",
-      "ScopedToken.Tests.ps1",
-      "Browser.Tests.ps1"
-    ],
-    "Publication": [
-      "PublicationAdapter.Tests.ps1",
-      "PublicationWriter.Tests.ps1",
-      "PublicationGitProtocol.Tests.ps1",
-      "PublicationRecovery.Tests.ps1",
-      "DiscoveryCandidate.Tests.ps1",
-      "ReleaseReadinessPolicy.Tests.ps1"
-    ],
-    "Sealer": [
-      "Sealer.Tests.ps1",
-      "SealerPolicy.Tests.ps1",
-      "PublicationAdapter.Tests.ps1",
-      "DiscoveryCandidate.Tests.ps1",
-      "ReleaseReadinessPolicy.Tests.ps1"
-    ],
-    "Attestation": [
-      "AttestationVerifier.Tests.ps1",
-      "PublicationAdapter.Tests.ps1",
-      "ReleaseReadinessPolicy.Tests.ps1"
-    ],
-    "ReleaseReadiness": [
-      "ReleaseSource.Tests.ps1",
-      "ReleaseAssets.Tests.ps1",
-      "PublicationRecovery.Tests.ps1",
-      "ReleaseReadinessPolicy.Tests.ps1",
-      "NativeStorage.Tests.ps1"
-    ],
-    "ReleaseGuards": [
-      "ReleaseSource.Tests.ps1",
-      "ReleaseAssets.Tests.ps1"
+      "CallbackExperiment.Tests.ps1"
     ]
+  },
+  "pester": {
+    "PublicHealth": {
+      "native": "required",
+      "fixture": "basePackage",
+      "mode": "pester",
+      "files": [
+        "MicrosoftAppsAdapter.Tests.ps1",
+        "ApplicationEvidence.Tests.ps1",
+        "MicrosoftAppsDiagnostic.Tests.ps1",
+        "PublicHealthFinishingReview.Tests.ps1",
+        "PublicHealthPackage.Tests.ps1",
+        "PublicHealth.Tests.ps1",
+        "PublicHealthSync.Tests.ps1",
+        "PublicHealthIndependent.Tests.ps1",
+        "DiscoveryClaims.Tests.ps1",
+        "ApplicationMetadata.Tests.ps1",
+        "SqliteCatalog.Tests.ps1",
+        "CatalogDownload.Tests.ps1",
+        "WeeklyCli.Tests.ps1"
+      ]
+    },
+    "PipelineContracts": {
+      "native": "optional",
+      "fixture": "none",
+      "mode": "pipeline",
+      "files": [
+        "SignIns.Tests.ps1",
+        "GraphSignInCollector.Tests.ps1",
+        "PublicationWriter.Tests.ps1",
+        "PublicationRecovery.Tests.ps1",
+        "PublicationGitProtocol.Tests.ps1"
+      ],
+      "isolatedPester": "PublicHealthSync.Tests.ps1",
+      "python": [
+        {"file": "CatalogCandidateImport.test.py", "native": "inherit"},
+        {"file": "AppIdBatchReview.test.py", "native": "inherit"},
+        {"file": "PublicIngestionContracts.test.py", "native": "inherit"},
+        {"file": "PrivateSignInGapIntake.test.py", "native": "inherit"},
+        {"file": "LabAppIdReview.test.py", "native": "inherit"},
+        {"file": "PublicCatalogPublication.test.py", "native": "catalog"},
+        {"file": "CatalogReviewStaging.test.py", "native": "catalog"},
+        {"file": "VerifiedCoverage.test.py", "native": "inherit"},
+        {"file": "SignInCatalogGapAssembly.test.py", "native": "inherit"},
+        {"file": "EntraCsvAssembly.test.py", "native": "inherit"},
+        {"file": "DiscoveryCoverage.test.py", "native": "inherit"},
+        {"file": "CatalogQualityGates.test.py", "native": "inherit"},
+        {"file": "ScriptSharedLibrary.test.py", "native": "inherit"}
+      ]
+    },
+    "Weekly": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "WeeklyCli.Tests.ps1",
+        "NativeWeekly.Tests.ps1",
+        "CiWeekly.Tests.ps1",
+        "CredentialBootstrap.Tests.ps1",
+        "RuntimeAssemblyIdentity.Tests.ps1"
+      ]
+    },
+    "Lab": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "CallbackExperiment.Tests.ps1",
+        "ScopeCandidates.Tests.ps1",
+        "NativeScopePlanning.Tests.ps1"
+      ]
+    },
+    "Refresh": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "RefreshPlanning.Tests.ps1",
+        "RefreshGrantDependencies.Tests.ps1",
+        "NativeRefresh.Tests.ps1",
+        "CiEvidenceQueue.Tests.ps1"
+      ]
+    },
+    "Admin": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "ArmAssessment.Tests.ps1",
+        "AdminWorkflows.Tests.ps1",
+        "NativeAdminWorkflows.Tests.ps1"
+      ]
+    },
+    "Changes": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "ChangeReports.Tests.ps1",
+        "NativeChangeReports.Tests.ps1"
+      ]
+    },
+    "Collector": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "VmCycle.Tests.ps1",
+        "CollectorSafety.Tests.ps1",
+        "CollectorNativeSafety.Tests.ps1",
+        "OperationBudget.Tests.ps1",
+        "DiscoveryCandidate.Tests.ps1",
+        "DiscoveryCandidateNative.Tests.ps1",
+        "CollectorKill.Tests.ps1"
+      ]
+    },
+    "Discovery": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "DiscoveryRun.Tests.ps1",
+        "DiscoveryStatus.Tests.ps1",
+        "DiscoveryReport.Tests.ps1",
+        "DiscoveryBootstrap.Tests.ps1",
+        "InventoryCheckpoint.Tests.ps1",
+        "InventoryShape.Tests.ps1",
+        "ProbeReadBounds.Tests.ps1",
+        "RoleOrigin.Tests.ps1",
+        "ResearchCohort.Tests.ps1",
+        "ResearchChunkPending.Tests.ps1",
+        "PublicPermissions.Tests.ps1",
+        "PermissionIdentifiers.Tests.ps1",
+        "RegistrationResume.Tests.ps1"
+      ]
+    },
+    "OfflineCatalog": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "offlineCatalog",
+      "files": [
+        "OfflineCatalog.Tests.ps1",
+        "PublishedCatalogJson.Tests.ps1",
+        "PublishedCatalogEnvelope.Tests.ps1"
+      ]
+    },
+    "Native": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "PasskeyAdapter.Tests.ps1",
+        "NativePasskeyRecovery.Tests.ps1",
+        "ResearchCoverage.Tests.ps1",
+        "SqliteFlow.Tests.ps1",
+        "SqliteCatalog.Tests.ps1",
+        "SqliteScope.Tests.ps1",
+        "ResearchCohort.Tests.ps1",
+        "WeeklyCli.Tests.ps1",
+        "NativeWeekly.Tests.ps1",
+        "NativeOAuth.Tests.ps1",
+        "NativeMaintenanceBackup.Tests.ps1",
+        "NativeMaintenanceSnapshot.Tests.ps1",
+        "NativeProfiles.Tests.ps1",
+        "NativeProfileTokens.Tests.ps1",
+        "CredentialBootstrap.Tests.ps1",
+        "Profiles.Tests.ps1",
+        "NativeScopePlanning.Tests.ps1",
+        "ScopeCandidates.Tests.ps1",
+        "Assessment.Tests.ps1",
+        "ScopedToken.Tests.ps1",
+        "Browser.Tests.ps1"
+      ]
+    },
+    "Publication": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "PublicationAdapter.Tests.ps1",
+        "PublicationWriter.Tests.ps1",
+        "PublicationGitProtocol.Tests.ps1",
+        "PublicationRecovery.Tests.ps1",
+        "DiscoveryCandidate.Tests.ps1",
+        "ReleaseReadinessPolicy.Tests.ps1"
+      ]
+    },
+    "Sealer": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "Sealer.Tests.ps1",
+        "SealerPolicy.Tests.ps1",
+        "PublicationAdapter.Tests.ps1",
+        "DiscoveryCandidate.Tests.ps1",
+        "ReleaseReadinessPolicy.Tests.ps1"
+      ]
+    },
+    "Attestation": {
+      "native": "required",
+      "fixture": "attestation",
+      "mode": "pester",
+      "files": [
+        "AttestationVerifier.Tests.ps1",
+        "PublicationAdapter.Tests.ps1",
+        "ReleaseReadinessPolicy.Tests.ps1"
+      ]
+    },
+    "ReleaseReadiness": {
+      "native": "required",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "ReleaseSource.Tests.ps1",
+        "ReleaseAssets.Tests.ps1",
+        "PublicationRecovery.Tests.ps1",
+        "ReleaseReadinessPolicy.Tests.ps1",
+        "NativeStorage.Tests.ps1"
+      ]
+    },
+    "ReleaseGuards": {
+      "native": "none",
+      "fixture": "none",
+      "mode": "pester",
+      "files": [
+        "ReleaseSource.Tests.ps1",
+        "ReleaseAssets.Tests.ps1"
+      ]
+    }
   },
   "offline": {
-    "Review": [
-      "OfflineCatalogReview.test.py",
-      "CatalogMetadataCoverage.test.py"
-    ],
-    "Handoff": [
-      "OfflineReviewKit.test.py",
-      "EvidenceArchiveVerification.test.py"
-    ],
-    "Regression": [
-      "LabWorkerHealth.test.py",
-      "LabHealthMonitor.test.py",
-      "EvidenceBackup.test.py",
-      "LinuxReleaseQualification.test.py",
-      "CatalogDisagreements.test.py",
-      "CatalogAudienceRecovery.test.py"
-    ],
-    "CatalogEvidence": [
-      "CatalogEvidenceQuality.test.py"
-    ]
-  },
-  "pipelinePython": [
-    "CatalogCandidateImport.test.py",
-    "AppIdBatchReview.test.py",
-    "PublicIngestionContracts.test.py",
-    "PrivateSignInGapIntake.test.py",
-    "LabAppIdReview.test.py",
-    "PublicCatalogPublication.test.py",
-    "CatalogReviewStaging.test.py",
-    "VerifiedCoverage.test.py",
-    "SignInCatalogGapAssembly.test.py",
-    "EntraCsvAssembly.test.py",
-    "DiscoveryCoverage.test.py",
-    "CatalogQualityGates.test.py",
-    "ScriptSharedLibrary.test.py"
-  ]
+    "Review": {
+      "minPython": [3, 10],
+      "requiresNative": false,
+      "requiresSshKeygen": false,
+      "failOnSkips": false,
+      "files": [
+        "OfflineCatalogReview.test.py",
+        "CatalogMetadataCoverage.test.py"
+      ]
+    },
+    "Handoff": {
+      "minPython": [3, 10],
+      "requiresNative": false,
+      "requiresSshKeygen": false,
+      "failOnSkips": false,
+      "files": [
+        "OfflineReviewKit.test.py",
+        "EvidenceArchiveVerification.test.py"
+      ]
+    },
+    "Regression": {
+      "minPython": [3, 11],
+      "requiresNative": false,
+      "requiresSshKeygen": true,
+      "failOnSkips": true,
+      "files": [
+        "LabWorkerHealth.test.py",
+        "LabHealthMonitor.test.py",
+        "EvidenceBackup.test.py",
+        "LinuxReleaseQualification.test.py",
+        "CatalogDisagreements.test.py",
+        "CatalogAudienceRecovery.test.py"
+      ]
+    },
+    "CatalogEvidence": {
+      "minPython": [3, 10],
+      "requiresNative": true,
+      "requiresSshKeygen": false,
+      "failOnSkips": true,
+      "files": [
+        "CatalogEvidenceQuality.test.py"
+      ]
+    }
+  }
 }

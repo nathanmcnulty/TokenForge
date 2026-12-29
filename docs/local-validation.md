@@ -13,12 +13,20 @@ pwsh -NoProfile -File ./scripts/Invoke-TokenForgeLocalValidation.ps1 -Preset Nat
 
 ## Selecting suites
 
-In a source checkout, edit `tests/presets.json` to change the local Pester,
-offline Python or pipeline Python file lists. Each entry names a file in
-`tests/`. Keep Native aligned with the manual workflow. The pipeline runner
-checks the reported suite names against both lists plus the isolated
-`PublicHealthSync.Tests.ps1` process. Run `python3 -IB tests/PipelineContracts.test.py`
-to check the registry and exercise source-only validation.
+`tests/presets.json` records the ordered suite files and their fixture and
+execution requirements. Each suite filename is relative to `tests/`.
+The local runner and manual Native workflow share the `pester.Native.files`
+selection. The source runner recursively selects Pester files in sorted
+order, excluding the package-dependent files in `sourceOnly.packageSuites`.
+
+The Pester entries specify whether a native package is required, optional,
+or unused, and which additional fixture and execution mode apply.
+`PipelineContracts` also lists its isolated Pester suite and the Python
+suites, including which Python suites use the catalog executable when
+available. Offline Python entries record their ordered files, prerequisites,
+and skip policy. Run `python3 -IB tests/PipelineContracts.test.py` to check the
+registry, inspect the SourceOnly and Native selections, and exercise the
+source-only PipelineContracts preset.
 
 `PipelineContracts` exercises discovery, ingestion, sign-in collection, review, and publication with Python 3.11+ and Pester. Run it from a checkout with the pinned discovery-data history available locally. The JSON summary includes runtime versions, per-suite counts and exit status. Source-only runs report package-dependent tests as skipped. For package checks, use the public-health runtime below. PublicHealthSync runs in its own PowerShell process to isolate credential assemblies. Without a package the child discovers and counts those tests only.
 
@@ -105,7 +113,7 @@ requires the pinned manifest for each historical path.
 
 When interpreting discovery results, `InventoryHash` hashes application metadata. Changes to `TenantGrants` are tracked separately and can occur without any application metadata drift.
 
-Collector includes the frozen-cycle package/session/stop/receipt regressions and checks Goal 1 session/status, finite request budgets, native uncertainty recovery, saved-evidence export and actual process-kill boundaries using synthetic transports. Weekly checks reports, frozen recipes, native offline execution, and credential bootstrap. Discovery checks standalone orchestration, snapshot recovery, cached inventory equivalence, bounded observation reads, account boundaries, and resumable SQLite cohorts with synthetic data. The broader Native preset retains the SQLite backend regression suites. Native mirrors the fixed test selection in `native.yml` and is appropriate for broader package changes. ReleaseGuards checks source and asset validators with local fixtures. None of these presets refreshes the public catalog. A full Native run took about 17 minutes locally for version 0.47; routine report checks should use Weekly instead.
+Collector includes the frozen-cycle package/session/stop/receipt regressions and checks Goal 1 session/status, finite request budgets, native uncertainty recovery, saved-evidence export and actual process-kill boundaries using synthetic transports. Weekly checks reports, frozen recipes, native offline execution, and credential bootstrap. Discovery checks standalone orchestration, snapshot recovery, cached inventory equivalence, bounded observation reads, account boundaries, and resumable SQLite cohorts with synthetic data. The broader Native preset retains the SQLite backend regression suites and supplies the manual Native workflow's Pester selection. ReleaseGuards checks source and asset validators with local fixtures. None of these presets refreshes the public catalog. A full Native run took about 17 minutes locally for version 0.47. Use Weekly for routine report checks.
 
 The final JSON summary records the preset, source version, actual PowerShell/.NET/Pester versions, counts, and a bounded status code. Exit zero means the selected checks passed and at least one test ran. Optional `-ReportPath` writes a new summary file into an existing directory and refuses overwrites. Raw exception text, credentials, and test output are excluded from the summary. Individual tests may still print progress or fixture messages.
 
@@ -195,7 +203,7 @@ to its absolute Python executable. Operational policy planning continues to
 use `/usr/bin/python3 -I`.
 
 Run the separate `PublicHealth`, `OfflineCatalog`, and `Lab` presets for
-the nine package-dependent test files listed by the source runner. Supply
+the package-dependent test files listed in the registry. Supply
 the reviewed native executable for each preset. A passing source run
 covers only the selected tests.
 

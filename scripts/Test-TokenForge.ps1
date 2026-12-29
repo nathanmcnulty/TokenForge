@@ -11,13 +11,10 @@ if ($SourceOnly) {
     if ($env:TOKENFORGE_TEST_NATIVE -or $env:TOKENFORGE_TEST_BASE_PACKAGE) {
         throw 'SourceOnly requires an environment without package fixtures.'
     }
-    # These containers require a reviewed package at setup or during execution.
-    # Run with the PublicHealth, OfflineCatalog and Lab presets in fresh processes.
-    $packageSuites = @(
-        'MicrosoftAppsAdapter', 'MicrosoftAppsDiagnostic', 'PublicHealth', 'PublicHealthSync',
-        'PublicHealthFinishingReview', 'PublicHealthIndependent', 'PublicHealthPackage',
-        'OfflineCatalog', 'CallbackExperiment'
-    ) | ForEach-Object { "$_.Tests.ps1" }
+    . (Join-Path $PSScriptRoot 'TokenForgeValidation.ps1')
+    $registry = Read-TokenForgeValidationRegistry $tests
+    $packageSuites = $registry.sourceOnly.packageSuites
+    $null = Resolve-TokenForgePesterPaths $tests $packageSuites
     $tests = @(Get-ChildItem -LiteralPath $tests -Filter '*.Tests.ps1' -File -Recurse |
         Where-Object Name -NotIn $packageSuites | Sort-Object FullName | ForEach-Object FullName)
     if (!$tests.Count) { throw 'No source tests found.' }

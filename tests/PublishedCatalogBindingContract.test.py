@@ -36,6 +36,7 @@ foreach ($case in $contract.startup + $contract.searches) {
         if ($case.localValidation) {
             if ($_.Exception -isnot [Management.Automation.ParameterBindingException]) { throw }
         } elseif ($_.Exception.Data['Code'] -cne $contract.code -or
+                  $_.Exception.Data['Reason'] -cne $case.reason -or
                   $_.Exception.Message -cnotlike '*Details suppressed.' -or
                   $_.FullyQualifiedErrorId -cne $_.Exception.Message) { throw }
         'null'
@@ -57,6 +58,7 @@ def check_failure(case, cli, code, invoke):
         invoke()
     except subprocess.CalledProcessError as error:
         assert not case.get("localValidation") and error.code == code
+        assert error.reason == case.get("reason")
         assert MARKER not in str(error) + repr(error)
         assert (error.returncode, error.stdout, error.stderr) == (1, b"", cli.stderr)
     except ValueError as error:

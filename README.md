@@ -98,6 +98,10 @@ Published permissions and observed token scopes are evidence, not a guarantee of
 
 ## Development
 
+The [architecture guide](docs/architecture.md) describes where catalog queries run.
+In a source checkout, `scripts/README.md` distinguishes package entry points,
+maintenance tools and historical fixtures.
+
 Use local Linux validation. GitHub Actions are disabled; hosted runs require explicit approval. Declared release-candidate support is Linux x64 offline. The roadmap records the pinned Windows x64 qualification.
 
 Keep credentials and private tenant evidence outside Git. Public exports omit credentials and account namespaces. Tests use synthetic credentials and mocked identity responses; live validation is a separate step.

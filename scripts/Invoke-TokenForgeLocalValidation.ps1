@@ -16,6 +16,8 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsLinux) { throw 'This local validation runner supports Linux only.' }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$tests = Join-Path $repo 'tests'
+. (Join-Path $PSScriptRoot 'TokenForgeValidation.ps1')
 $sourceManifest = Join-Path $repo 'src/TokenForge/TokenForge.psd1'
 $version = (Import-PowerShellDataFile -LiteralPath $sourceManifest).ModuleVersion
 $summary = [ordered]@{
@@ -40,7 +42,7 @@ $previousArchive = $env:TOKENFORGE_TEST_ATTESTATION_ARCHIVE
 $previousGit = $null
 $exe = $null
 $reportTarget = $null
-$testPaths = @()
+$selection = $null
 
 function Invoke-PipelineContracts {
     param($Summary, $PesterResult, [string]$CatalogExecutable)
@@ -68,7 +70,7 @@ function Invoke-PipelineContracts {
         $discoveryOnly = !$env:TOKENFORGE_TEST_NATIVE
         $failed = $result.Result -ne 'Passed' -or !$result.TotalCount -or (!$discoveryOnly -and !$result.PassedCount)
         [pscustomobject]@{
-            name = 'PublicHealthSync.Tests.ps1'
+            name = [IO.Path]::GetFileName($Path)
             passed = $result.PassedCount
             failed = $result.FailedCount
             skipped = if ($discoveryOnly) { $result.TotalCount } else { $result.SkippedCount }
@@ -76,9 +78,9 @@ function Invoke-PipelineContracts {
             exitStatus = [int]$failed
         }
         exit [int]$failed
-    } -args (Join-Path $repo 'tests/PublicHealthSync.Tests.ps1'), $pesterLoader, $selectedPester
+    } -args $isolatedPath, $pesterLoader, $selectedPester
     $healthStatus = $LASTEXITCODE
-    if ($health.name -ne 'PublicHealthSync.Tests.ps1') { throw 'Missing health test result.' }
+    if ($health.name -cne $selection.isolatedPester) { throw 'Missing health test result.' }
     $suites += $health
     $catalogArgs = @()
     if ($CatalogExecutable) { $catalogArgs = @('--catalog-native', $CatalogExecutable) }
@@ -89,7 +91,7 @@ function Invoke-PipelineContracts {
     foreach ($key in 'passed', 'failed', 'skipped') {
         $Summary[$key] = [int]($suites | Measure-Object -Property $key -Sum).Sum
     }
-    $expected = $testPaths + 'PublicHealthSync.Tests.ps1' + $registry.pipelinePython
+    $expected = $selection.files + $selection.isolatedPester + $selection.python.file
     if ($healthStatus -or $pythonStatus -or $suites.Where({ $_.exitStatus -ne 0 }) -or
         (Compare-Object -CaseSensitive $expected $suites.name)) {
         $Summary.code = 'TestsFailed'
@@ -98,14 +100,29 @@ function Invoke-PipelineContracts {
 
 # Track setup stages using fixed codes. Never copy exception details into the summary.
 try {
+    $setupReason = 'TestPathsInvalid'
+    $registry = Read-TokenForgeValidationRegistry $tests
+    $selection = $registry.pester.$Preset
+    if ($selection.native -cnotin 'required', 'optional', 'none' -or
+        $selection.fixture -cnotin 'basePackage', 'attestation', 'none' -or
+        $selection.mode -cnotin 'pester', 'offlineCatalog', 'pipeline') {
+        throw 'Invalid validation preset requirements.'
+    }
+    $absoluteTestPaths = @(Resolve-TokenForgePesterPaths $tests $selection.files)
+    if ($selection.mode -eq 'pipeline') {
+        if ($selection.isolatedPester -isnot [string] -or $selection.isolatedPester -in $selection.files) {
+            throw 'Invalid isolated Pester suite.'
+        }
+        $isolatedPath = Resolve-TokenForgePesterPaths $tests @($selection.isolatedPester)
+    }
     if ($PSBoundParameters.ContainsKey('HealthNativeExecutable')) {
         $setupReason = 'HealthNativeExecutableInvalid'
-        if ($Preset -ne 'PipelineContracts' -or [string]::IsNullOrWhiteSpace($NativeExecutable) -or
+        if ($selection.mode -ne 'pipeline' -or [string]::IsNullOrWhiteSpace($NativeExecutable) -or
             [string]::IsNullOrWhiteSpace($HealthNativeExecutable)) {
             throw 'HealthNativeExecutable requires PipelineContracts and NativeExecutable.'
         }
     }
-    if ($Preset -eq 'PublicHealth') {
+    if ($selection.fixture -eq 'basePackage') {
         $setupReason = 'BasePackageUnavailable'
         if ($PSBoundParameters.ContainsKey('BasePackage')) {
             if ([string]::IsNullOrWhiteSpace($BasePackage) -or
@@ -117,7 +134,7 @@ try {
             Remove-Item Env:TOKENFORGE_TEST_BASE_PACKAGE -ErrorAction SilentlyContinue
         }
     }
-    if ($Preset -eq 'Attestation') {
+    if ($selection.fixture -eq 'attestation') {
         $setupReason = 'AttestationInputUnavailable'
         if ([string]::IsNullOrWhiteSpace($AttestationVerifierPath) -or [string]::IsNullOrWhiteSpace($AttestationReleaseArchive)) { throw 'Attestation requires existing verifier and release archive paths; no install/download fallback.' }
         $env:TOKENFORGE_TEST_ATTESTATION_VERIFIER = (Resolve-Path -LiteralPath $AttestationVerifierPath).Path
@@ -144,14 +161,14 @@ try {
             $cursor = if ($cursor.Parent) { Get-Item -LiteralPath $cursor.Parent.FullName -Force } else { $null }
         }
     }
-    if ($Preset -in 'OfflineCatalog', 'PipelineContracts') {
+    if ($selection.mode -in 'offlineCatalog', 'pipeline') {
         $setupReason = 'GitEnvironmentSetupFailed'
         $previousGit = @(Get-ChildItem Env:GIT_*)
         Remove-Item Env:GIT_*
         $env:GIT_CONFIG_NOSYSTEM = '1'
         $env:GIT_CONFIG_GLOBAL = '/dev/null'
         $env:GIT_TERMINAL_PROMPT = '0'
-        if ($Preset -eq 'OfflineCatalog') {
+        if ($selection.mode -eq 'offlineCatalog') {
             $env:GIT_ALLOW_PROTOCOL = ''
             $env:GIT_TEMPLATE_DIR = ''
             # The walkthrough, matrix and scope fixtures start child shells by name.
@@ -166,7 +183,7 @@ try {
         if ($LASTEXITCODE -or !$summary.python) { throw 'Python 3 is required.' }
         Remove-Item Env:TOKENFORGE_TEST_NATIVE -ErrorAction SilentlyContinue
     }
-    if ($Preset -ne 'ReleaseGuards' -and ($Preset -ne 'PipelineContracts' -or $NativeExecutable)) {
+    if ($selection.native -eq 'required' -or ($selection.native -eq 'optional' -and $NativeExecutable)) {
         $setupReason = 'NativeExecutableRequired'
         if ([string]::IsNullOrWhiteSpace($NativeExecutable)) { throw 'NativeExecutable is required for this preset.' }
         $setupReason = 'NativeExecutableUnavailable'
@@ -186,7 +203,7 @@ try {
         }
         $setupReason = 'PackagedModuleSetupFailed'
         $env:TOKENFORGE_TEST_NATIVE = $exe
-        if ($Preset -eq 'PipelineContracts') {
+        if ($selection.mode -eq 'pipeline') {
             if ($HealthNativeExecutable) {
                 $setupReason = 'HealthNativeExecutableInvalid'
                 $healthExe = (Resolve-Path -LiteralPath $HealthNativeExecutable).Path
@@ -213,21 +230,6 @@ try {
             Remove-Module TokenForge -ErrorAction SilentlyContinue
         }
     }
-    $setupReason = 'TestPathsInvalid'
-    $registry = Get-Content -LiteralPath (Join-Path $repo 'tests/presets.json') -Raw | ConvertFrom-Json
-    $testPaths = @($registry.pester.$Preset)
-    if (!$testPaths.Count -or ($testPaths | Sort-Object -Unique).Count -ne $testPaths.Count) {
-        throw 'Empty or duplicate Pester selection.'
-    }
-    $absoluteTestPaths = foreach ($name in $testPaths) {
-        if ($name -isnot [string] -or $name -cnotmatch '\A[A-Za-z0-9_.-]+\.Tests\.ps1\z') {
-            throw 'Invalid Pester filename.'
-        }
-        $path = Join-Path $repo tests $name
-        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Missing Pester suite.' }
-        $path
-    }
-
     $setupReason = 'PesterSetupFailed'
     $pesterLoader = Join-Path $PSScriptRoot 'Import-TokenForgeTestPester.ps1'
     . $pesterLoader $PesterManifest
@@ -263,7 +265,7 @@ try {
         }
     }
     $summary.failedTests = @($locations.ToArray())
-    $catalogIncomplete = $Preset -eq 'OfflineCatalog' -and (
+    $catalogIncomplete = $selection.mode -eq 'offlineCatalog' -and (
         $result.Result -ne 'Passed' -or $result.PassedCount -ne $result.TotalCount -or
         $result.Containers.Count -ne $absoluteTestPaths.Count -or
         $result.Containers.Where({ !$_.PassedCount })
@@ -276,7 +278,7 @@ try {
     } else {
         $summary.code = 'Success'
     }
-    if ($Preset -eq 'PipelineContracts') { Invoke-PipelineContracts $summary $result $exe }
+    if ($selection.mode -eq 'pipeline') { Invoke-PipelineContracts $summary $result $exe }
 } catch {
     if ($summary.code -ne 'SetupFailed') { $summary.code = 'TestsFailed' }
     if ($summary.failed -eq 0 -and $summary.containersfailed -eq 0) { $summary.failed = 1 }

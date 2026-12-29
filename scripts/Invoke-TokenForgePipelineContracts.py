@@ -12,12 +12,16 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tokenforge_lib.validation import ValidationResult, collect_tests, load_presets, python_suites
 
-SUITES = python_suites(load_presets()['pipelinePython'])
+PIPELINE_SUITES = load_presets()['pester']['PipelineContracts']['python']
+SUITES = python_suites([row['file'] for row in PIPELINE_SUITES])
+if any(row['native'] not in ('catalog', 'inherit') for row in PIPELINE_SUITES):
+    raise ValueError('Invalid Python pipeline fixture')
+CATALOG_SUITES = {row['file'] for row in PIPELINE_SUITES if row['native'] == 'catalog'}
 
 
 def run_suite(name, catalog_native=None):
     # Test modules can read the executable at import time or in a test.
-    use_catalog = catalog_native and name in ('PublicCatalogPublication.test.py', 'CatalogReviewStaging.test.py')
+    use_catalog = catalog_native and name in CATALOG_SUITES
     environment = patch.dict(os.environ, TOKENFORGE_TEST_NATIVE=catalog_native) if use_catalog else nullcontext()
     with environment:
         return _run_suite(name)

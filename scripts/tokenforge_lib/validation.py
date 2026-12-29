@@ -14,7 +14,8 @@ def python_suites(files):
     if not isinstance(files, list) or not files:
         raise ValueError("Expected a nonempty Python suite list")
     for name in files:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+\.test\.py", name) or not (TESTS / name).is_file():
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.test\.py", name)
+                or not (TESTS / name).is_file()):
             raise ValueError("Invalid or missing Python suite")
     if len(set(files)) != len(files):
         raise ValueError("Duplicate Python suite")

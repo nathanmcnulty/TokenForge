@@ -46,10 +46,26 @@ exit 1
   $discovery=Get-Content "$PSScriptRoot/../.github/workflows/discovery.yml" -Raw
   $discovery|Should -Match '(?s)\n  push:\n    needs:.*?\n    if: \$\{\{ false \}\}'
  }
- It 'ships current recovery guides and the standalone synthetic smoke with the native package' {
-  $builder=Get-Content "$PSScriptRoot/../scripts/Build-TokenForgeNative.ps1" -Raw
-  foreach($name in @('Get-TokenForgeCollectorStatus.ps1','Invoke-TokenForgeDiscoveryRun.ps1','Invoke-TokenForgeInventory.ps1','TokenForgeDiscoveryCandidate.ps1','Test-TokenForgeOfflinePackage.ps1','goal1-collector.md','goal1-export.md','goal2-change-reports.md','goal4-bounded-refresh.md','goal6-operator-runbook.md')){
-   $builder|Should -Match ([regex]::Escape($name))
+ It 'stages the supported operator files and excludes worker scripts for <Package>' -ForEach @(
+  @{Package='Native';Docs=''}
+  @{Package='Module';Docs='docs/'}
+ ) {
+  $repo=Split-Path $PSScriptRoot -Parent
+  . "$repo/scripts/Copy-TokenForgePackageSource.ps1"
+  $stage=Join-Path $TestDrive $Package
+  Copy-TokenForgePackageFiles -Package $Package -SourceRoot $repo -DestinationRoot $stage
+  foreach($name in @('Get-TokenForgeCollectorStatus.ps1','Invoke-TokenForgeDiscoveryRun.ps1','Invoke-TokenForgeInventory.ps1','TokenForgeDiscoveryCandidate.ps1','Test-TokenForgeOfflinePackage.ps1')){
+   Test-Path -LiteralPath "$stage/scripts/$name" -PathType Leaf | Should -BeTrue
   }
+  foreach($name in @('goal1-collector.md','goal1-export.md','goal2-change-reports.md','goal4-bounded-refresh.md','goal6-operator-runbook.md','native-profile-validation-2026-10-10.json')){
+   (Get-FileHash -LiteralPath "$stage/$Docs$name").Hash | Should -BeExactly (Get-FileHash -LiteralPath "$repo/docs/$name").Hash
+  }
+  Test-Path "$stage/scripts/Invoke-TokenForgeLiveComparison.ps1" | Should -Be ($Package -eq 'Module')
+  Test-Path "$stage/examples/catalog/applications.json" | Should -Be ($Package -eq 'Native')
+  Test-Path "$stage/scripts/Invoke-TokenForgeCiDiscovery.ps1" | Should -BeFalse
+  Test-Path "$stage/scripts/Invoke-TokenForgeSealer.ps1" | Should -BeFalse
+  Test-Path "$stage/docs/archive/receipts" | Should -BeFalse
+  $readme=if($Package -eq 'Native'){'docs/native-cli.md'}else{'README.md'}
+  (Get-FileHash "$stage/README.md").Hash | Should -BeExactly (Get-FileHash "$repo/$readme").Hash
  }
 }

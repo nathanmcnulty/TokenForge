@@ -1,7 +1,10 @@
 """Exercise the shared helpers and catalog import boundaries directly."""
 
+import ast
 from contextlib import redirect_stderr
 from io import StringIO
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,23 +17,44 @@ from tokenforge_lib import catalog_quality, fs_safe, json_io
 
 
 class SharedLibraryTests(unittest.TestCase):
-    def test_quality_modules_load_without_a_publisher_and_share_one_instance(self):
+    def test_no_dynamic_imports_of_sibling_commands(self):
+        commands = {path.stem for path in SCRIPTS.glob('*-*.py')}
+        for path in SCRIPTS.rglob('*.py'):
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+            for call in ast.walk(tree):
+                if not isinstance(call, ast.Call):
+                    continue
+                function = call.func
+                name = getattr(function, 'attr', getattr(function, 'id', None))
+                if name not in {'import_module', '__import__', 'run_path', 'spec_from_file_location', 'load_script'}:
+                    continue
+                for arg in ast.walk(call):
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        self.assertNotIn(Path(arg.value).stem, commands, f'{path.name}:{call.lineno}')
+
+    def test_shared_modules_load_without_command_entry_points(self):
         subprocess.run([sys.executable, '-IB', '-c', """
 import sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from importlib import import_module
-from tokenforge_lib.json_io import load_script
-
-name = 'Publish-TokenForgePublicCatalog'
-load_script('Test-TokenForgeCatalogQuality')
-load_script('Report-TokenForgeCatalogEvidenceQuality')
-assert name not in sys.modules
-publisher = load_script(name + '.py')
-assert load_script(name) is import_module(name) is sys.modules[name] is publisher
-assert load_script('Stage-TokenForgePublicCatalogUpdate').publisher is publisher
-assert load_script('Invoke-TokenForgeLabCatalogPublication').publisher is publisher
-assert load_script('Invoke-TokenForgePublicCatalogIngestion').publisher is publisher
+from tokenforge_lib import catalog_diff, catalog_quality, signin_reports
+commands = {p.stem for p in Path(sys.argv[1]).glob('*-*.py')}
+assert not commands.intersection(sys.modules), commands.intersection(sys.modules)
 """, str(SCRIPTS)], check=True)
+
+    def test_isolated_public_canary_uses_the_shared_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp, 'staged')
+            command = [sys.executable, '-I', '-B', SCRIPTS / 'New-TokenForgePublicCanary.py']
+            env = dict(os.environ, GITHUB_SHA='a' * 40, GITHUB_RUN_ID='17', GITHUB_RUN_ATTEMPT='2')
+            subprocess.run([*command, staged], env=env, cwd=tmp, check=True)
+            fixture = SCRIPTS.parent / 'tests/fixtures/publication'
+            self.assertEqual({p.name for p in staged.iterdir()},
+                             {p.name for p in (fixture / 'public-canary').iterdir()})
+            manifest = json.loads((staged / 'manifest.json').read_bytes())
+            self.assertEqual(manifest['SourceCommit'], env['GITHUB_SHA'])
+            self.assertEqual(manifest['ProducerRunId'], '17')
+            self.assertEqual(manifest['ProducerAttempt'], '2')
 
     def test_strict_json_and_content_pins(self):
         for raw in (b'{"a":{"x":1,"x":2}}', b'[NaN]', b'[Infinity]', b'[-Infinity]'):

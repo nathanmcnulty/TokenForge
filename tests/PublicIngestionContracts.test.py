@@ -1,9 +1,9 @@
 """Offline policy ingestion through the real catalog, delta and review entry points."""
 import hashlib
-from importlib import import_module
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -15,7 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 from tokenforge_lib.catalog_quality import SOURCES
 
-ingest = import_module('Invoke-TokenForgePublicCatalogIngestion')
+from tokenforge_lib import catalog_ingestion as ingest
 NATIVE = os.getenv('TOKENFORGE_TEST_NATIVE')
 requires_projector = unittest.skipUnless(NATIVE and shutil.which('pwsh'), 'Requires reviewed Linux package and pwsh')
 APP = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -204,7 +204,7 @@ class PublicIngestion(unittest.TestCase):
         with patch.object(sys, 'argv', args), patch.object(ingest, 'download', download), \
                 patch.object(os, 'umask'), self.assertRaises(SystemExit) as stopped:
             with patch('builtins.print'):
-                ingest.main()
+                runpy.run_path(str(SCRIPTS / 'Invoke-TokenForgePublicCatalogIngestion.py'), run_name='__main__')
         self.assertEqual(stopped.exception.code, 2)
         receipt = json.loads((self.output / 'result.json').read_bytes())
         self.assertEqual(receipt['coverageGaps'], {'microsoftApps': 'Unavailable'})

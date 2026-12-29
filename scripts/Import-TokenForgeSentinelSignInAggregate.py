@@ -2,57 +2,21 @@
 """Read a local Sentinel sign-in aggregate and compare identifiers with the pinned catalog."""
 
 import argparse
-from datetime import datetime
 import json
-import os
 from pathlib import Path
-import re
-import stat
 import subprocess
 import sys
 
-from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical, unique
+from tokenforge_lib.signin_reports import TABLE_FIELDS, read_local, require, utc_instant
+from tokenforge_offline_catalog import OfflineCatalog, app_id_is_canonical
 
 
-COMMON = {'AppId', 'ResourceIdentity', 'ResourceServicePrincipalId'}
-TABLE_FIELDS = {
-    'SigninLogs': COMMON | {'ResourceId'},
-    'AADNonInteractiveUserSignInLogs': COMMON,
-    'AADServicePrincipalSignInLogs': COMMON,
-    'AADManagedIdentitySignInLogs': COMMON,
-}
 FORMAT = 'TokenForgeSentinelSignInAggregate'
 MAX_BYTES = 8 * 1024 * 1024
 
 
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
 def require_fields(value, fields):
     require(isinstance(value, dict) and value.keys() == fields, 'Invalid aggregate fields')
-
-
-def utc_instant(value):
-    require(isinstance(value, str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', value),
-            'Use whole-second UTC bounds')
-    datetime.fromisoformat(value[:-1] + '+00:00')
-    return value
-
-
-def reject_nonstandard_number(_):
-    raise ValueError('Invalid JSON number')
-
-
-def read_input(path):
-    require(stat.S_ISREG(path.lstat().st_mode), 'Aggregate must be a regular file')
-    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
-    with os.fdopen(os.open(path, flags), 'rb') as stream:
-        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), 'Aggregate must be a regular file')
-        raw = stream.read(MAX_BYTES + 1)
-    require(len(raw) <= MAX_BYTES, 'Aggregate exceeds 8 MiB')
-    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_nonstandard_number)
 
 
 def analyze(document, catalog_commit, verified, nonverified):
@@ -115,7 +79,8 @@ def main():
     verified = catalog.partition(True)['Applications']
     nonverified = catalog.partition(False)['Applications']
     catalog.app_ids(verified, nonverified)
-    result = analyze(read_input(args.aggregate), args.catalog_commit, verified, nonverified)
+    _, document = read_local(args.aggregate, MAX_BYTES)
+    result = analyze(document, args.catalog_commit, verified, nonverified)
     print(json.dumps(result, sort_keys=True, indent=2))
 
 

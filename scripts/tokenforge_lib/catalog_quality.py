@@ -5,7 +5,8 @@ from datetime import date
 import re
 from uuid import UUID
 
-from tokenforge_lib.json_io import decode_json, load_script, sha256_bytes
+from tokenforge_lib import catalog_diff
+from tokenforge_lib.json_io import decode_json, sha256_bytes
 from tokenforge_offline_catalog import OfflineCatalog, bound_audience_review, claim_ledger, utc_timestamp
 
 SOURCE_REFS = {
@@ -161,9 +162,8 @@ def load_quality_snapshot(repo, commit):
     documents, hashes = PublicCatalogReview(repo, commit).snapshot()
     verified, excluded, _ = (doc['Applications'] for doc in documents)
     ledger = claim_ledger(verified, excluded)
-    delta = load_script('Diff-TokenForgePublicCatalog')
-    stamps = delta.pinned_sources(documents[1])
-    delta.validate_additions(stamps['microsoftApps'], ledger)
+    stamps = catalog_diff.pinned_sources(documents[1])
+    catalog_diff.validate_additions(stamps['microsoftApps'], ledger)
     return documents, hashes, ledger, stamps
 
 

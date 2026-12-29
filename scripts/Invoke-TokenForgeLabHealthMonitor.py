@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 from tokenforge_lib.fs_safe import atomic_replace_json, open_checked_file, open_dir_nofollow, single_file_info
-from tokenforge_lib.json_io import RedactedArgumentParser, load_script
+from tokenforge_lib.json_io import RedactedArgumentParser
 from tokenforge_lib.lab_state import (
     INPUT_ERRORS, ISSUES, JOB_STATUSES, count, decode_worker_json, preflight_summary, require, utc,
 )
@@ -91,9 +91,10 @@ def project(raw, code, expected):
 
 
 def observe(args):
+    # Refuse a broken installation before preflight without running reporter code here.
     try:
-        load_script(REPORTER.stem)
-    except (ImportError, SyntaxError, OSError):
+        compile(REPORTER.read_bytes(), str(REPORTER), 'exec')
+    except (SyntaxError, OSError):
         return status(['ReportFailed'])
     raw, summary, error = fresh_preflight(args)
     issues = [error] if error else []

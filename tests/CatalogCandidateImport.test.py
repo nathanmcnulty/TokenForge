@@ -13,12 +13,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-spec = importlib.util.spec_from_file_location('delta', ROOT / 'scripts/Diff-TokenForgePublicCatalog.py')
-delta = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(delta)
-spec = importlib.util.spec_from_file_location('ingestion', ROOT / 'scripts/Invoke-TokenForgePublicCatalogIngestion.py')
-ingestion = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ingestion)
+from tokenforge_lib import catalog_admission, catalog_diff as delta, catalog_ingestion as ingestion
+from tokenforge_lib import catalog_publication as publisher
+from tokenforge_lib.catalog_quality import SOURCE_REFS
+from tokenforge_offline_catalog import ISSUE_RECEIPT, claim_ledger, decode
+
 VERIFIED = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 NONVERIFIED = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 NEW = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
@@ -83,7 +82,7 @@ class CatalogCandidateTests(unittest.TestCase):
             if discovery_kind:
                 row['Records']['Discovery///']['Kind'] = 'Discovery'
         for stamp in self.nonverified['Upstream']:
-            repo, branch, path = ingestion.SOURCES[stamp['source']]
+            repo, branch, path = SOURCE_REFS[stamp['source']]
             stamp['url'] = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
         ledger = self.repo / 'applications.verified-evidence.json'
         ledger.write_text(json.dumps({'Format': 'TokenForgeVerifiedApplicationEvidence', 'SchemaVersion': 1,
@@ -120,9 +119,9 @@ class CatalogCandidateTests(unittest.TestCase):
 
         remote = self.repo / 'remote.git'
         subprocess.run(['git', 'init', '--bare', '--quiet', str(remote)], check=True)
-        self.git('push', str(remote), f'{parent}:{ingestion.publisher.DATA_REF}')
+        self.git('push', str(remote), f'{parent}:{publisher.DATA_REF}')
         self.enterContext(patch.object(subprocess, 'check_output', side_effect=mock_project))
-        self.enterContext(patch.object(ingestion.publisher, 'DATA_URL', str(remote)))
+        self.enterContext(patch.object(publisher, 'DATA_URL', str(remote)))
         self.enterContext(patch.object(ingestion, 'collect', collect))
         online = SimpleNamespace(repo=args.repo, baseline_commit=None, native=args.native,
                                  observations=None, captures=None, output=self.repo / 'online', publish=True)
@@ -131,11 +130,11 @@ class CatalogCandidateTests(unittest.TestCase):
     def test_missing_prior_discovery_metadata_cannot_sign_off_or_publish(self):
         offline, online = self.policy_fixture(discovery_kind=False)
         for args in (offline, online):
-            with self.subTest(publish=args.publish), self.assertRaises(ingestion.publisher.QualityRefused):
+            with self.subTest(publish=args.publish), self.assertRaises(publisher.QualityRefused):
                 ingestion.run(args)
             for name in ('review.json', 'candidate.json', 'result.json'):
                 self.assertFalse((args.output / name).exists())
-            self.assertEqual(ingestion.publisher.remote_tip(args.repo), offline.baseline_commit)
+            self.assertEqual(publisher.remote_tip(args.repo), offline.baseline_commit)
 
     def test_policy_ingestion_stages_only_new_public_rows_and_is_idempotent(self):
         args, online = self.policy_fixture()
@@ -155,9 +154,9 @@ class CatalogCandidateTests(unittest.TestCase):
         self.assertEqual(result['quality'], published['quality'])
         self.assertEqual(result['quality']['blocking'], {})
         self.assertTrue(result['quality']['unresolvedInherited'])
-        self.assertEqual(ingestion.publisher.remote_tip(online.repo), candidate)
+        self.assertEqual(publisher.remote_tip(online.repo), candidate)
         online.output = self.repo / 'again'
-        with patch.object(ingestion.publisher, 'publication_quality', side_effect=AssertionError):
+        with patch.object(publisher, 'publication_quality', side_effect=AssertionError):
             unchanged = ingestion.run(online)
         self.assertEqual(unchanged['status'], 'NoChange')
         self.assertNotIn('quality', unchanged)
@@ -168,7 +167,7 @@ class CatalogCandidateTests(unittest.TestCase):
         self.assertFalse(args.output.exists())
 
     def test_policy_ingestion_refuses_incomplete_and_over_limit_batches(self):
-        repo, branch, path = ingestion.SOURCES['microsoftApps']
+        repo, branch, path = SOURCE_REFS['microsoftApps']
         url = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
         claim = {'Location': url, 'SourceName': url, 'Evidence': 'PublishedEntraDocs',
                  'Name': 'Fixture application', 'IsResourceCandidate': True}
@@ -177,12 +176,12 @@ class CatalogCandidateTests(unittest.TestCase):
         batch = {f'aaaaaaaa-aaaa-aaaa-aaaa-{index:012x}': evidence for index in range(26)}
         documents = [{'Applications': {}}, {'Applications': {}}]
         with self.assertRaisesRegex(ValueError, 'incomplete'):
-            ingestion.apply_policy(documents, {'complete': False}, batch)
-        accepted, deferred = ingestion.apply_policy(documents, {'complete': True}, batch)
+            catalog_admission.apply_policy(documents, {'complete': False}, batch)
+        accepted, deferred = catalog_admission.apply_policy(documents, {'complete': True}, batch)
         self.assertEqual(accepted, {})
         self.assertEqual(set(deferred.values()), {'BatchLimitExceeded'})
         claim['Name'] = 'internal@example.test'
-        self.assertIsNone(ingestion.candidate_row(NEW, evidence))
+        self.assertIsNone(catalog_admission.candidate_row(NEW, evidence))
 
     def test_legacy_addition_and_promoted_claim_keep_their_capture_pin(self):
         url = URLS['microsoftApps']
@@ -203,7 +202,7 @@ class CatalogCandidateTests(unittest.TestCase):
                 del self.nonverified['Applications'][NEW]
                 self.verified['Applications'][NEW] = row['CatalogRecord']
             evidence = {}
-            result = delta.compare(self.nonverified, observations, lambda: delta.claim_ledger(
+            result = delta.compare(self.nonverified, observations, lambda: claim_ledger(
                 self.verified['Applications'], self.nonverified['Applications']), lambda *_: projection({}), evidence)
             self.assertTrue(result['complete'])
             self.assertEqual(evidence[NEW][0]['previousRevision'], NEW_REVISION)
@@ -229,7 +228,7 @@ class CatalogCandidateTests(unittest.TestCase):
                         ingestion.download('https://example.invalid', 5)
 
     def test_policy_name_requires_visible_text_without_format_controls(self):
-        repo, branch, path = ingestion.SOURCES['microsoftApps']
+        repo, branch, path = SOURCE_REFS['microsoftApps']
         url = f'https://raw.githubusercontent.com/{repo}/{branch}/{path}'
         for name in ('\u200b', 'A\u200bB', 'A\u202eB', '\u0300 ', '\u2800', 'A\x85B', 'é 名', 'हिन्दी', 'e\u0301'):
             with self.subTest(name=name):
@@ -237,7 +236,7 @@ class CatalogCandidateTests(unittest.TestCase):
                              Name=name, IsResourceCandidate=False)
                 evidence = [dict(source='microsoftApps', url=url, currentClaims=[claim],
                                  checkedAt=TIME, revision=NEW_REVISION, captureSha256=NEW_HASH)]
-                self.assertEqual(ingestion.candidate_row(NEW, evidence) is not None,
+                self.assertEqual(catalog_admission.candidate_row(NEW, evidence) is not None,
                                  name in ('é 名', 'हिन्दी', 'e\u0301'))
 
     def test_unchanged_stamps_skip_projection_and_ledger(self):
@@ -429,7 +428,7 @@ class CatalogCandidateTests(unittest.TestCase):
         self.assertEqual(state['cases'], {})
 
     def test_review_handoff_seeds_only_unresolved_b1_cases(self):
-        issue = delta.decode(delta.ISSUE_RECEIPT.read_bytes())
+        issue = decode(ISSUE_RECEIPT.read_bytes())
         state = delta.load_review_state(None, issue['postReviewCommit'])
         self.assertEqual(len(state['cases']), 13)
         self.assertEqual(set(state['cases']),

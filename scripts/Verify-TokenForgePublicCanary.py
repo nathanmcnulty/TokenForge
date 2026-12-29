@@ -3,13 +3,16 @@
 This premerge compatibility check cannot approve a production candidate.
 """
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tokenforge_lib.public_canary import verify_archive
 
 REPOSITORY = "nathanmcnulty/TokenForge"
 REPOSITORY_ID = 1402673320
@@ -63,15 +66,12 @@ def verify(artifact_id, output, source=None, run_id=None, attempt=None):
     digest = hashlib.sha256(original.read_bytes()).hexdigest()
     if artifact["digest"] != "sha256:" + digest:
         raise ValueError("original service digest/size mismatch")
-    spec = importlib.util.spec_from_file_location("canary", Path(__file__).with_name("New-TokenForgePublicCanary.py"))
-    canary = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(canary)
-    report = canary.verify_archive(original, output / "expected", source, run_id, attempt)
+    report = verify_archive(original, output / "expected", source, run_id, attempt)
     # Prove that a hidden suffix is refused before any signing step can run.
     changed = output / "tampered.zip"
     changed.write_bytes(original.read_bytes() + b"SYNTHETIC_METADATA_MARKER")
     try:
-        canary.verify_archive(changed, output / "negative-expected", source, run_id, attempt)
+        verify_archive(changed, output / "negative-expected", source, run_id, attempt)
     except ValueError:
         report["HiddenSuffixRejected"] = True
     else:

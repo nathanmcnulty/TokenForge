@@ -32,8 +32,10 @@ class AppIdBatchReview(unittest.TestCase):
         scripts = self.path / 'scripts'
         scripts.mkdir()
         self.tool = Path(shutil.copyfile(TOOL, scripts / TOOL.name))
-        for name in ('tokenforge_offline_catalog.py', 'tokenforge_public_membership.py', 'Diff-TokenForgePublicCatalog.py'):
+        for name in ('tokenforge_offline_catalog.py', 'tokenforge_public_membership.py'):
             shutil.copyfile(TOOL.parent / name, scripts / name)
+        shutil.copytree(TOOL.parent / 'tokenforge_lib', scripts / 'tokenforge_lib',
+                        ignore=shutil.ignore_patterns('__pycache__'))
         docs = self.path / 'docs'
         docs.mkdir()
         write_json(docs / 'discovery-coverage-issue-151.json', {

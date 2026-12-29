@@ -1,10 +1,10 @@
 import base64
 from datetime import datetime, timezone
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import sqlite3
 import subprocess
@@ -17,9 +17,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
-spec = importlib.util.spec_from_file_location('lab', SCRIPTS / 'Invoke-TokenForgeLabAppIdReview.py')
-lab = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lab)
+from tokenforge_lib import appid_review_inputs, lab_appid_readback as readback_tool, lab_appid_review as lab, lab_files
 APP = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 SECOND = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
 THIRD = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
@@ -63,7 +61,7 @@ class LabReviewTests(unittest.TestCase):
                               'updated_at': '2026-07-01T12:00:00Z', 'body': '<!-- tokenforge-signin-review:v3 -->\n' +
                               '\n'.join(f'- `{app}` | sign-in | audience unknown | publisher unknown'
                                         for app in (APP, SECOND))}}
-        self.enterContext(patch.object(lab, 'read_queue', return_value=snapshot))
+        self.enterContext(patch.object(readback_tool, 'read_queue', return_value=snapshot))
         self.enterContext(patch.object(lab, 'current_catalog', return_value=('1' * 40, set())))
         self.clock = self.enterContext(patch.object(lab, 'datetime'))
         self.clock.now.return_value = datetime(2026, 7, 1, 12, tzinfo=timezone.utc)
@@ -88,10 +86,10 @@ class LabReviewTests(unittest.TestCase):
         file.touch(mode=0o600)
         os.utime(file, (now, now - 86401))
 
-        with lab.worker_lock(self.state), self.assertRaises(BlockingIOError):
+        with lab_files.worker_lock(self.state), self.assertRaises(BlockingIOError):
             lab.run(args)
         self.assertTrue(stale.exists())
-        with patch.object(lab, 'read_queue', side_effect=OSError), self.assertRaises(OSError):
+        with patch.object(readback_tool, 'read_queue', side_effect=OSError), self.assertRaises(OSError):
             lab.run(args)
         self.assertFalse(stale.exists())
         for path in (recent, other, public, link):
@@ -109,16 +107,16 @@ class LabReviewTests(unittest.TestCase):
             self.assertFalse(path.exists())
             raise InterruptedError()
 
-        with patch.object(lab.os, 'replace', side_effect=interrupt), self.assertRaises(InterruptedError):
-            lab.write_json(path, {'rows': []})
+        with patch.object(os, 'replace', side_effect=interrupt), self.assertRaises(InterruptedError):
+            lab_files.write_json(path, {'rows': []})
         self.assertEqual(list(self.state.iterdir()), [])
-        with patch.object(lab.os, 'fsync', side_effect=OSError()), self.assertRaises(OSError):
-            lab.write_json(path, {'rows': []})
+        with patch.object(os, 'fsync', side_effect=OSError()), self.assertRaises(OSError):
+            lab_files.write_json(path, {'rows': []})
         self.assertEqual(list(self.state.iterdir()), [])
-        digest = lab.write_json(path, {'rows': []})
+        digest = lab_files.write_json(path, {'rows': []})
         self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
         with self.assertRaises(FileExistsError):
-            lab.write_json(path, {})
+            lab_files.write_json(path, {})
         self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
 
     def test_registration_rotates_independently_of_lookup_order(self):
@@ -132,7 +130,7 @@ class LabReviewTests(unittest.TestCase):
                              {'appId': SECOND, 'outcome': 'CreationRefused' if SECOND in registration_ids
                               else 'Missing', 'audience': None}], 'failure': None}
 
-        with patch.object(lab, 'readback', side_effect=readback):
+        with patch.object(readback_tool, 'readback', side_effect=readback):
             for day in (1, 8, 15):
                 self.clock.now.return_value = self.clock.now.return_value.replace(day=day)
                 lab.run(args)
@@ -141,15 +139,15 @@ class LabReviewTests(unittest.TestCase):
 
     def test_marker_survives_receipt_failure(self):
         args = self.batch()
-        write = lab.write_json
+        write = lab_files.write_json
 
         def fail_draft(path, data, **options):
             if path.name == 'reviewed-draft.json':
                 raise OSError('disk full')
             return write(path, data, **options)
 
-        with (patch.object(lab, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}),
-              patch.object(lab, 'write_json', side_effect=fail_draft), self.assertRaises(OSError)):
+        with (patch.object(readback_tool, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}),
+              patch.object(lab_files, 'write_json', side_effect=fail_draft), self.assertRaises(OSError)):
             lab.run(args)
         self.assertTrue((self.state / 'registration-pending.json').exists())
 
@@ -164,7 +162,7 @@ class LabReviewTests(unittest.TestCase):
                                       else sqlite3.SQLITE_OK)
             return connection
 
-        with (patch.object(lab, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}),
+        with (patch.object(readback_tool, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}),
               patch.object(sqlite3, 'connect', side_effect=refuse_commit), self.assertRaises(sqlite3.Error)):
             lab.run(args)
         self.assertTrue((self.state / 'registration-pending.json').exists())
@@ -175,7 +173,7 @@ class LabReviewTests(unittest.TestCase):
 
         def interrupt(cmd, **kwargs):
             path = Path(cmd[-1]).with_name('row-0.json')
-            lab.write_json(path, row)
+            lab_files.write_json(path, row)
             raise subprocess.TimeoutExpired(cmd, 540)
 
         with patch.object(subprocess, 'run', side_effect=interrupt):
@@ -189,7 +187,7 @@ class LabReviewTests(unittest.TestCase):
             self.assertEqual(receipt['issueSha256'], hashlib.sha256((run / 'issue.json').read_bytes()).hexdigest())
             self.assertEqual(lab.run(args)['status'], 'NoWork')
         self.clock.now.return_value = self.clock.now.return_value.replace(hour=18)
-        with patch.object(lab, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}) as transport:
+        with patch.object(readback_tool, 'readback', return_value={'rows': [], 'failure': 'LookupFailed'}) as transport:
             lab.run(args)
             self.assertEqual(transport.call_args.args[2], [SECOND])
 
@@ -198,10 +196,10 @@ class LabReviewTests(unittest.TestCase):
         row = {'appId': APP, 'outcome': 'OwnerUnavailable', 'audience': None}
 
         def interrupt(cmd, **kwargs):
-            lab.write_json(Path(cmd[-1]).with_name('row-0.json'), row)
+            lab_files.write_json(Path(cmd[-1]).with_name('row-0.json'), row)
             raise subprocess.TimeoutExpired(cmd, 540)
 
-        with (patch.object(lab, 'readback', return_value={'rows': [
+        with (patch.object(readback_tool, 'readback', return_value={'rows': [
                 row, {'appId': SECOND, 'outcome': 'Missing', 'audience': None}], 'failure': None})):
             lab.run(args)
         self.clock.now.return_value = self.clock.now.return_value.replace(day=8)
@@ -210,7 +208,7 @@ class LabReviewTests(unittest.TestCase):
             self.assertTrue(result['registrationBlocked'])
             self.assertTrue((self.state / 'registration-pending.json').exists())
             with self.assertRaisesRegex(ValueError, 'Unexpected AppId'):
-                lab.readback(self.state, self.config, [SECOND, APP])
+                readback_tool.readback(self.state, self.config, [SECOND, APP])
 
     def test_cron_only_prints_allowlisted_phase(self):
         safe = b'Lab AppId verification stopped during IdentityBinding. Details suppressed.\nAADSTS12345\n'
@@ -220,7 +218,7 @@ class LabReviewTests(unittest.TestCase):
             with (patch.object(sys, 'argv', ['worker', '--config', '.', '--repo', '.', '--state-dir', '.']),
                   patch.dict(os.environ, {}, clear=True), patch.object(lab, 'run', side_effect=error),
                   patch.object(os, 'umask'), patch('sys.stderr.write') as output, self.assertRaises(SystemExit)):
-                lab.main()
+                runpy.run_path(str(SCRIPTS / 'Invoke-TokenForgeLabAppIdReview.py'), run_name='__main__')
             message = output.call_args.args[0]
             self.assertEqual('IdentityBinding' in message, allowed)
             self.assertNotIn('private', message)
@@ -238,17 +236,17 @@ class LabReviewTests(unittest.TestCase):
         microsoft = {'appId': APP, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMultipleOrgs'}
         missing = {'appId': SECOND, 'outcome': 'Missing', 'audience': None}
         later = {'appId': THIRD, 'outcome': 'Missing', 'audience': None}
-        with (patch.object(lab, 'read_queue', return_value=snapshot),
+        with (patch.object(readback_tool, 'read_queue', return_value=snapshot),
               patch.object(lab, 'current_catalog', return_value=('1' * 40, set())),
               patch.object(lab, 'datetime') as clock,
-              patch.object(lab, 'readback', side_effect=[{'rows': [microsoft], 'failure': 'LookupFailed'},
+              patch.object(readback_tool, 'readback', side_effect=[{'rows': [microsoft], 'failure': 'LookupFailed'},
                                                        {'rows': [later], 'failure': None},
                                                        {'rows': [missing], 'failure': None}]) as transport):
             clock.now.return_value = datetime(2026, 7, 1, 12, tzinfo=timezone.utc)
             first = lab.run(args)
             self.assertEqual((first['status'], first['lookedUp']), ('Partial', 1))
             draft = self.state / first['run'] / 'reviewed-draft.json'
-            admitted = lab.review.read_reviewed(json.loads(draft.read_text()), 151)
+            admitted = appid_review_inputs.read_reviewed(json.loads(draft.read_text()), 151)
             self.assertEqual({row['outcome'] for row in admitted.values()}, {'MicrosoftOwner', 'Audience'})
             self.assertEqual(lab.run(args)['status'], 'Complete')
             self.assertEqual(lab.run(args)['status'], 'NoWork')
@@ -259,10 +257,10 @@ class LabReviewTests(unittest.TestCase):
 
     def test_mismatched_appid_and_inapplicable_audience_are_refused(self):
         with self.assertRaisesRegex(ValueError, 'Unexpected AppId'):
-            lab.validate_rows({'rows': [{'appId': SECOND, 'outcome': 'MicrosoftOwner',
+            readback_tool.validate_rows({'rows': [{'appId': SECOND, 'outcome': 'MicrosoftOwner',
                                           'audience': None}], 'failure': None}, [APP])
         with self.assertRaisesRegex(ValueError, 'Unexpected AppId'):
-            lab.validate_rows({'rows': [{'appId': APP, 'outcome': 'Missing',
+            readback_tool.validate_rows({'rows': [{'appId': APP, 'outcome': 'Missing',
                                           'audience': 'AzureADMyOrg'}], 'failure': None}, [APP])
 
     def test_uncertain_registration_blocks_writes_after_restart_but_not_reads(self):
@@ -284,9 +282,9 @@ class LabReviewTests(unittest.TestCase):
             self.assertEqual(selected, [SECOND])
             return {'rows': [{'appId': SECOND, 'outcome': 'Missing', 'audience': None}], 'failure': None}
 
-        with (patch.object(lab, 'read_queue', return_value=snapshot),
+        with (patch.object(readback_tool, 'read_queue', return_value=snapshot),
               patch.object(lab, 'current_catalog', return_value=('1' * 40, set())),
-              patch.object(lab, 'readback', side_effect=readback)):
+              patch.object(readback_tool, 'readback', side_effect=readback)):
             self.assertTrue(lab.run(args)['registrationBlocked'])
             self.assertTrue(lab.run(args)['registrationBlocked'])
             self.assertEqual(lab.run(args), {'status': 'NoWork', 'lookedUp': 0, 'registrationBlocked': True})
@@ -301,9 +299,9 @@ class LabReviewTests(unittest.TestCase):
         args = SimpleNamespace(config=config, state_dir=self.state, repo='unused', limit=1)
         unpinned = {key: value for key, value in self.config.items() if key != 'principalId'}
         config.write_text(json.dumps(unpinned))
-        with (patch.object(lab, 'read_queue', return_value=snapshot),
+        with (patch.object(readback_tool, 'read_queue', return_value=snapshot),
               patch.object(lab, 'current_catalog', return_value=('1' * 40, set())),
-              patch.object(lab, 'readback', return_value={'rows': [{'appId': APP, 'outcome': 'Missing',
+              patch.object(readback_tool, 'readback', return_value={'rows': [{'appId': APP, 'outcome': 'Missing',
                                                                   'audience': None}], 'failure': None}) as transport):
             self.assertEqual(lab.run(args)['lookedUp'], 1)
             config.write_text(json.dumps(self.config | {'registrationLimit': 1, 'registrationClientId': MICROSOFT}))
@@ -314,13 +312,13 @@ class LabReviewTests(unittest.TestCase):
         config = self.state / 'config.json'
         config.touch(mode=0o600)
         config.write_text(json.dumps(self.config))
-        self.assertEqual(lab.load_config(config)['clientId'], THIRD)
+        self.assertEqual(lab_files.load_config(config)['clientId'], THIRD)
         for key in ('principalName', 'portalModulePath', 'dependencyLockPath'):
             changed = dict(self.config)
             changed.pop(key)
             config.write_text(json.dumps(changed))
             with self.assertRaisesRegex(ValueError, 'Unexpected configuration fields'):
-                lab.load_config(config)
+                lab_files.load_config(config)
 
     @unittest.skipUnless(shutil.which('pwsh'), 'PowerShell required')
     def test_powershell_binds_identity_before_exact_readback(self):
@@ -430,19 +428,19 @@ Export-ModuleMember -Function Invoke-TokenForgeGraph
             token_file.write_text(jwt(claims))
 
         token()
-        rows = lab.readback(self.state, self.config, [APP])
-        self.assertEqual(lab.validate_rows(rows, [APP]),
+        rows = readback_tool.readback(self.state, self.config, [APP])
+        self.assertEqual(readback_tool.validate_rows(rows, [APP]),
                          [{'appId': APP, 'outcome': 'MicrosoftOwner', 'audience': 'AzureADMyOrg'}])
 
         with self.subTest('abrupt exit after first lookup'):
-            self.assertEqual(lab.readback(self.state, self.config, [APP, SECOND]),
+            self.assertEqual(readback_tool.readback(self.state, self.config, [APP, SECOND]),
                              dict(rows, failure='LookupFailed'))
 
         self.config.pop('principalId')
-        self.assertEqual(lab.readback(self.state, self.config, [APP]), rows)
+        self.assertEqual(readback_tool.readback(self.state, self.config, [APP]), rows)
         self.config['principalName'] = 'other@example.test'
         with self.assertRaises(subprocess.CalledProcessError):
-            lab.readback(self.state, self.config, [APP])
+            readback_tool.readback(self.state, self.config, [APP])
         self.config['principalName'] = 'fixture@example.test'
         self.config['principalId'] = SECOND
 
@@ -451,32 +449,32 @@ Export-ModuleMember -Function Invoke-TokenForgeGraph
                        {'scp': 'User.Read Application.Read.All Mail.Read'}):
             token(**claims)
             with self.assertRaises(subprocess.CalledProcessError) as error:
-                lab.readback(self.state, self.config, [APP])
+                readback_tool.readback(self.state, self.config, [APP])
             self.assertIn(b'IdentityBinding', error.exception.stderr)
             self.assertEqual(error.exception.stdout, b'')
 
         token()
         self.config['tenantId'] = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
         with self.assertRaises(subprocess.CalledProcessError) as error:
-            lab.readback(self.state, self.config, [APP])
+            readback_tool.readback(self.state, self.config, [APP])
         self.assertIn(b'IdentityBinding', error.exception.stderr)
         self.assertEqual(error.exception.stdout, b'')
 
         self.config.update(tenantId=APP, registrationLimit=1, registrationClientId=MICROSOFT)
         token(missing=True)
-        self.assertEqual(lab.readback(self.state, self.config, [APP])['rows'][0]['outcome'], 'Missing')
+        self.assertEqual(readback_tool.readback(self.state, self.config, [APP])['rows'][0]['outcome'], 'Missing')
         with self.assertRaises(subprocess.CalledProcessError) as error:
-            lab.readback(self.state, self.config, [APP], [APP])
+            readback_tool.readback(self.state, self.config, [APP], [APP])
         self.assertIn(b'IdentityBinding', error.exception.stderr)
         token(appid=MICROSOFT, scp='User.Read Application.ReadWrite.All', missing=True)
-        self.assertEqual(lab.readback(self.state, self.config, [APP], [APP]), rows)
+        self.assertEqual(readback_tool.readback(self.state, self.config, [APP], [APP]), rows)
         token(appid=MICROSOFT, scp='User.Read Application.ReadWrite.All', missing=True, uncertain=True)
-        self.assertEqual(lab.readback(self.state, self.config, [APP], [APP]),
+        self.assertEqual(readback_tool.readback(self.state, self.config, [APP], [APP]),
                          {'failure': 'RegistrationUncertain', 'rows': []})
         token(appid=MICROSOFT, scp='User.Read Application.ReadWrite.All', missing=True, refused=True)
-        refused = lab.readback(self.state, self.config, [APP], [APP])
-        refusal_rows = lab.validate_rows(refused, [APP])
-        draft = lab.draft_records(refusal_rows, 'a' * 64, '2026-07-01')
+        refused = readback_tool.readback(self.state, self.config, [APP], [APP])
+        refusal_rows = readback_tool.validate_rows(refused, [APP])
+        draft = readback_tool.draft_records(refusal_rows, 'a' * 64, '2026-07-01')
         self.assertEqual([(row['outcome'], row['source']) for row in draft],
                          [('Inconclusive', 'CreationRefusal')])
 
@@ -484,7 +482,7 @@ Export-ModuleMember -Function Invoke-TokenForgeGraph
         lock['dependencies']['M365Internals']['treeSha256'] = '0' * 64
         Path(self.config['dependencyLockPath']).write_text(json.dumps(lock))
         with self.assertRaises(subprocess.CalledProcessError) as error:
-            lab.readback(self.state, self.config, [APP])
+            readback_tool.readback(self.state, self.config, [APP])
         self.assertIn(b'Configuration', error.exception.stderr)
         self.assertEqual(error.exception.stdout, b'')
 

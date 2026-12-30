@@ -558,6 +558,8 @@ def check_help(snapshot):
         (("search", *options, "--" + private, private), unrecognized),
         (("get", *options, "--name"), unrecognized),
         (("search", *missing_snapshot, "--revision", private), invalid_revision),
+        (("search", *missing_snapshot, "--revision", private, "--page", "1", "--offset", "0"),
+         "Use --page or --table without --offset"),
         (("mcp", *missing_snapshot, "--revision", private.ljust(40, "0")), invalid_revision),
         (("mcp", *options, "--authorized-client-id", private), "requires a non-empty GUID"),
         (("mcp", *options, "--" + private), "MCP accepts"),
@@ -588,6 +590,23 @@ def check_help(snapshot):
     print("CLI help, redacted JSON argument errors, synthetic lookup and MCP startup passed.")
 
 
+def check_public_pages(snapshot, ids):
+    for page in (1, 2, 83, 84):
+        start = (page - 1) * 25
+        raw = run(snapshot, "search", "--projection", "compact", "--page", str(page))
+        assert raw == run(snapshot, "search", "--projection", "compact", "--offset", str(start))
+        rows = [row["AppId"] for row in json.loads(raw)["Applications"]]
+        table = run(snapshot, "search", "--table", "--page", str(page)).decode().splitlines()
+        assert PIN in table[0] and "caller-labelled" in table[0]
+        shown = [line[:36] for line in table[3:] if not line.startswith("Next:")]
+        assert shown == rows == ids[start:start + 25]
+        if page < 83:
+            assert table[-1].startswith(f"Next: --page {page + 1} ")
+        if page == 84:
+            assert "Last page: --page 83" in table[1]
+        print(f"Verified page {page}: {len(rows)} rows matched offset JSON and unpaged IDs")
+
+
 def check():
     git_env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     with tempfile.TemporaryDirectory() as directory:
@@ -610,6 +629,8 @@ def check():
             assert result["CatalogRevision"] == PIN
             assert result["Count"] == len(ids) == len(set(ids)) == count
             assert ids == sorted(ids)
+            if not options:
+                check_public_pages(snapshot, ids)
             verified = [row for row in results if row["Partition"] == "Verified"]
             assert {row["AppId"]: row["VerificationEvidence"] for row in verified} == expected
             other = {row["AppId"] for row in results if row["Partition"] == "NonVerified"}

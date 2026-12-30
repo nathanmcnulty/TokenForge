@@ -122,6 +122,27 @@ This rehearsal covers side-by-side activation with synthetic data. It leaves
 in-place migrations, live accounts, other platforms, hosted checks, signing
 and publication unverified.
 
+## Record the candidate evidence
+
+From the candidate checkout with the public Git objects at
+`ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62`, run the full search test
+against the extracted Linux executable. The rehearsal uses synthetic data
+and its temporary Git index has no public catalog history.
+
+```bash
+python3 -IB tests/PublishedCatalogSearch.test.py "$extracted/tokenforge"
+```
+
+Keep the output for pages 1, 2, 83 and 84 (25, 25, 16 and 0 verified rows)
+with the rehearsal report. The test compares table IDs with the unpaged
+results and numbered compact JSON with offset JSON byte for byte.
+Record the actual SDK, PowerShell, Pester and Python versions, both sets
+of artifact pins, the tool revision and hashes, and any supplemental retries.
+Follow [evidence retention](evidence-retention.md) to record the bundle
+name and the SHA-256 digests of the report and `SHA256SUMS`.
+
+## Test the driver
+
 Run `python3 -I -B tests/LinuxReleaseQualification.test.py` without package
 inputs. The export test verifies an independent Git root and index with
 ignored archive members included and later generated files excluded.

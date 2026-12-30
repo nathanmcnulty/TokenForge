@@ -519,13 +519,8 @@ internal static class NativeCatalogMcpServer
                     ? catalog.SearchCompact(exact, 0, 1).Applications[0]
                     : catalog.Search(exact, 0, 1).Applications[0];
             }
-            return new
-            {
-                SchemaVersion = 1, CatalogRevision = catalog.Revision, Count = ids.Length,
-                args.Offset, args.PageSize,
-                NextOffset = args.Offset < ids.Length - length ? args.Offset + length : (int?)null,
-                Applications = applications
-            };
+            return NativePublishedCatalogCommand.Page(1, catalog.Revision, ids.Length,
+                applications, args.Offset, args.PageSize);
         }
     }
 

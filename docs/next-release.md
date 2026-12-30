@@ -1,17 +1,12 @@
 # Next release notes and operator guide
 
-**Unreleased · Linux x64 offline release candidate.** These notes cover #397 through #455
+**Unreleased · Linux x64 offline release candidate.** These notes cover #397 through #457
 in first-parent order. Windows x64 and macOS arm64 checks apply to earlier revisions. Use the
 [release verification guide](native-releases.md) for published assets. Check
 any signature or provenance against the exact asset and source. A local
 checksum alone cannot authenticate a build.
 
 ## What changes for operators
-
-After the Linux qualification at `c3945bf`, the native CLI added
-`catalog search --table` and one-based `--page` for browsing. See the
-[two-page example](getting-started.md#find-the-right-id-and-inspect-its-evidence).
-The qualified archive predates these options.
 
 | Merges | What to watch for |
 | --- | --- |
@@ -39,12 +34,15 @@ The qualified archive predates these options.
 | #449–#452 | PowerShell projects published JSON through the compiled converter. Private audits reject malformed surrogate escapes. Keep the complete Python review kit together when moving it to another machine. Historical guides and receipts moved under `docs/archive/`. |
 | #453–#454 | Catalog reports attribute source revisions. Package selection and local validation now use shared lists. Malformed offline test settings fail before collection. |
 | #455 | For a failed catalog check, inspect `.reason` in Python or `$_.Exception.Data['Reason']` in PowerShell. [Missing and invalid input recovery](a1-catalog-search.md) retains the general `OperationFailed` code. |
+| #456 | The Linux rehearsal indexes pristine source exports before the package staging tests run. |
+| #457 | Browse with `catalog search --table` and one-based `--page`. JSON remains the default. See the [two-page example](getting-started.md#find-the-right-id-and-inspect-its-evidence). |
 
-## Linux x64 candidate after #455
+## Linux x64 candidate after #457
 
 Use the [installed qualification receipt](linux-installed-catalog-qualification.md)
-for the four artifacts built from `c3945bf`. The Linux archive below is the
-earlier baseline. The platform checks below apply only to the listed files.
+for the four artifacts built from `8e888bf` and the rollback baseline at
+`c3945bf`. Both report 0.48.0. The older checks below apply only to
+their listed files.
 
 ## Local package checks on 2026-12-29
 

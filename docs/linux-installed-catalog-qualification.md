@@ -1,5 +1,49 @@
 # Linux x64 installed catalog qualification
 
+## 2026-12-30 installed checks for `8e888bfc837ff3f60469ff4b75e3b036ca12097f`
+
+This unsigned Linux x64 candidate includes the [two-page catalog search
+walkthrough](getting-started.md#find-the-right-id-and-inspect-its-evidence).
+The baseline was the four candidate files in the December 29 entry below
+at `c3945bf82c03b8ef687f67791ebb054f8908d5ff`. Both native builds report
+0.48.0. Use the source revision and SHA-256 to select the right archive.
+
+| Candidate file | SHA-256 |
+| --- | --- |
+| `TokenForge-0.48.0-linux-x64.tar.gz` | `39d93ba8edf0e104ffc6e008a3d530e496d85f2453e56dd9d9a79f5a8f21e505` |
+| `TokenForge-0.48.0.zip` | `9f20a46b3121478ee93be669ecd075ea53d5d4616102f8404ee90921358025fa` |
+| `tokenforge_catalog-0.1.0-py3-none-any.whl` | `3fd5eb780ac774130184833840cf5b5be390f448f8dfe6972ee14b38053f48f9` |
+| `TokenForge.Catalog.0.0.0-local.nupkg` | `ff9b2ebe4928baadc0013372035fba783730c2d9f356630e0f231f08348fcf7b` |
+
+The CLI, stdio MCP server, PowerShell ZIP, Python wheel and NuGet consumer
+passed caller-labelled, trusted and tamper-refusal checks. All 12 rehearsal
+steps passed. OfflineCatalog passed 53 tests and ReleaseReadiness passed 103
+with no failures or skips. Activation, upgrade and rollback used the same
+manifest. Rollback restored the baseline executable digest. The driver
+rechecked both tools and all eight archives.
+
+The extracted package passed 15 bootstrap and SQLite tests, 33 synthetic
+operator checks and the packaged walkthrough. At public catalog revision
+`ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62`, 2,066 of 5,500 entries were
+verified. With 25 rows per page, pages 1, 2, 83 and 84 returned 25, 25,
+16 and 0 rows. Table IDs matched the unpaged list and numbered compact
+JSON matched offset JSON byte for byte. The archived executable repeated
+these results after storage verification.
+
+For replay, use `docs/linux-release-qualification.md` at the candidate
+commit and bundle `2026-12-30-8e888bf-linux-release`. The SDK, PowerShell,
+Pester and Python versions and the driver and helper digests match the
+December 29 entry.
+
+| Evidence file | SHA-256 |
+| --- | --- |
+| `readiness.json` | `8879000b054a12815c952398ee6375bb097366bb186c6b63ed403df6dadebd27` |
+| `SHA256SUMS` | `8c2e90e8791f8128ff5fb5b14bdede663515c20398023df4ef419e9a330fe7f2` |
+
+This covers local side-by-side installs only. In-place upgrades, live
+accounts, other platforms, hosted checks, signing and publication remain
+outside this rehearsal.
+
 ## 2026-12-29 installed checks for `c3945bf82c03b8ef687f67791ebb054f8908d5ff`
 
 The offline rehearsal compared these unsigned Linux x64 files with the baseline at

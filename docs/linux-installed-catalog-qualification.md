@@ -4,8 +4,8 @@
 
 This unsigned Linux x64 candidate includes the [two-page catalog search
 walkthrough](getting-started.md#find-the-right-id-and-inspect-its-evidence).
-The baseline was the four candidate files in the December 29 entry below
-at `c3945bf82c03b8ef687f67791ebb054f8908d5ff`. Both native builds report
+For rollback we used the December 29 candidate set built from
+`c3945bf82c03b8ef687f67791ebb054f8908d5ff`. Both native builds report
 0.48.0. Use the source revision and SHA-256 to select the right archive.
 
 | Candidate file | SHA-256 |
@@ -24,11 +24,17 @@ rechecked both tools and all eight archives.
 
 The extracted package passed 15 bootstrap and SQLite tests, 33 synthetic
 operator checks and the packaged walkthrough. At public catalog revision
-`ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62`, 2,066 of 5,500 entries were
-verified. With 25 rows per page, pages 1, 2, 83 and 84 returned 25, 25,
+`ec3d72d75241c69bb9ca46528b32a1e7fd2a0b62`, the verified partition held
+2,066 of 5,500 applications. With 25 rows per page, pages 1, 2, 83 and 84 returned 25, 25,
 16 and 0 rows. Table IDs matched the unpaged list and numbered compact
 JSON matched offset JSON byte for byte. The archived executable repeated
 these results after storage verification.
+
+The first supplemental NuGet comparison stopped because its test directory
+lacked the extracted CLI. After extracting the same archive and confirming
+the executable matched the build byte for byte, we reran the comparison
+with a fresh fixture. CLI parity and tamper refusal both passed. This
+setup error occurred outside the 12-step rehearsal.
 
 For replay, use `docs/linux-release-qualification.md` at the candidate
 commit and bundle `2026-12-30-8e888bf-linux-release`. The SDK, PowerShell,

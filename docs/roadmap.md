@@ -24,7 +24,7 @@ spent separately before deciding whether a recurring live refresh is justified.
 
 ## December 2026 follow-up
 
-The [operator guide](next-release.md) covers the Linux changes through #455.
+The [operator guide](next-release.md) covers the Linux changes through #457.
 The [priority review](catalog-disagreements.md#december-27-review-of-all-191-p1-names)
 traces all 191 P1 names to the preserved source labels. The signed date
 correction leaves three applications without discovery claims. Keep those
